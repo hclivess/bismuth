@@ -23,7 +23,7 @@
   <meta name='twitter:description' content='The Bismuth plugin system — Bismuth coverage by bitsignal (Steemit). Archived on bismuth.cz.'>
   <meta name='twitter:image' content='https://bismuth.cz/assets/og.png'>
   <link rel='icon' href='/favicon.svg' type='image/svg+xml'>
-  <link rel='stylesheet' href='/assets/site.css?v=bcdf3bddab'>
+  <link rel='stylesheet' href='/assets/site.css?v=f3d9559283'>
   <script type='application/ld+json'>{"@context": "https://schema.org", "@type": "Article", "headline": "The Bismuth plugin system", "author": {"@type": "Person", "name": "bitsignal"}, "publisher": {"@type": "Organization", "name": "Bismuth Foundation"}, "mainEntityOfPage": "https://bismuth.cz/coverage/bismuth-plugin-system"}</script>
 </head>
 <body>
@@ -34,8 +34,8 @@
     <details class='menu'><summary aria-label='Menu'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 7h16M4 12h16M4 17h16'/></svg></summary><div class='panel'><a href='/#about'>About</a><a href='/#wallets'>Wallets</a><a href='/#node'>Run a node</a><a href='/10-years-of-bismuth'>Story</a><a href='/Bismuth_Interview_Catalog' aria-current='page'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a href='https://explorer.bismuth.cz/'>Explorer</a></div></details>
   </div></header>
   <main id='content'>
-    <div class='wrap'><header class='phead'><nav class='crumbs' aria-label='Breadcrumb'><a href='/'>Home</a><span>/</span><a href='/Bismuth_Interview_Catalog'>Press</a></nav><h1>The Bismuth plugin system</h1><p class='meta'>bitsignal · Steemit · 8 years ago</p><div class='actions'><a class='btn btn-quiet btn-sm' href='https://steemit.com/cryptocurrency/@bitsignal/the-bismuth-plugin-system' rel='noopener'>Original<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/></svg></a><a class='btn btn-quiet btn-sm' href='/coverage/bismuth-plugin-system.md'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Markdown</a></div></header>
-    <div class='page'><article class='prose'>
+    <div class='wrap'><header class='phead'><div class='in'><nav class='crumbs' aria-label='Breadcrumb'><a href='/'>Home</a><span>/</span><a href='/Bismuth_Interview_Catalog'>Press</a></nav><h1>The Bismuth plugin system</h1><p class='meta m-only' style='margin:0'>bitsignal · Steemit · 8 years ago</p></div></header>
+    <div class='page doc'><aside class='rail' aria-label='About this article'><h4>About this article</h4><dl class='facts-list'><div><dt>Author</dt><dd>bitsignal</dd></div><div><dt>Published in</dt><dd>Steemit</dd></div><div><dt>Date</dt><dd>8 years ago</dd></div></dl><div class='actions'><a class='btn btn-secondary btn-sm' href='https://steemit.com/cryptocurrency/@bitsignal/the-bismuth-plugin-system' rel='noopener'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/></svg>Original article</a><a class='btn btn-quiet btn-sm' href='/coverage/bismuth-plugin-system.md'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Markdown copy</a><a class='btn btn-quiet btn-sm' href='/Bismuth_Interview_Catalog'>All press</a></div></aside><article class='prose'>
 <p>When I noticed that #Bismuth ($bis) has a plugin system I am somewhat surprised because I do not know any other blockchain based #cryptocurrency which states having incorporated a plugin system.</p>
 
 <p>I feel like that this feature is special knowing how powerful plugins are in conventional blogging and forum applications.</p>
@@ -56,7 +56,7 @@
 
 <p><strong>Let&#8217;s say I am familiar with creating plugins for Wordpress or phpBB. How big is the learning curve to code an easy plugin for Bismuth? I assume I would need to code the plugin in Python?</strong></p>
 
-<p>Egg: Yup, the node code is in python. So are the plugins. Python is a clear and concise language, with a great community. It&#8217;s a very good choice to learn programming and do high level programs (almost all machine learning and deep learning algorithms are implemented in python) Then you need to have the hooks reference, https://github.com/bismuthfoundation/BismuthPlugins/tree/master/doc and check the demo plugins. They are very simple, only a few lines long, and commented.</p>
+<p>Egg: Yup, the node code is in python. So are the plugins. Python is a clear and concise language, with a great community. It&#8217;s a very good choice to learn programming and do high level programs (almost all machine learning and deep learning algorithms are implemented in python) Then you need to have the hooks reference, <a href='https://github.com/bismuthfoundation/BismuthPlugins/tree/master/doc' rel='noopener'>https://github.com/bismuthfoundation/BismuthPlugins/tree/master/doc</a> and check the demo plugins. They are very simple, only a few lines long, and commented.</p>
 
 <p><strong>How does the design concept of a Bismuth plugin work?</strong></p>
 
@@ -64,7 +64,7 @@
 
 <p><strong>How is the file architecture structured and how is a plugin activated?</strong></p>
 
-<p>Egg: All plugins reside in a &#8220;plugins&#8221; directory of the node. a plugin is a directory, with at least a <strong>init</strong>.py file containing the plugin code. the directory name is formated as such: 000_plugin-name with 000 begin the priority (order of registration) of the plugin. There is a convention being used, with some number being reserved: Priorities of 000-099 are reserved for low level plugins (like IFTTT api) 100-199 for demo and example plugins. 900-999 for test plugins. In between you use what you want for your own plugins.</p>
+<p>Egg: All plugins reside in a &#8220;plugins&#8221; directory of the node. a plugin is a directory, with at least a __init__.py file containing the plugin code. the directory name is formated as such: 000_plugin-name with 000 begin the priority (order of registration) of the plugin. There is a convention being used, with some number being reserved: Priorities of 000-099 are reserved for low level plugins (like IFTTT api) 100-199 for demo and example plugins. 900-999 for test plugins. In between you use what you want for your own plugins.</p>
 
 <p>In order to deactivate a plugin, move its directory to plugins_available So you have 2 directories:</p>
 
@@ -76,7 +76,7 @@
 
 <p><strong>What action hooks does the Bismuth plugin system support?</strong></p>
 
-<p>Egg: See the doc https://github.com/bismuthfoundation/BismuthPlugins/tree/master/doc It&#8217;s not fully up to date, but the main hooks, anyway, are &#8220;block&#8221; (new block coming, with global block info) and &#8220;fullblock&#8221; (new block, with all block transaction). This last one maybe is the most useful for any app. It allows to react the way we want to any incoming transaction.</p>
+<p>Egg: See the doc <a href='https://github.com/bismuthfoundation/BismuthPlugins/tree/master/doc' rel='noopener'>https://github.com/bismuthfoundation/BismuthPlugins/tree/master/doc</a> It&#8217;s not fully up to date, but the main hooks, anyway, are &#8220;block&#8221; (new block coming, with global block info) and &#8220;fullblock&#8221; (new block, with all block transaction). This last one maybe is the most useful for any app. It allows to react the way we want to any incoming transaction.</p>
 
 <p><strong>What could be use cases for a Bismuth plugin?</strong></p>
 
@@ -107,7 +107,7 @@
 
 <p><strong>Are there demo plugins available which developers can check out and learn more about it?</strong></p>
 
-<p>Egg: Sure, check the repo https://github.com/bismuthfoundation/BismuthPlugins and open an issue if you have an use case and lack a hook. Ping me in #dev channel on bismuth discord for any question.</p>
+<p>Egg: Sure, check the repo <a href='https://github.com/bismuthfoundation/BismuthPlugins' rel='noopener'>https://github.com/bismuthfoundation/BismuthPlugins</a> and open an issue if you have an use case and lack a hook. Ping me in #dev channel on bismuth discord for any question.</p>
 
 <p><strong>Is there a best practices cheat sheet for Bismuth plugin developers?</strong></p>
 
@@ -125,7 +125,7 @@
 
 <p><strong>Iyomisc, how did you come up with the idea to code the dragginator plugin application?</strong></p>
 
-<p>Iyomisc: I wanted the draggons delivery to be fully automatic. I needed to be alerted when I got a matching transaction incoming: right amount, right recipient, not already processed. The demo code was clear, that was what I needed. I added a hash store to keep track of already processed transactions, and used &#8220;send<em>no</em>gui.py&#8221; script to send back tokens and data. So my plugin is all I need, no external app. And it can be used for other similar apps.</p>
+<p>Iyomisc: I wanted the draggons delivery to be fully automatic. I needed to be alerted when I got a matching transaction incoming: right amount, right recipient, not already processed. The demo code was clear, that was what I needed. I added a hash store to keep track of already processed transactions, and used &#8220;send_no_gui.py&#8221; script to send back tokens and data. So my plugin is all I need, no external app. And it can be used for other similar apps.</p>
 
 <p><strong>Iyomisc, for how long have you been working on the dragginator project?</strong></p>
 
@@ -141,7 +141,7 @@
 
 <p>Thank you very much to the developers EggdraSyl and Iyomisc for answering these questions about the powerful Bismuth plugin system and also about the working Dragginator plugin which shows that the Bismuth plugin system is already being used under real life conditions.</p>
 
-<h2>Links</h2>
+<h2 id="links">Links</h2>
 
 <ul>
 <li>Github - Bismuth Plugin</li>

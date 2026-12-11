@@ -187,13 +187,59 @@ def parse_md(path):
     return meta, body
 
 
+MD_EXTRAS = ["cuddled-lists", "tables", "smarty-pants", "break-on-newline", "code-friendly", "header-ids"]
+_URL = re.compile(r"(?<![\w/@.])((?:https?://)?(?:[a-z0-9-]+\.)+(?:org|com|io|net|live|cz|im|gov|edu|no|me|social|co|link)(?:/[^\s<>;,)\]]*[^\s<>;,.)\]])?/?)(?![\w.-]*@)(?=[\s<;,.)\]]|$)", re.I)
+
+
+def _autolink(html):
+    """Turn bare URLs in text (not inside tags or existing links) into links."""
+    out, depth = [], 0
+    for part in re.split(r"(<[^>]+>)", html):
+        if part.startswith("<"):
+            if re.match(r"<a[\s>]", part, re.I): depth += 1
+            elif re.match(r"</a>", part, re.I): depth = max(0, depth - 1)
+            out.append(part)
+        elif depth or part.strip() == "":
+            out.append(part)
+        else:
+            out.append(_URL.sub(lambda m: "<a href='%s' rel='noopener'>%s</a>" % (
+                m.group(1) if m.group(1).lower().startswith("http") else "https://" + m.group(1), m.group(1)), part))
+    return "".join(out)
+
+
+def md_html(text):
+    """Markdown -> HTML for long-form pages: underscores in URLs stay literal, headings get ids, bare URLs link."""
+    return _autolink(markdown2.markdown(text, extras=MD_EXTRAS))
+
+
+def toc(body_html):
+    """[(id, text)] for every h2 in rendered markdown."""
+    return [(i, re.sub(r"<[^>]+>", "", t)) for i, t in re.findall(r"<h2 id=\"([^\"]+)\">(.*?)</h2>", body_html)]
+
+
+def toc_html(items):
+    lis = "".join("<li><a href='#%s'>%s</a></li>" % (e(i), t) for i, t in items)
+    return ("<aside class='rail' aria-label='Contents'><h4>Contents</h4><ol class='toc'>%s</ol></aside>" % lis,
+            "<details class='toc-m'><summary>Contents</summary><ol class='toc'>%s</ol></details>" % lis)
+
+
+# highlights the section being read in the sticky contents rail
+SCROLLSPY_JS = """<script>
+(function(){var l=[].slice.call(document.querySelectorAll('.rail .toc a'));if(!l.length||!('IntersectionObserver' in window))return;
+var m={};l.forEach(function(a){m[a.getAttribute('href').slice(1)]=a});
+var o=new IntersectionObserver(function(es){es.forEach(function(x){if(x.isIntersecting){l.forEach(function(a){a.classList.remove('on')});
+var a=m[x.target.id];if(a)a.classList.add('on')}})},{rootMargin:'-80px 0px -70% 0px'});
+Object.keys(m).forEach(function(id){var h=document.getElementById(id);if(h)o.observe(h)});})();
+</script>"""
+
+
 def coverage_articles():
     """slug -> (meta, body_html) for every cleaned article on disk."""
     arts = {}
     for p in sorted(glob.glob(COVERAGE_MD + "/*.md")):
         slug = os.path.splitext(os.path.basename(p))[0]
         meta, body = parse_md(p)
-        arts[slug] = (meta, markdown2.markdown(body, extras=["cuddled-lists", "tables", "smarty-pants", "break-on-newline"]))
+        arts[slug] = (meta, md_html(body))
     return arts
 
 

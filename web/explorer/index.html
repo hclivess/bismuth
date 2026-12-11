@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#090c11">
 <meta name="color-scheme" content="dark">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<!--SITE:CSS--><link rel='stylesheet' href='/assets/site.css?v=bcdf3bddab'><!--/SITE:CSS-->
+<!--SITE:CSS--><link rel='stylesheet' href='/assets/site.css?v=f3d9559283'><!--/SITE:CSS-->
 </head>
 <body>
 <!--SITE:HEADER-->
@@ -246,7 +246,7 @@ async function apiView(){
     const grid=st?`<div class="row g-2 mb-3">`+[['Height',st.blocks],['Difficulty',Number(st.difficulty).toFixed(4)],['Peers',st.connections],['Consensus',st.consensus===st.blocks?'100%':st.consensus],['Uptime',dur(st.uptime)],['Threads',st.threads]].map(([l,v])=>`<div class="col"><div class="card stat p-2"><div class="l">${l}</div><div class="v">${esc(v)}</div></div></div>`).join('')+`</div>`:'';
     const rows=items.map((it,i)=>`<tr>
       <td><span class="badge ${it.method==='POST'?'bg-warning text-dark':'bg-info text-dark'}">${it.method}</span></td>
-      <td class="mono">${esc(it.path)}</td>
+      <td class="mono" style="white-space:nowrap;word-break:normal">${esc(it.path)}</td>
       <td class="subtle small">${esc(it.desc)}</td>
       <td class="text-end">${it.run?`<button class="btn btn-sm btn-outline-info py-0" data-i="${i}">run ▸</button>`:''}</td></tr>
       ${it.run?`<tr id="ao-${i}" style="display:none"><td></td><td colspan="3"><pre class="mono small mb-0" style="white-space:pre-wrap;max-height:340px;overflow:auto;background:#090c11;padding:.5rem;border:1px solid #1d242f;border-radius:4px"></pre></td></tr>`:''}`).join('');

@@ -304,9 +304,7 @@ def build_10years():
         elif s.startswith("### ") and not subtitle: subtitle = s[4:].strip()
         elif s.startswith("*") and s.endswith("*") and not byline and title: byline = s.strip("*").strip()
         elif s == "---": start = i + 1; break
-    import markdown2
-    body_html = markdown2.markdown("\n".join(raw[start:]),
-                                   extras=["cuddled-lists", "tables", "smarty-pants", "break-on-newline"])
+    body_html = S.md_html("\n".join(raw[start:]))
     desc = ("A cited 10-year retrospective on Bismuth's architectural firsts (2017–2026): modular data/meaning "
             "layering, plugins & NFTs, on-chain sensor data before DePIN, and a peer-reviewed PoW difficulty controller.")
     canon = S.BASE + S.URL_STORY
@@ -316,11 +314,13 @@ def build_10years():
                          "mainEntityOfPage": canon, "datePublished": "2026-06-01"})
     dl = S.dlbuttons([("/10-years-of-bismuth.pdf", "PDF"), ("/10-years-of-bismuth.md", "Markdown"),
                       ("/10-years-of-bismuth.bbcode.txt", "BitcoinTalk")])
-    phead = (f"    <div class='wrap'><header class='phead'><nav class='crumbs' aria-label='Breadcrumb'>"
+    rail, toc_m = S.toc_html(S.toc(body_html))
+    phead = (f"    <div class='wrap'><header class='phead'><div class='in'><nav class='crumbs' aria-label='Breadcrumb'>"
              f"<a href='/'>Home</a><span>/</span><span>Story</span></nav><h1>{e(title)}</h1>"
-             f"<p class='lead'>{e(subtitle)}</p><p class='meta'>{e(byline)}</p>{dl}</header>\n")
-    body = (S.nav("story") + phead + "    <div class='page'><article class='prose'>\n"
+             f"<p class='lead'>{e(subtitle)}</p><p class='meta'>{e(byline)}</p>{dl}</div></header>\n")
+    body = (S.nav("story") + phead + f"    <div class='page doc'>{rail}<article class='prose'>{toc_m}\n"
             + body_html + "\n    </article></div></div>\n" + S.footer())
+    body = body.replace("</body>", S.SCROLLSPY_JS + "\n</body>")
     S.write("10-years-of-bismuth.html", S.head(title + " — Bismuth", desc, canon, "article", jsonld) + body, "0.9")
 
 
@@ -345,12 +345,12 @@ def build_catalog():
                       ("/Bismuth_Interview_Catalog.md", "Markdown"),
                       ("/Bismuth_Interview_Catalog.bbcode.txt", "BitcoinTalk")])
     total = sum(len(x[2]) for x in C.SECTIONS)
-    phead = ("    <div class='wrap'><header class='phead'><nav class='crumbs' aria-label='Breadcrumb'>"
+    phead = ("    <div class='wrap'><header class='phead'><div class='in'><nav class='crumbs' aria-label='Breadcrumb'>"
              "<a href='/'>Home</a><span>/</span><span>Press</span></nav>"
              "<h1>Press &amp; research archive</h1>"
              f"<p class='lead'>{total} interviews, profiles, reviews and papers about Bismuth, 2017–2024. Every entry links "
              "the original; where possible, a cleaned copy is archived here so it never rots.</p>"
-             "<p class='meta'>Compiled June 2026</p>" + dl + "</header>\n")
+             "<p class='meta'>Compiled June 2026</p>" + dl + "</div></header>\n")
     parts = [S.nav("press"), phead, "    <div class='page'>\n"]
     for stitle, note, entries in C.SECTIONS:
         parts.append("      <div class='cat-section'><h2>%s</h2>\n" % e(_clean_section(stitle)))
@@ -396,14 +396,19 @@ def build_articles():
                                        {"@type": "Organization", "name": "Bismuth Foundation"},
                              "publisher": {"@type": "Organization", "name": "Bismuth Foundation"},
                              "mainEntityOfPage": canon})
+        facts = "".join("<div><dt>%s</dt><dd>%s</dd></div>" % (k, v) for k, v in
+                        (("Author", e(author)), ("Published in", e(src)), ("Date", e(date))) if v)
+        orig = ("<a class='btn btn-secondary btn-sm' href='%s' rel='noopener'>%sOriginal article</a>"
+                % (e(url), S.icon("ext"))) if url else ""
+        acts = ("<div class='actions'>%s<a class='btn btn-quiet btn-sm' href='/coverage/%s.md'>%sMarkdown copy</a>"
+                "<a class='btn btn-quiet btn-sm' href='%s'>All press</a></div>" % (orig, slug, S.icon("download"), S.URL_PRESS))
+        rail = "<aside class='rail' aria-label='About this article'><h4>About this article</h4><dl class='facts-list'>%s</dl>%s</aside>" % (facts, acts)
         meta_line = " · ".join(x for x in [e(author), e(src), e(date)] if x)
-        orig = ("<a class='btn btn-quiet btn-sm' href='%s' rel='noopener'>Original%s</a>" % (e(url), S.icon("ext"))) if url else ""
-        phead = ("    <div class='wrap'><header class='phead'><nav class='crumbs' aria-label='Breadcrumb'>"
+        phead = ("    <div class='wrap'><header class='phead'><div class='in'><nav class='crumbs' aria-label='Breadcrumb'>"
                  "<a href='/'>Home</a><span>/</span><a href='%s'>Press</a></nav>"
-                 "<h1>%s</h1><p class='meta'>%s</p>"
-                 "<div class='actions'>%s<a class='btn btn-quiet btn-sm' href='/coverage/%s.md'>%sMarkdown</a></div></header>\n"
-                 % (S.URL_PRESS, e(title), meta_line, orig, slug, S.icon("download")))
-        body = (S.nav("press") + phead + "    <div class='page'><article class='prose'>\n"
+                 "<h1>%s</h1><p class='meta m-only' style='margin:0'>%s</p></div></header>\n"
+                 % (S.URL_PRESS, e(title), meta_line))
+        body = (S.nav("press") + phead + "    <div class='page doc'>" + rail + "<article class='prose'>\n"
                 + body_html + "\n    </article></div></div>\n" + S.footer())
         S.write("coverage/%s.html" % slug, S.head(title + " — Bismuth coverage", desc, canon, "article", jsonld) + body, "0.6")
         # also publish the cleaned markdown next to it
