@@ -3,198 +3,83 @@
 <head>
   <meta charset='utf-8'>
   <meta name='viewport' content='width=device-width, initial-scale=1'>
-  <title>Bismuth — Interview &amp; Coverage Catalog</title>
-  <meta name='description' content='A working bibliography of published interviews, profiles, reviews and academic papers covering the Bismuth blockchain (BIS), 2017–2024 — with cleaned local archive copies of each source.'>
+  <title>Press &amp; research archive — Bismuth</title>
+  <meta name='description' content='Interviews, profiles, reviews and peer-reviewed papers about the Bismuth blockchain (BIS), 2017–2024, with archived copies of each source.'>
   <link rel='canonical' href='https://bismuth.cz/Bismuth_Interview_Catalog'>
   <meta name='robots' content='index, follow, max-image-preview:large'>
-  <meta name='theme-color' content='#0b0f14'>
+  <meta name='theme-color' content='#090c11'>
   <meta name='color-scheme' content='dark'>
   <meta name='author' content='Bismuth Foundation'>
   <meta property='og:type' content='website'>
   <meta property='og:site_name' content='Bismuth'>
-  <meta property='og:title' content='Bismuth — Interview &amp; Coverage Catalog'>
-  <meta property='og:description' content='A working bibliography of published interviews, profiles, reviews and academic papers covering the Bismuth blockchain (BIS), 2017–2024 — with cleaned local archive copies of each source.'>
+  <meta property='og:title' content='Press &amp; research archive — Bismuth'>
+  <meta property='og:description' content='Interviews, profiles, reviews and peer-reviewed papers about the Bismuth blockchain (BIS), 2017–2024, with archived copies of each source.'>
   <meta property='og:url' content='https://bismuth.cz/Bismuth_Interview_Catalog'>
   <meta property='og:image' content='https://bismuth.cz/assets/og.png'>
   <meta property='og:image:width' content='1200'>
   <meta property='og:image:height' content='630'>
   <meta name='twitter:card' content='summary_large_image'>
-  <meta name='twitter:title' content='Bismuth — Interview &amp; Coverage Catalog'>
-  <meta name='twitter:description' content='A working bibliography of published interviews, profiles, reviews and academic papers covering the Bismuth blockchain (BIS), 2017–2024 — with cleaned local archive copies of each source.'>
+  <meta name='twitter:title' content='Press &amp; research archive — Bismuth'>
+  <meta name='twitter:description' content='Interviews, profiles, reviews and peer-reviewed papers about the Bismuth blockchain (BIS), 2017–2024, with archived copies of each source.'>
   <meta name='twitter:image' content='https://bismuth.cz/assets/og.png'>
-  <link rel='icon' href='/favicon.svg'>
-  <style>
-    :root{
-      --bg:#0b0f14; --panel:#111823; --line:#1c2530; --txt:#e6edf3; --muted:#8b9bab; --faint:#5c6b7a;
-      --accent:#5fa1ee; --accent2:#b364c2; --deep:#243b6b;
-      --sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-      --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-    }
-    *{box-sizing:border-box}
-    html{scroll-behavior:smooth}
-    body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
-    code{font-family:var(--mono);font-size:.92em;color:#9fd0ff}
-    a{color:var(--accent);text-decoration:none;overflow-wrap:anywhere}
-    a:hover{text-decoration:underline}
-    .wrap{max-width:1040px;margin:0 auto;padding:0 20px}
-    .glow{position:fixed;inset:0;z-index:-1;overflow:hidden;background:
-      radial-gradient(60% 50% at 50% -10%,rgba(95,161,238,.13),transparent 70%),
-      radial-gradient(40% 40% at 90% 10%,rgba(179,100,194,.08),transparent 70%)}
-    .orb{position:absolute;border-radius:50%;filter:blur(90px);opacity:.5;will-change:transform;mix-blend-mode:screen;pointer-events:none}
-    .orb.a{width:46vw;height:46vw;max-width:620px;max-height:620px;top:-12%;left:-8%;
-      background:radial-gradient(circle,rgba(95,161,238,.55),transparent 68%);animation:drift1 26s ease-in-out infinite}
-    .orb.b{width:40vw;height:40vw;max-width:540px;max-height:540px;top:8%;right:-10%;
-      background:radial-gradient(circle,rgba(179,100,194,.42),transparent 68%);animation:drift2 32s ease-in-out infinite}
-    .orb.c{width:34vw;height:34vw;max-width:460px;max-height:460px;bottom:-14%;left:28%;
-      background:radial-gradient(circle,rgba(36,59,107,.65),transparent 70%);animation:drift3 38s ease-in-out infinite}
-    @keyframes drift1{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(6vw,7vh) scale(1.12)}66%{transform:translate(-4vw,3vh) scale(.94)}}
-    @keyframes drift2{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(-7vw,6vh) scale(1.16)}}
-    @keyframes drift3{0%,100%{transform:translate(0,0) scale(1)}40%{transform:translate(5vw,-5vh) scale(1.1)}75%{transform:translate(-3vw,-2vh) scale(.96)}}
-    @media(prefers-reduced-motion:reduce){.orb{animation:none!important}}
-    header.nav{display:flex;align-items:center;justify-content:space-between;padding:20px 0;gap:16px;flex-wrap:wrap}
-    .brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:.5px;font-size:20px;color:var(--txt)}
-    .brand:hover{text-decoration:none}
-    .brand img{width:30px;height:30px}
-    nav a{color:var(--muted);margin-left:22px;font-size:15px;font-weight:600}
-    nav a:hover{color:var(--txt);text-decoration:none}
-    nav a.on{color:var(--txt)}
-    .btn{display:inline-block;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#08111f;
-      font-weight:800;padding:14px 26px;border-radius:12px;font-size:16px;border:0;cursor:pointer;
-      box-shadow:0 6px 24px rgba(95,161,238,.30);transition:transform .12s ease, box-shadow .12s ease}
-    .btn:hover{text-decoration:none;transform:translateY(-1px);box-shadow:0 10px 30px rgba(95,161,238,.42)}
-    .btn.ghost{background:transparent;color:var(--txt);border:1px solid var(--line);box-shadow:none;font-weight:700}
-    .btn.ghost:hover{border-color:var(--accent)}
-    .btn.sm{padding:9px 16px;font-size:14px;font-weight:700;border-radius:10px;box-shadow:none}
-    .btn.sm.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
-    .btn.sm.ghost:hover{border-color:var(--accent);color:var(--txt)}
-    .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-    .hero{text-align:center;padding:52px 0 40px}
-    .hero img.mark{width:96px;height:96px;filter:drop-shadow(0 8px 30px rgba(95,161,238,.35));margin-bottom:8px}
-    .hero h1{font-size:clamp(32px,6vw,56px);line-height:1.08;margin:16px 0 10px;letter-spacing:-.5px}
-    .hero h1 .g{background:linear-gradient(120deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
-    .hero p.lead{font-size:clamp(17px,2.4vw,21px);color:var(--muted);max-width:720px;margin:0 auto 26px}
-    .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:8px}
-    .badges{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:34px 0 0}
-    .badge{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 15px;font-size:13.5px;color:var(--muted)}
-    .badge b{color:var(--txt);font-weight:700}
-    .phead{padding:40px 0 6px}
-    .phead .back{color:var(--muted);font-size:14px}
-    .phead h1{font-size:clamp(26px,4.6vw,42px);line-height:1.12;margin:10px 0 8px;letter-spacing:-.3px}
-    .phead .lead{color:var(--muted);font-size:clamp(16px,2.2vw,19px);max-width:780px;margin:0 0 16px}
-    .phead .meta{color:var(--faint);font-size:14px;margin:0 0 14px}
-    section{padding:44px 0;border-top:1px solid var(--line)}
-    section.plain{border-top:0}
-    h2{font-size:clamp(22px,3.4vw,30px);margin:0 0 6px}
-    .sub{color:var(--muted);margin:0 0 26px;max-width:820px}
-    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px}
-    .grid.two{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
-    .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;transition:border-color .15s ease, transform .15s ease}
-    a.card:hover{text-decoration:none;border-color:var(--accent);transform:translateY(-2px)}
-    .card h3{margin:0 0 8px;font-size:18px;color:var(--txt)}
-    .card p{margin:0;color:var(--muted);font-size:15px}
-    .card .ico{font-size:22px;margin-bottom:10px}
-    .card .tag{display:inline-block;background:rgba(95,161,238,.12);border:1px solid rgba(95,161,238,.28);
-      color:#bcd8ff;font-size:12px;font-weight:600;border-radius:999px;padding:2px 9px;margin-left:6px;vertical-align:middle}
-    .card ul{list-style:none;margin:0;padding:0;font-size:14.5px}
-    .card ul li{margin:0 0 7px;color:var(--muted)}
-    .card ul li a{color:var(--accent)}
-    .card ul li .note{color:var(--faint);font-size:13px}
-    .dl{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-    pre{background:#070b10;border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow:auto;
-      color:#c9d6e5;font-size:13.5px;line-height:1.55;margin:0 0 12px}
-    pre code{color:#c9d6e5}
-    .warn{background:rgba(179,100,194,.07);border:1px solid rgba(179,100,194,.28);border-radius:14px;padding:16px 18px;color:var(--muted);font-size:14.5px}
-    .warn b{color:var(--txt)}
-    /* long-form article typography (10-years + coverage md) */
-    article{max-width:820px;font-size:16.5px;line-height:1.75;color:#c7d2de}
-    article h2{font-size:clamp(20px,3vw,26px);margin:2rem 0 .6rem;padding-bottom:.35rem;border-bottom:1px solid var(--line);color:var(--txt)}
-    article h3{font-size:1.18rem;margin:1.5rem 0 .4rem;color:var(--txt)}
-    article p{margin:0 0 1rem}
-    article a{color:var(--accent)}
-    article ul,article ol{margin:0 0 1rem;padding-left:1.35rem}
-    article li{margin:.35rem 0}
-    article blockquote{border-left:3px solid var(--accent);padding:.2rem 0 .2rem 1rem;color:var(--muted);margin:0 0 1rem}
-    article code{color:#9fd0ff}
-    article em{color:#c9d1d9}
-    article hr{border:0;border-top:1px solid var(--line);margin:1.6rem 0}
-    article img{max-width:100%;height:auto;border-radius:10px}
-    /* catalog tables */
-    .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;margin:0 0 20px}
-    table.cat{border-collapse:collapse;width:100%;font-size:14px;min-width:760px}
-    table.cat th,table.cat td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
-    table.cat tbody tr:last-child td{border-bottom:0}
-    table.cat thead th{background:#0e1621;color:var(--txt);font-weight:700;white-space:nowrap}
-    table.cat tbody tr:hover{background:rgba(95,161,238,.05)}
-    table.cat td.t{font-weight:600;color:var(--txt)}
-    table.cat .pill{display:inline-block;background:var(--panel);border:1px solid var(--line);border-radius:999px;
-      padding:1px 9px;font-size:12px;color:var(--muted)}
-    table.cat .muted{color:var(--faint)}
-    footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--faint);font-size:14px;text-align:center;margin-top:8px}
-    footer a{color:var(--muted);margin:0 9px}
-    .center{text-align:center}
-    @media(max-width:640px){nav{display:none}}
-
-  </style>
-  <script type='application/ld+json'>{"@context": "https://schema.org", "@type": "CollectionPage", "name": "Bismuth \u2014 Interview & Coverage Source Catalog", "description": "A working bibliography of published interviews, profiles, reviews and academic papers covering the Bismuth blockchain (BIS), 2017\u20132024 \u2014 with cleaned local archive copies of each source.", "url": "https://bismuth.cz/Bismuth_Interview_Catalog", "isPartOf": {"@type": "WebSite", "name": "Bismuth", "url": "https://bismuth.cz/"}}</script>
+  <link rel='icon' href='/favicon.svg' type='image/svg+xml'>
+  <link rel='stylesheet' href='/assets/site.css?v=bcdf3bddab'>
+  <script type='application/ld+json'>{"@context": "https://schema.org", "@type": "CollectionPage", "name": "Bismuth \u2014 Interview & Coverage Source Catalog", "description": "Interviews, profiles, reviews and peer-reviewed papers about the Bismuth blockchain (BIS), 2017\u20132024, with archived copies of each source.", "url": "https://bismuth.cz/Bismuth_Interview_Catalog", "isPartOf": {"@type": "WebSite", "name": "Bismuth", "url": "https://bismuth.cz/"}}</script>
 </head>
 <body>
-  <div class='glow'><span class='orb a'></span><span class='orb b'></span><span class='orb c'></span></div>
-  <div class='wrap'>
-    <header class='nav'>
-      <a class='brand' href='/'><img src='/favicon.svg' alt=''> Bismuth</a>
-      <nav><a href='/#wallets'>Wallets</a> <a href='/10-years-of-bismuth'>The Story</a> <a class='on' href='/Bismuth_Interview_Catalog'>Press</a> <a href='https://explorer.bismuth.cz/'>Explorer</a> <a href='/#run'>Run a node</a> <a href='https://bismuthcoin.org/'>Community</a> <a href='https://github.com/hclivess/Bismuth'>GitHub</a></nav>
-    </header>
-    <div class='phead'><p class='back'><a href='/'>← Home</a></p><h1>Interview &amp; Coverage Catalog</h1><p class='lead'>A working bibliography of published interviews, profiles and reviews of the Bismuth blockchain (BIS)</p><p class='meta'>Compiled June 2026 · assembled for press outreach and source assessment</p><div class='dl'><a href='/Bismuth_Interview_Catalog.pdf' class='btn sm ghost'>⬇ PDF</a><a href='/Bismuth_Interview_Catalog.md' class='btn sm ghost'>Markdown</a><a href='/Bismuth_Interview_Catalog.bbcode.txt' class='btn sm ghost'>BitcoinTalk</a></div></div>
-    <section class='plain'>
-      <p class='sub'>This is a reference index, not a reproduction. Each entry lists where the piece lives, who made it, and a one-line note on what it covers. Full texts remain at the linked URLs; where a live page may have changed or vanished, retrieve the snapshot via the Wayback Machine by prefixing the URL with https://web.archive.org/web/*/ (paste the original link into archive.org&#x27;s search box). The bismuth.cz and bismuthplatform.com domains are both heavily archived there.</p>
-      <p class='sub'>Source-type key: PRIMARY = subject speaking about itself (interviews, the foundation&#x27;s own posts) — useful for facts, not for establishing notability. SPS = self-published platform (Medium, Steemit, publish0x) — generally not treated as a reliable independent source. PEER-REVIEW = academic, but co-authored by the project lead (not independent). None of the items below are independent secondary coverage in the Wikipedia sense — that is the gap. They are, however, exactly the body of material a journalist would want to see to know the story is real.</p>
-      <h2 style='margin-top:2rem'>1. Interviews with the founder / core team</h2>
-      <div class='tablewrap'><table class='cat'>
-        <thead><tr><th>Title</th><th>By / Where</th><th>Date</th><th>Type</th><th>What it is</th><th>Archive</th></tr></thead><tbody>
-        <tr><td class='t'>Cryptointerview with the lead developer of Bismuth</td><td><a href='https://xamanap.medium.com/cryptointerview-with-tezosevangelist-b45cbb72e414' target='_blank' rel='noopener'>Panama_TJ / xamanap — Medium</a></td><td class='muted' style='white-space:nowrap'>29 Sep 2017</td><td><span class='pill'>PRIMARY / SPS</span></td><td>The original Q&amp;A; source of the “blockchain Lego” framing. Earliest interview. (Author renamed; old @Panama_TJ link may 404.)</td><td><a href='/coverage/cryptointerview-tezosevangelist'>read</a></td></tr>
-        <tr><td class='t'>Bismuth Developer Interview — HCLivess (The First Python Crypto Currency)</td><td><a href='https://steemit.com/cryptocurrency/@aetsen/bismuth-developer-interview-hclivess' target='_blank' rel='noopener'>aetsen — Steemit</a></td><td class='muted' style='white-space:nowrap'>7 Mar 2018</td><td><span class='pill'>PRIMARY / SPS</span></td><td>Technical Q&amp;A: mempool design, throughput, sidechains, dev background.</td><td><a href='/coverage/developer-interview-hclivess'>read</a></td></tr>
-        <tr><td class='t'>Bismuth — the First Python Blockchain (An Interview with Jan)</td><td><a href='https://medium.com/@cblackbeard/bismuth-the-first-python-blockchain-6e2fb0b53a4f' target='_blank' rel='noopener'>cblackbeard — Medium</a></td><td class='muted' style='white-space:nowrap'>16 Jan 2019</td><td><span class='pill'>PRIMARY / SPS</span></td><td>Team, why-Python, use cases, fund/treasury disclosure.</td><td><a href='/coverage/first-python-blockchain-blackbeard'>read</a></td></tr>
-        <tr><td class='t'>teamtalks #32 — bismuth</td><td><a href='https://medium.com/@flashygordy/teamtalks-32-bismuth-82d56f9b37c' target='_blank' rel='noopener'>Jens Ibsen (flashygordy) — Medium</a></td><td class='muted' style='white-space:nowrap'>Aug 2019</td><td><span class='pill'>PRIMARY / SPS</span></td><td>Long Q&amp;A on emission schedule, hypernodes, supply, philosophy.</td><td><a href='/coverage/teamtalks-32-bismuth'>read</a></td></tr>
-        <tr><td class='t'>Bismuth Core Developer Interview</td><td><a href='https://peakd.com/@aetsen/bismuth-developer-interview-hclivess' target='_blank' rel='noopener'>aetsen — PeakD (backup: Steemit)</a></td><td class='muted' style='white-space:nowrap'>7 Mar 2018</td><td><span class='pill'>PRIMARY / SPS</span></td><td>On external indexing for open-field data, token/alias handling. (Same interview as the aetsen Steemit post.)</td><td><a href='/coverage/developer-interview-hclivess'>read</a></td></tr>
-        <tr><td class='t'>The Bismuth Plugin System</td><td><a href='https://steemit.com/cryptocurrency/@bitsignal/the-bismuth-plugin-system' target='_blank' rel='noopener'>bitsignal — Steemit / PeakD</a></td><td class='muted' style='white-space:nowrap'>16 Jul 2018</td><td><span class='pill'>PRIMARY / SPS</span></td><td>Dev-oriented talk on Bismuth&#x27;s plugin (Crystal) system and its applications.</td><td><a href='/coverage/bismuth-plugin-system'>read</a></td></tr>
-        <tr><td class='t'>Dragginator.com NFT Interview</td><td><a href='https://steemit.com/cryptocurrency/@bitsignal/developer-interview-draggon-s-eggs-soccer-cup' target='_blank' rel='noopener'>bitsignal (EggdraSyl) — Steemit / PeakD</a></td><td class='muted' style='white-space:nowrap'>11 Jul 2018</td><td><span class='pill'>PRIMARY / SPS</span></td><td>Interview with the dev of Dragginator, an NFT-style game on Bismuth (early non-ETH NFT).</td><td><a href='/coverage/dragginator-developer-interview'>read</a></td></tr>
+  <a class='skip' href='#content'>Skip to content</a>
+  <header class='site-head'><div class='wrap'>
+    <a class='brand' href='/' aria-label='Bismuth home'><img src='/favicon.svg' alt='' width='22' height='33'>Bismuth</a>
+    <nav class='nav' aria-label='Primary'><a href='/#about'>About</a><a href='/#wallets'>Wallets</a><a href='/#node'>Run a node</a><a href='/10-years-of-bismuth'>Story</a><a href='/Bismuth_Interview_Catalog' aria-current='page'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a class='cta' href='https://explorer.bismuth.cz/'>Explorer</a></nav>
+    <details class='menu'><summary aria-label='Menu'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 7h16M4 12h16M4 17h16'/></svg></summary><div class='panel'><a href='/#about'>About</a><a href='/#wallets'>Wallets</a><a href='/#node'>Run a node</a><a href='/10-years-of-bismuth'>Story</a><a href='/Bismuth_Interview_Catalog' aria-current='page'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a href='https://explorer.bismuth.cz/'>Explorer</a></div></details>
+  </div></header>
+  <main id='content'>
+    <div class='wrap'><header class='phead'><nav class='crumbs' aria-label='Breadcrumb'><a href='/'>Home</a><span>/</span><span>Press</span></nav><h1>Press &amp; research archive</h1><p class='lead'>22 interviews, profiles, reviews and papers about Bismuth, 2017–2024. Every entry links the original; where possible, a cleaned copy is archived here so it never rots.</p><p class='meta'>Compiled June 2026</p><div class='actions'><a href='/Bismuth_Interview_Catalog.pdf' class='btn btn-quiet btn-sm'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>PDF</a><a href='/Bismuth_Interview_Catalog.md' class='btn btn-quiet btn-sm'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Markdown</a><a href='/Bismuth_Interview_Catalog.bbcode.txt' class='btn btn-quiet btn-sm'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>BitcoinTalk</a></div></header>
+    <div class='page'>
+      <div class='cat-section'><h2>Interviews with the founder / core team</h2>
+      <table class='cat'>
+        <thead><tr><th>Title</th><th>Source</th><th>Date</th><th>Type</th><th>About</th><th>Archive</th></tr></thead><tbody>
+        <tr><td class='t'>Cryptointerview with the lead developer of Bismuth</td><td data-l='Source'><a href='https://xamanap.medium.com/cryptointerview-with-tezosevangelist-b45cbb72e414' rel='noopener'>Panama_TJ / xamanap — Medium</a></td><td class='d' data-l='Date'>29 Sep 2017</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>The original Q&amp;A; source of the “blockchain Lego” framing. Earliest interview. (Author renamed; old @Panama_TJ link may 404.)</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/cryptointerview-tezosevangelist'>Read</a></td></tr>
+        <tr><td class='t'>Bismuth Developer Interview — HCLivess (The First Python Crypto Currency)</td><td data-l='Source'><a href='https://steemit.com/cryptocurrency/@aetsen/bismuth-developer-interview-hclivess' rel='noopener'>aetsen — Steemit</a></td><td class='d' data-l='Date'>7 Mar 2018</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Technical Q&amp;A: mempool design, throughput, sidechains, dev background.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/developer-interview-hclivess'>Read</a></td></tr>
+        <tr><td class='t'>Bismuth — the First Python Blockchain (An Interview with Jan)</td><td data-l='Source'><a href='https://medium.com/@cblackbeard/bismuth-the-first-python-blockchain-6e2fb0b53a4f' rel='noopener'>cblackbeard — Medium</a></td><td class='d' data-l='Date'>16 Jan 2019</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Team, why-Python, use cases, fund/treasury disclosure.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/first-python-blockchain-blackbeard'>Read</a></td></tr>
+        <tr><td class='t'>teamtalks #32 — bismuth</td><td data-l='Source'><a href='https://medium.com/@flashygordy/teamtalks-32-bismuth-82d56f9b37c' rel='noopener'>Jens Ibsen (flashygordy) — Medium</a></td><td class='d' data-l='Date'>Aug 2019</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Long Q&amp;A on emission schedule, hypernodes, supply, philosophy.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/teamtalks-32-bismuth'>Read</a></td></tr>
+        <tr><td class='t'>Bismuth Core Developer Interview</td><td data-l='Source'><a href='https://peakd.com/@aetsen/bismuth-developer-interview-hclivess' rel='noopener'>aetsen — PeakD (backup: Steemit)</a></td><td class='d' data-l='Date'>7 Mar 2018</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>On external indexing for open-field data, token/alias handling. (Same interview as the aetsen Steemit post.)</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/developer-interview-hclivess'>Read</a></td></tr>
+        <tr><td class='t'>The Bismuth Plugin System</td><td data-l='Source'><a href='https://steemit.com/cryptocurrency/@bitsignal/the-bismuth-plugin-system' rel='noopener'>bitsignal — Steemit / PeakD</a></td><td class='d' data-l='Date'>16 Jul 2018</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Dev-oriented talk on Bismuth&#x27;s plugin (Crystal) system and its applications.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/bismuth-plugin-system'>Read</a></td></tr>
+        <tr><td class='t'>Dragginator.com NFT Interview</td><td data-l='Source'><a href='https://steemit.com/cryptocurrency/@bitsignal/developer-interview-draggon-s-eggs-soccer-cup' rel='noopener'>bitsignal (EggdraSyl) — Steemit / PeakD</a></td><td class='d' data-l='Date'>11 Jul 2018</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Interview with the dev of Dragginator, an NFT-style game on Bismuth (early non-ETH NFT).</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/dragginator-developer-interview'>Read</a></td></tr>
         </tbody></table></div>
-      <h2 style='margin-top:2rem'>2. BisBabble — the community interview series</h2>
-      <p class='sub'>Bismuth&#x27;s own interview series (originally on hypernodes.bismuth.live, now mirrored on bismuthcoin.org/blog). Each profiles a community contributor. Primary source — good colour for a feature, not independent.</p>
-      <div class='tablewrap'><table class='cat'>
-        <thead><tr><th>Title</th><th>By / Where</th><th>Date</th><th>Type</th><th>What it is</th><th>Archive</th></tr></thead><tbody>
-        <tr><td class='t'>BisBabble — Aravind</td><td><a href='https://bismuthcoin.org/blog/2019-12-18-interview' target='_blank' rel='noopener'>bismuthcoin.org / hypernodes.bismuth.live</a></td><td class='muted' style='white-space:nowrap'>18 Dec 2019</td><td><span class='pill'>PRIMARY</span></td><td>Issue 1. New contributor — background and dev work.</td><td><a href='/coverage/bisbabble-aravind'>read</a></td></tr>
-        <tr><td class='t'>BisBabble — Endogen (Telegram bot ‘Bauer’)</td><td><a href='https://hypernodes.bismuth.live/?p=1086' target='_blank' rel='noopener'>hypernodes.bismuth.live</a></td><td class='muted' style='white-space:nowrap'>18 Jan 2020</td><td><span class='pill'>PRIMARY</span></td><td>Issue 2. German engineer behind the Bauer Telegram bot.</td><td><a href='/coverage/bisbabble-endogen'>read</a></td></tr>
-        <tr><td class='t'>BisBabble — ShadowCrypto (Pawer bot)</td><td><a href='https://hypernodes.bismuth.live/?p=1110' target='_blank' rel='noopener'>hypernodes.bismuth.live</a></td><td class='muted' style='white-space:nowrap'>7 Feb 2020</td><td><span class='pill'>PRIMARY</span></td><td>Contributor to the Pawer Discord bot.</td><td><a href='/coverage/bisbabble-shadowcrypto'>read</a></td></tr>
-        <tr><td class='t'>BisBabble — Nyzblossom (wBismuth dev)</td><td><a href='https://bismuthcoin.org/blog/2020-11-04-interview' target='_blank' rel='noopener'>bismuthcoin.org/blog</a></td><td class='muted' style='white-space:nowrap'>4 Nov 2020</td><td><span class='pill'>PRIMARY</span></td><td>Q&amp;A with the wBismuth wallet developer.</td><td><a href='/coverage/bisbabble-nyzblossom'>read</a></td></tr>
+      <div class='cat-section'><h2>BisBabble — the community interview series</h2>
+      <p>Bismuth&#x27;s own interview series (originally on hypernodes.bismuth.live, now mirrored on bismuthcoin.org/blog). Each profiles a community contributor.</p>
+      <table class='cat'>
+        <thead><tr><th>Title</th><th>Source</th><th>Date</th><th>Type</th><th>About</th><th>Archive</th></tr></thead><tbody>
+        <tr><td class='t'>BisBabble — Aravind</td><td data-l='Source'><a href='https://bismuthcoin.org/blog/2019-12-18-interview' rel='noopener'>bismuthcoin.org / hypernodes.bismuth.live</a></td><td class='d' data-l='Date'>18 Dec 2019</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Issue 1. New contributor — background and dev work.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/bisbabble-aravind'>Read</a></td></tr>
+        <tr><td class='t'>BisBabble — Endogen (Telegram bot ‘Bauer’)</td><td data-l='Source'><a href='https://hypernodes.bismuth.live/?p=1086' rel='noopener'>hypernodes.bismuth.live</a></td><td class='d' data-l='Date'>18 Jan 2020</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Issue 2. German engineer behind the Bauer Telegram bot.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/bisbabble-endogen'>Read</a></td></tr>
+        <tr><td class='t'>BisBabble — ShadowCrypto (Pawer bot)</td><td data-l='Source'><a href='https://hypernodes.bismuth.live/?p=1110' rel='noopener'>hypernodes.bismuth.live</a></td><td class='d' data-l='Date'>7 Feb 2020</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Contributor to the Pawer Discord bot.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/bisbabble-shadowcrypto'>Read</a></td></tr>
+        <tr><td class='t'>BisBabble — Nyzblossom (wBismuth dev)</td><td data-l='Source'><a href='https://bismuthcoin.org/blog/2020-11-04-interview' rel='noopener'>bismuthcoin.org/blog</a></td><td class='d' data-l='Date'>4 Nov 2020</td><td data-l='Type'><span class='chip '>Interview</span></td><td class='w' data-l='About'>Q&amp;A with the wBismuth wallet developer.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/bisbabble-nyzblossom'>Read</a></td></tr>
         </tbody></table></div>
-      <h2 style='margin-top:2rem'>3. Profiles, reviews &amp; spotlights</h2>
-      <div class='tablewrap'><table class='cat'>
-        <thead><tr><th>Title</th><th>By / Where</th><th>Date</th><th>Type</th><th>What it is</th><th>Archive</th></tr></thead><tbody>
-        <tr><td class='t'>Bismuth — No ICO, No Premine and First Python Coin!</td><td><a href='https://steemit.com/bitcoin/@kingscrown/bismuth-no-ico-no-premine-and-first-python-coin' target='_blank' rel='noopener'>kingscrown — Steemit</a></td><td class='muted' style='white-space:nowrap'>5 Oct 2017</td><td><span class='pill'>SPS</span></td><td>Early write-up + embedded interview; fair-launch framing.</td><td><a href='/coverage/no-ico-no-premine-first-python-coin'>read</a></td></tr>
-        <tr><td class='t'>Crypto Spotlight: Bismuth (BIS)</td><td><a href='https://steemit.com/cryptocurrency/@coinstats/crypto-spotlight-bismuth-bis' target='_blank' rel='noopener'>coinstats — Steemit</a></td><td class='muted' style='white-space:nowrap'>12 Apr 2018</td><td><span class='pill'>SPS</span></td><td>Profile contrasting Bismuth with ERC-20 hype (CryptoKitties example).</td><td><a href='/coverage/crypto-spotlight-bismuth'>read</a></td></tr>
-        <tr><td class='t'>Bismuth [$BIS] — Valuable project. Hidden gem.</td><td><a href='https://medium.com/@bitcointrading/bismuth-bis-cryptocurrency-valuable-project-hidden-gem-576c90152cb0' target='_blank' rel='noopener'>Joseph L. / bitcointrading — Medium</a></td><td class='muted' style='white-space:nowrap'>May 2018</td><td><span class='pill'>SPS</span></td><td>Investor-oriented profile; quotes the cryptointerview.</td><td><a href='/coverage/bis-valuable-project-hidden-gem'>read</a></td></tr>
-        <tr><td class='t'>Bismuth — Project Review</td><td><a href='https://medium.com/@thant11/bismuth-project-review-fdaa4976bd33' target='_blank' rel='noopener'>Thant11 — Medium</a></td><td class='muted' style='white-space:nowrap'>2018</td><td><span class='pill'>SPS</span></td><td>Independent-ish community review of the platform.</td><td><span class='muted'>—</span></td></tr>
-        <tr><td class='t'>3 Promising Altcoins to Invest in for 2018 (A Thoreau Analysis)</td><td><a href='https://medium.com/@altcointhoreau/3-promising-altcoins-to-invest-in-for-2018-a-thoreau-analysis-f6cc95cd83' target='_blank' rel='noopener'>altcointhoreau — Medium</a></td><td class='muted' style='white-space:nowrap'>2018</td><td><span class='pill'>SPS</span></td><td>Bismuth featured as one of three picks.</td><td><span class='muted'>—</span></td></tr>
-        <tr><td class='t'>Bismuth: A Dapp Building Platform that doesn’t Bite</td><td><a href='https://cryptoshib.com/bismuth-dapp-building-platform/' target='_blank' rel='noopener'>CryptoShib</a></td><td class='muted' style='white-space:nowrap'>12 Apr 2020</td><td><span class='pill'>SPS</span></td><td>On Python dApp accessibility.</td><td><a href='/coverage/dapp-building-platform'>read</a></td></tr>
-        <tr><td class='t'>Coin Report — Bismuth</td><td><a href='https://altcointradershandbook.com/coin-report-bismuth/' target='_blank' rel='noopener'>Altcoin Trader’s Handbook</a></td><td class='muted' style='white-space:nowrap'>7 Dec 2018</td><td><span class='pill'>SPS</span></td><td>Structured ‘coin report’ on the first Python blockchain.</td><td><a href='/coverage/coin-report-7-bismuth'>read</a></td></tr>
-        <tr><td class='t'>Bismuth (BIS) — A Sleeping Legend that Should be Remembered</td><td><a href='https://publish0x.com/crypto-bits/bismuthbis-a-sleeping-legend-that-should-be-remembered-xxvlvol' target='_blank' rel='noopener'>publish0x — crypto-bits</a></td><td class='muted' style='white-space:nowrap'>5 Mar 2024</td><td><span class='pill'>SPS</span></td><td>Retrospective appreciation piece, ~7 years in.</td><td><a href='/coverage/sleeping-legend'>read</a></td></tr>
+      <div class='cat-section'><h2>Profiles, reviews &amp; spotlights</h2>
+      <table class='cat'>
+        <thead><tr><th>Title</th><th>Source</th><th>Date</th><th>Type</th><th>About</th><th>Archive</th></tr></thead><tbody>
+        <tr><td class='t'>Bismuth — No ICO, No Premine and First Python Coin!</td><td data-l='Source'><a href='https://steemit.com/bitcoin/@kingscrown/bismuth-no-ico-no-premine-and-first-python-coin' rel='noopener'>kingscrown — Steemit</a></td><td class='d' data-l='Date'>5 Oct 2017</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Early write-up + embedded interview; fair-launch framing.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/no-ico-no-premine-first-python-coin'>Read</a></td></tr>
+        <tr><td class='t'>Crypto Spotlight: Bismuth (BIS)</td><td data-l='Source'><a href='https://steemit.com/cryptocurrency/@coinstats/crypto-spotlight-bismuth-bis' rel='noopener'>coinstats — Steemit</a></td><td class='d' data-l='Date'>12 Apr 2018</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Profile contrasting Bismuth with ERC-20 hype (CryptoKitties example).</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/crypto-spotlight-bismuth'>Read</a></td></tr>
+        <tr><td class='t'>Bismuth [$BIS] — Valuable project. Hidden gem.</td><td data-l='Source'><a href='https://medium.com/@bitcointrading/bismuth-bis-cryptocurrency-valuable-project-hidden-gem-576c90152cb0' rel='noopener'>Joseph L. / bitcointrading — Medium</a></td><td class='d' data-l='Date'>May 2018</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Investor-oriented profile; quotes the cryptointerview.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/bis-valuable-project-hidden-gem'>Read</a></td></tr>
+        <tr><td class='t'>Bismuth — Project Review</td><td data-l='Source'><a href='https://medium.com/@thant11/bismuth-project-review-fdaa4976bd33' rel='noopener'>Thant11 — Medium</a></td><td class='d' data-l='Date'>2018</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Independent-ish community review of the platform.</td><td data-l='Archive'><span class='none'>—</span></td></tr>
+        <tr><td class='t'>3 Promising Altcoins to Invest in for 2018 (A Thoreau Analysis)</td><td data-l='Source'><a href='https://medium.com/@altcointhoreau/3-promising-altcoins-to-invest-in-for-2018-a-thoreau-analysis-f6cc95cd83' rel='noopener'>altcointhoreau — Medium</a></td><td class='d' data-l='Date'>2018</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Bismuth featured as one of three picks.</td><td data-l='Archive'><span class='none'>—</span></td></tr>
+        <tr><td class='t'>Bismuth: A Dapp Building Platform that doesn’t Bite</td><td data-l='Source'><a href='https://cryptoshib.com/bismuth-dapp-building-platform/' rel='noopener'>CryptoShib</a></td><td class='d' data-l='Date'>12 Apr 2020</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>On Python dApp accessibility.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/dapp-building-platform'>Read</a></td></tr>
+        <tr><td class='t'>Coin Report — Bismuth</td><td data-l='Source'><a href='https://altcointradershandbook.com/coin-report-bismuth/' rel='noopener'>Altcoin Trader’s Handbook</a></td><td class='d' data-l='Date'>7 Dec 2018</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Structured ‘coin report’ on the first Python blockchain.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/coin-report-7-bismuth'>Read</a></td></tr>
+        <tr><td class='t'>Bismuth (BIS) — A Sleeping Legend that Should be Remembered</td><td data-l='Source'><a href='https://publish0x.com/crypto-bits/bismuthbis-a-sleeping-legend-that-should-be-remembered-xxvlvol' rel='noopener'>publish0x — crypto-bits</a></td><td class='d' data-l='Date'>5 Mar 2024</td><td data-l='Type'><span class='chip '>Article</span></td><td class='w' data-l='About'>Retrospective appreciation piece, ~7 years in.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/coverage/sleeping-legend'>Read</a></td></tr>
         </tbody></table></div>
-      <h2 style='margin-top:2rem'>4. Academic &amp; patent record (not interviews — included for the press kit)</h2>
-      <div class='tablewrap'><table class='cat'>
-        <thead><tr><th>Title</th><th>By / Where</th><th>Date</th><th>Type</th><th>What it is</th><th>Archive</th></tr></thead><tbody>
-        <tr><td class='t'>Nonlinear Feedback Control and Stability Analysis of a Proof-of-Work Blockchain</td><td><a href='https://mic-journal.no/ABS/MIC-2017-4-1.asp' target='_blank' rel='noopener'>G. Hovland &amp; J. Kučera — Modeling, Identification and Control (MIC) 38(4)</a></td><td class='muted' style='white-space:nowrap'>2017</td><td><span class='pill'>PEER-REVIEW</span></td><td>Difficulty controller as a feedback-control problem. doi:10.4173/mic.2017.4.1</td><td><a href='/backups/MIC-2017-4-1.pdf' target='_blank'>PDF</a></td></tr>
-        <tr><td class='t'>Tail Removal Block Validation: Implementation and Analysis</td><td><a href='https://mic-journal.no/ABS/MIC-2018-3-1.asp' target='_blank' rel='noopener'>G. Hovland &amp; J. Kučera — MIC</a></td><td class='muted' style='white-space:nowrap'>2018</td><td><span class='pill'>PEER-REVIEW</span></td><td>Block-validation method, simulation and analysis.</td><td><a href='/backups/MIC-2018-3-1.pdf' target='_blank'>PDF</a></td></tr>
-        <tr><td class='t'>Optimizing Performance of a Blockchain (US 10,880,073)</td><td><a href='https://patents.google.com/patent/US10880073B2/en' target='_blank' rel='noopener'>Hwang et al. — IBM (USPTO)</a></td><td class='muted' style='white-space:nowrap'>granted 2020</td><td><span class='pill'>PATENT</span></td><td>IBM patent; Bismuth/Hovland work reportedly listed in prior-art citations (verify the ‘Non-patent citations’ section yourself).</td><td><a href='/backups/US10880073.pdf' target='_blank'>PDF</a></td></tr>
+      <div class='cat-section'><h2>Academic &amp; patent record</h2>
+      <table class='cat'>
+        <thead><tr><th>Title</th><th>Source</th><th>Date</th><th>Type</th><th>About</th><th>Archive</th></tr></thead><tbody>
+        <tr><td class='t'>Nonlinear Feedback Control and Stability Analysis of a Proof-of-Work Blockchain</td><td data-l='Source'><a href='https://mic-journal.no/ABS/MIC-2017-4-1.asp' rel='noopener'>G. Hovland &amp; J. Kučera — Modeling, Identification and Control (MIC) 38(4)</a></td><td class='d' data-l='Date'>2017</td><td data-l='Type'><span class='chip accent'>Peer-reviewed</span></td><td class='w' data-l='About'>Difficulty controller as a feedback-control problem. doi:10.4173/mic.2017.4.1</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/backups/MIC-2017-4-1.pdf'>PDF</a></td></tr>
+        <tr><td class='t'>Tail Removal Block Validation: Implementation and Analysis</td><td data-l='Source'><a href='https://mic-journal.no/ABS/MIC-2018-3-1.asp' rel='noopener'>G. Hovland &amp; J. Kučera — MIC</a></td><td class='d' data-l='Date'>2018</td><td data-l='Type'><span class='chip accent'>Peer-reviewed</span></td><td class='w' data-l='About'>Block-validation method, simulation and analysis.</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/backups/MIC-2018-3-1.pdf'>PDF</a></td></tr>
+        <tr><td class='t'>Optimizing Performance of a Blockchain (US 10,880,073)</td><td data-l='Source'><a href='https://patents.google.com/patent/US10880073B2/en' rel='noopener'>Hwang et al. — IBM (USPTO)</a></td><td class='d' data-l='Date'>granted 2020</td><td data-l='Type'><span class='chip accent'>Patent</span></td><td class='w' data-l='About'>IBM patent; Bismuth/Hovland work reportedly listed in prior-art citations (verify the ‘Non-patent citations’ section yourself).</td><td data-l='Archive'><a class='btn btn-quiet btn-sm' href='/backups/US10880073.pdf'>PDF</a></td></tr>
         </tbody></table></div>
-      <p class='sub' style='margin-top:1.5rem'>How to recover anything dead: open web.archive.org, paste the original URL, pick a snapshot. For a whole-domain sweep, browse web.archive.org/web/*/bismuth.cz/* and /bismuthplatform.com/*. The Bismuth Foundation&#x27;s own ‘Awesome-Bismuth’ repo (github.com/bismuthfoundation/Awesome-Bismuth, Articles.md) is the most complete living list and is worth checking for anything added after this catalog. This document indexes what was findable as of June 2026 and is not guaranteed exhaustive.</p>
-    </section>
-  </div>
-  <footer>
-    <div class='wrap'>
-      <div style='margin-bottom:10px'><a href='https://explorer.bismuth.cz/'>Explorer</a> · <a href='#wallets'>Wallets</a> · <a href='/10-years-of-bismuth'>The Story</a> · <a href='/Bismuth_Interview_Catalog'>Press</a> · <a href='https://bismuthcoin.org/'>Community</a> · <a href='https://github.com/hclivess/Bismuth'>GitHub</a></div>
-      <span>Bismuth — fair-launched Python blockchain, live since 1 May 2017.</span>
-    </div>
-  </footer>
+    </div></div>
+  </main>
+  <footer class='site-foot'><div class='wrap'>
+    <div class='cols'><div class='about'><a class='brand' href='/'><img src='/favicon.svg' alt='' width='22' height='33'>Bismuth</a><p>A fair-launched, from-scratch Python blockchain. No ICO, no premine. Mainnet since 1&nbsp;May&nbsp;2017.</p></div><div><h4>Bismuth</h4><ul><li><a href='/#about'>About</a></li><li><a href='/#wallets'>Wallets</a></li><li><a href='/#node'>Run a node</a></li><li><a href='/10-years-of-bismuth'>The 10-year story</a></li><li><a href='/Bismuth_Interview_Catalog'>Press archive</a></li></ul></div><div><h4>Network</h4><ul><li><a href='https://explorer.bismuth.cz/'>Block explorer</a></li><li><a href='https://explorer.bismuth.cz/#/stats'>Network stats</a></li><li><a href='https://explorer.bismuth.cz/#/nodes'>Nodes</a></li><li><a href='https://explorer.bismuth.cz/#/api'>REST API</a></li></ul></div><div><h4>Community</h4><ul><li><a href='https://github.com/hclivess/Bismuth'>GitHub</a></li><li><a href='https://bismuthcoin.org/'>bismuthcoin.org</a></li><li><a href='https://discord.com/invite/DsEuMQ3'>Discord</a></li><li><a href='https://t.me/cryptobismuth'>Telegram</a></li><li><a href='https://bitcointalk.org/index.php?topic=1896497.0'>Bitcointalk</a></li></ul></div></div>
+    <div class='base'><span>&copy; 2017&ndash;2026 Bismuth contributors &middot; open source</span><span>Built without trackers, cookies or third-party requests.</span></div>
+  </div></footer>
 </body>
 </html>

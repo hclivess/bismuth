@@ -2,7 +2,7 @@
 title: Bismuth Developer Interview HCLivess (The First Python Crypto Currency)
 author: aetsen
 source: Steemit
-date: ""
+date: 7 Mar 2018
 original_url: https://steemit.com/cryptocurrency/@aetsen/bismuth-developer-interview-hclivess
 ---
 

@@ -1,61 +1,47 @@
 <!doctype html>
-<html lang="en" data-bs-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bismuth Explorer</title>
+<title>Bismuth Explorer — blocks, transactions, addresses</title>
+<meta name="description" content="Bismuth block explorer: live blocks, transactions, addresses, tokens, network nodes and statistics, served straight from a mainnet node's REST API.">
+<meta name="theme-color" content="#090c11">
+<meta name="color-scheme" content="dark">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="stylesheet" href="/assets/bootstrap.min.css">
-<style>
-  body{background:#0e1217;color:#e4ebf3}
-  .navbar,.card{background:#161b22;border:1px solid #2a323d;color:#e4ebf3}
-  a{color:#6cb4ff;text-decoration:none} a:hover{text-decoration:underline}
-  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86rem;word-break:break-all}
-  .stat .v{font-size:1.35rem;font-weight:600;color:#fff}
-  .l{font-size:.74rem;text-transform:uppercase;letter-spacing:.05em;color:#eef3f9!important;font-weight:600}
-  .table{color:#e4ebf3} .table>:not(caption)>*>*{background:transparent;border-color:#2a323d;color:#e4ebf3}
-  .table thead th{color:#a7b4c2}
-  .badge-coinbase{background:#1f7a49;color:#fff} .hash{color:#bcccdc}
-  .spinner{color:#a7b4c2} .form-control{background:#0d1117;border-color:#2a323d;color:#e4ebf3}
-  .form-control::placeholder{color:#9aa7b5} .subtle{color:#c2cedb}
-  .table-responsive{border-color:#2a323d}
-  .trunc{display:inline-block;max-width:48ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
-  @media (max-width:576px){
-    .navbar .container{flex-wrap:wrap;row-gap:.5rem}
-    .navbar-brand{font-size:1.05rem}
-    form.d-flex{margin-left:0!important}
-    .stat .v{font-size:1.1rem}
-    .table-sm{font-size:.82rem}
-    .trunc{max-width:14ch}
-  }
-</style>
+<!--SITE:CSS--><link rel='stylesheet' href='/assets/site.css?v=bcdf3bddab'><!--/SITE:CSS-->
 </head>
 <body>
-<nav class="navbar navbar-dark">
-  <div class="container py-2">
-    <a class="navbar-brand fw-bold" href="#/">⬡ Bismuth Explorer</a>
-    <form class="d-flex flex-grow-1 ms-sm-3" onsubmit="return doSearch(event)">
-      <input id="q" class="form-control me-2 flex-grow-1" placeholder="block height · block hash · tx signature · address" autocomplete="off">
-      <button class="btn btn-primary flex-shrink-0" type="submit">Search</button>
-    </form>
-  </div>
-</nav>
-
-<div class="container pt-2">
-  <div class="subtle small">
-    <a href="#/blocks/">Blocks</a> &middot; <a href="#/tokens">Tokens</a> &middot;
-    <a href="#/nodes">Nodes</a> &middot; <a href="#/vm">Contracts</a> &middot; <a href="#/supply">Supply</a>
-    &middot; <a href="#/stats">Stats</a>
-    &middot; <a href="#/api">API</a>
-    &middot; <a href="javascript:void(0)" onclick="var u=prompt('Node API base (e.g. http://127.0.0.1:5659 for your local node):','http://127.0.0.1:5659');if(u)connectNode(u);">connect node…</a>
-  </div>
-  <div id="nodebar" class="pt-2"></div>
-</div>
-<div class="container py-3">
+<!--SITE:HEADER-->
+  <a class='skip' href='#content'>Skip to content</a>
+  <header class='site-head'><div class='wrap'>
+    <a class='brand' href='https://bismuth.cz' aria-label='Bismuth home'><img src='/favicon.svg' alt='' width='22' height='33'>Bismuth<span class='sub'>Explorer</span></a>
+    <nav class='nav' aria-label='Primary'><a href='https://bismuth.cz/#about'>About</a><a href='https://bismuth.cz/#wallets'>Wallets</a><a href='https://bismuth.cz/#node'>Run a node</a><a href='https://bismuth.cz/10-years-of-bismuth'>Story</a><a href='https://bismuth.cz/Bismuth_Interview_Catalog'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a class='cta' href='https://explorer.bismuth.cz/' aria-current='page'>Explorer</a></nav>
+    <details class='menu'><summary aria-label='Menu'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 7h16M4 12h16M4 17h16'/></svg></summary><div class='panel'><a href='https://bismuth.cz/#about'>About</a><a href='https://bismuth.cz/#wallets'>Wallets</a><a href='https://bismuth.cz/#node'>Run a node</a><a href='https://bismuth.cz/10-years-of-bismuth'>Story</a><a href='https://bismuth.cz/Bismuth_Interview_Catalog'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a href='https://explorer.bismuth.cz/'>Explorer</a></div></details>
+  </div></header>
+<!--/SITE:HEADER-->
+<div class="xbar"><div class="wrap">
+  <form class="xsearch" role="search" onsubmit="return doSearch(event)">
+    <input id="q" class="form-control" placeholder="Block height, hash, transaction or address" autocomplete="off" aria-label="Search">
+    <button class="btn btn-primary flex-shrink-0" type="submit">Search</button>
+  </form>
+  <nav class="xtabs" id="xtabs" aria-label="Explorer">
+    <a href="#/blocks/" data-t="blocks">Blocks</a><a href="#/tokens" data-t="tokens">Tokens</a>
+    <a href="#/nodes" data-t="nodes">Nodes</a><a href="#/supply" data-t="supply">Supply</a>
+    <a href="#/stats" data-t="stats">Stats</a><a href="#/api" data-t="api">API</a>
+    <a href="javascript:void(0)" onclick="var u=prompt('Node API base (e.g. http://127.0.0.1:5659 for your local node):','http://127.0.0.1:5659');if(u)connectNode(u);">Connect node…</a>
+  </nav>
+</div></div>
+<main id="content" class="xmain"><div class="wrap">
+  <div id="nodebar"></div>
   <div id="status" class="row g-2 mb-3"></div>
   <div id="main"></div>
-  <p class="text-center mt-4 subtle">Live data from the Bismuth node REST API · <b style="color:#9be29b">bright v3</b> · <a href="https://bismuth.cz">bismuth.cz</a></p>
-</div>
+</div></main>
+<!--SITE:FOOTER-->
+  <footer class='site-foot'><div class='wrap'>
+    <div class='cols'><div class='about'><a class='brand' href='https://bismuth.cz'><img src='/favicon.svg' alt='' width='22' height='33'>Bismuth</a><p>A fair-launched, from-scratch Python blockchain. No ICO, no premine. Mainnet since 1&nbsp;May&nbsp;2017.</p></div><div><h4>Bismuth</h4><ul><li><a href='https://bismuth.cz/#about'>About</a></li><li><a href='https://bismuth.cz/#wallets'>Wallets</a></li><li><a href='https://bismuth.cz/#node'>Run a node</a></li><li><a href='https://bismuth.cz/10-years-of-bismuth'>The 10-year story</a></li><li><a href='https://bismuth.cz/Bismuth_Interview_Catalog'>Press archive</a></li></ul></div><div><h4>Network</h4><ul><li><a href='https://explorer.bismuth.cz/'>Block explorer</a></li><li><a href='https://explorer.bismuth.cz/#/stats'>Network stats</a></li><li><a href='https://explorer.bismuth.cz/#/nodes'>Nodes</a></li><li><a href='https://explorer.bismuth.cz/#/api'>REST API</a></li></ul></div><div><h4>Community</h4><ul><li><a href='https://github.com/hclivess/Bismuth'>GitHub</a></li><li><a href='https://bismuthcoin.org/'>bismuthcoin.org</a></li><li><a href='https://discord.com/invite/DsEuMQ3'>Discord</a></li><li><a href='https://t.me/cryptobismuth'>Telegram</a></li><li><a href='https://bitcointalk.org/index.php?topic=1896497.0'>Bitcointalk</a></li></ul></div></div>
+    <div class='base'><span>&copy; 2017&ndash;2026 Bismuth contributors &middot; open source</span><span>Built without trackers, cookies or third-party requests.</span></div>
+  </div></footer>
+<!--/SITE:FOOTER-->
 
 <script>
 let API = localStorage.getItem('bisnode') || '/api';
@@ -263,7 +249,7 @@ async function apiView(){
       <td class="mono">${esc(it.path)}</td>
       <td class="subtle small">${esc(it.desc)}</td>
       <td class="text-end">${it.run?`<button class="btn btn-sm btn-outline-info py-0" data-i="${i}">run ▸</button>`:''}</td></tr>
-      ${it.run?`<tr id="ao-${i}" style="display:none"><td></td><td colspan="3"><pre class="mono small mb-0" style="white-space:pre-wrap;max-height:340px;overflow:auto;background:#0d1117;padding:.5rem;border:1px solid #2a323d;border-radius:4px"></pre></td></tr>`:''}`).join('');
+      ${it.run?`<tr id="ao-${i}" style="display:none"><td></td><td colspan="3"><pre class="mono small mb-0" style="white-space:pre-wrap;max-height:340px;overflow:auto;background:#090c11;padding:.5rem;border:1px solid #1d242f;border-radius:4px"></pre></td></tr>`:''}`).join('');
     // NB: setMain()->el() keeps only the FIRST top-level node, so everything must live under ONE root div
     // (meta + status grid + endpoints table were 3 siblings, which silently dropped all but the meta).
     setMain(`<div>${meta}${grid}
@@ -294,40 +280,17 @@ async function supplyView(){
       <p class="subtle small mt-3">Circulating supply = total mining emission (rewards minus fees) plus the concluded dev / Hypernode rewards, summed from the ledger.</p></div>`);
   }catch(e){errBox(e);}
 }
-async function vmList(){
-  loading();
-  try{const d=await api('/vm/contracts');
-    if(!d.enabled){setMain(`<div class="card p-3"><h5>Contracts</h5><p class="subtle py-3">The decentralized-apps VM is not enabled on this node${d.fork_height?'':' (or hf2 has not activated yet)'} — contracts execute post-fork.</p></div>`);return;}
-    const rows=(d.contracts||[]).map(a=>`<tr><td class="mono"><a class="trunc" title="${esc(a)}" href="#/vm/${esc(a)}">${short(a,40)}</a></td></tr>`).join('');
-    setMain(`<div class="card p-3"><h5>Contracts <span class="subtle small">(${d.count||0}${d.fork_height?' · hf2 @ '+d.fork_height:''})</span></h5>
-      ${d.count?`<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Contract address</th></tr></thead><tbody>${rows}</tbody></table></div>`
-        :'<p class="subtle">No contracts deployed yet.</p>'}
-      <p class="subtle small mt-2">Deterministic VM: deploy with a <span class="mono">vm:deploy</span> tx (bytecode), call with <span class="mono">vm:call</span>. Supports Bitcoin-style HTLC primitives (SHA256 + block-height timelock) for trustless atomic swaps.</p></div>`);
-  }catch(e){setMain('<div class="card p-3"><h5>Contracts</h5><p class="subtle py-3">This node does not expose the VM API (it predates the contract layer).</p></div>');}
-}
-async function vmContract(addr){
-  loading();
-  try{const d=await api('/vm/contract/'+encodeURIComponent(addr));
-    const rows=(d.storage||[]).map(s=>`<tr><td class="mono">${esc(s.key)}</td><td class="mono">${esc(s.value)}</td></tr>`).join('');
-    setMain(`<div class="card p-3"><h5>Contract</h5><div class="mono mb-2">${esc(d.address)}</div>
-      <div class="row g-2 mb-3">
-        <div class="col"><div class="card stat p-2"><div class="l">code size</div><div class="v">${d.code_size} B</div></div></div>
-        <div class="col"><div class="card stat p-2"><div class="l">storage slots</div><div class="v">${d.slots}</div></div></div></div>
-      <h6>Storage</h6>${d.slots?`<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="subtle">No storage set.</p>'}
-      <h6 class="mt-3">Bytecode</h6><div class="mono hash" style="word-break:break-all">${esc(d.code)}</div></div>`);
-  }catch(e){errBox(e);}
-}
 // ---- Statistics page: inline-SVG charts + node geomap, zero external deps ----
 function svgBars(data,{w=880,h=240,pad=36}={}){
   if(!data.length)return '<div class="subtle">No data.</div>';
   const max=Math.max(...data.map(d=>d.v),1),bw=(w-pad*2)/data.length;
   const bars=data.map((d,i)=>{const bh=(h-pad*2)*(d.v/max),x=pad+i*bw,y=h-pad-bh;
-    return `<rect x="${(x+1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${bh.toFixed(1)}" fill="#6cb4ff"><title>${esc(d.k)}: ${d.v.toLocaleString()}</title></rect>`;}).join('');
+    return `<rect x="${(x+1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${bh.toFixed(1)}" fill="#6aa8f0"><title>${esc(d.k)}: ${d.v.toLocaleString()}</title></rect>`;}).join('');
   const step=Math.max(1,Math.ceil(data.length/12));
-  const labels=data.map((d,i)=>i%step===0?`<text x="${(pad+i*bw+bw/2).toFixed(1)}" y="${h-pad+14}" font-size="10" fill="#9aa7b5" text-anchor="middle">${esc(d.k)}</text>`:'').join('');
+  const labels=data.map((d,i)=>i%step===0?`<text x="${(pad+i*bw+bw/2).toFixed(1)}" y="${h-pad+14}" font-size="10" fill="#8e9bab" text-anchor="middle">${esc(d.k)}</text>`:'').join('');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" style="max-width:100%">
-    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#2a323d"/>
-    <text x="${pad-4}" y="${pad+4}" font-size="10" fill="#9aa7b5" text-anchor="end">${max.toLocaleString()}</text>
+    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#1d242f"/>
+    <text x="${pad-4}" y="${pad+4}" font-size="10" fill="#8e9bab" text-anchor="end">${max.toLocaleString()}</text>
     ${bars}${labels}</svg>`;
 }
 function svgLine(data,{w=880,h=240,pad=44}={}){
@@ -337,28 +300,28 @@ function svgLine(data,{w=880,h=240,pad=44}={}){
   const sx=x=>pad+(w-pad*2)*((x-minx)/((maxx-minx)||1)),sy=y=>h-pad-(h-pad*2)*((y-miny)/((maxy-miny)||1));
   const pts=data.map(d=>`${sx(d.x).toFixed(1)},${sy(d.y).toFixed(1)}`).join(' ');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" style="max-width:100%">
-    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#2a323d"/>
-    <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h-pad}" stroke="#2a323d"/>
-    <polyline points="${pts}" fill="none" stroke="#9be29b" stroke-width="1.5"/>
-    <text x="${pad-4}" y="${pad+4}" font-size="10" fill="#9aa7b5" text-anchor="end">${maxy.toFixed(2)}</text>
-    <text x="${pad-4}" y="${h-pad}" font-size="10" fill="#9aa7b5" text-anchor="end">${miny.toFixed(2)}</text>
-    <text x="${pad}" y="${h-pad+14}" font-size="10" fill="#9aa7b5">${esc(data[0].lbl||'')}</text>
-    <text x="${w-pad}" y="${h-pad+14}" font-size="10" fill="#9aa7b5" text-anchor="end">${esc(data[data.length-1].lbl||'')}</text></svg>`;
+    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#1d242f"/>
+    <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h-pad}" stroke="#1d242f"/>
+    <polyline points="${pts}" fill="none" stroke="#5fd39a" stroke-width="1.5"/>
+    <text x="${pad-4}" y="${pad+4}" font-size="10" fill="#8e9bab" text-anchor="end">${maxy.toFixed(2)}</text>
+    <text x="${pad-4}" y="${h-pad}" font-size="10" fill="#8e9bab" text-anchor="end">${miny.toFixed(2)}</text>
+    <text x="${pad}" y="${h-pad+14}" font-size="10" fill="#8e9bab">${esc(data[0].lbl||'')}</text>
+    <text x="${w-pad}" y="${h-pad+14}" font-size="10" fill="#8e9bab" text-anchor="end">${esc(data[data.length-1].lbl||'')}</text></svg>`;
 }
 function svgGeo(points,{w=880,h=440}={}){
   const g=[];
-  for(let lon=-150;lon<=150;lon+=30)g.push(`<line x1="${((lon+180)/360*w).toFixed(1)}" y1="0" x2="${((lon+180)/360*w).toFixed(1)}" y2="${h}" stroke="#1a212b" stroke-opacity="0.6"/>`);
-  for(let lat=-60;lat<=60;lat+=30)g.push(`<line x1="0" y1="${((90-lat)/180*h).toFixed(1)}" x2="${w}" y2="${((90-lat)/180*h).toFixed(1)}" stroke="#1a212b" stroke-opacity="0.6"/>`);
+  for(let lon=-150;lon<=150;lon+=30)g.push(`<line x1="${((lon+180)/360*w).toFixed(1)}" y1="0" x2="${((lon+180)/360*w).toFixed(1)}" y2="${h}" stroke="#1d242f" stroke-opacity="0.6"/>`);
+  for(let lat=-60;lat<=60;lat+=30)g.push(`<line x1="0" y1="${((90-lat)/180*h).toFixed(1)}" x2="${w}" y2="${((90-lat)/180*h).toFixed(1)}" stroke="#1d242f" stroke-opacity="0.6"/>`);
   // Earth in the background (equirectangular world.svg, same lon/lat projection as the dots below).
   const earth=`<image x="0" y="0" width="${w}" height="${h}" href="assets/world.svg" preserveAspectRatio="none"/>`;
-  const COL={connected:'#6cb4ff',known:'#8aa0bd',banned:'#ff5d5d'};
+  const COL={connected:'#6aa8f0',known:'#7d8ea3',banned:'#f07a7a'};
   // banned drawn last (on top) so they're never hidden under a connected dot at the same location
   const order={connected:0,known:1,banned:2};
   const dots=points.slice().sort((a,b)=>(order[a.status]||0)-(order[b.status]||0)).map(p=>{
-    const x=(p.lon+180)/360*w,y=(90-p.lat)/180*h,st=p.status||'connected',c=COL[st]||'#6cb4ff';
+    const x=(p.lon+180)/360*w,y=(90-p.lat)/180*h,st=p.status||'connected',c=COL[st]||'#6aa8f0';
     const r=st==='connected'?3.6:(st==='banned'?3.2:2.4),o=st==='known'?0.6:0.9;
-    return `<g><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r+3).toFixed(1)}" fill="${c}" fill-opacity="0.16"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${c}" fill-opacity="${o}" stroke="#0b1016" stroke-width="0.5"><title>${esc(st)} · ${esc((p.city?p.city+', ':'')+(p.country||''))} — ${esc(p.ip)}</title></circle></g>`;}).join('');
-  return `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" style="max-width:100%;background:#0b1016;border:1px solid #2a323d;border-radius:6px">${earth}${g.join('')}${dots}</svg>`;
+    return `<g><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r+3).toFixed(1)}" fill="${c}" fill-opacity="0.16"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${c}" fill-opacity="${o}" stroke="#090c11" stroke-width="0.5"><title>${esc(st)} · ${esc((p.city?p.city+', ':'')+(p.country||''))} — ${esc(p.ip)}</title></circle></g>`;}).join('');
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" style="max-width:100%;background:#090c11;border:1px solid #1d242f;border-radius:6px">${earth}${g.join('')}${dots}</svg>`;
 }
 // ---- stats helpers ----
 function nf(v,dp){if(v==null||v===''||isNaN(v))return '-';return Number(v).toLocaleString(undefined,{minimumFractionDigits:dp||0,maximumFractionDigits:dp||0});}
@@ -399,7 +362,7 @@ async function statsView(){
       if(market.price_usd!=null)cardsArr.push(['Price','$'+nf(market.price_usd,4)]);
       if(market.market_cap_usd!=null)cardsArr.push(['Market cap','$'+compact(market.market_cap_usd)]);
       if(market.volume_24h_usd!=null)cardsArr.push(['24h vol','$'+compact(market.volume_24h_usd)]);
-      if(market.change_24h!=null)cardsArr.push(['24h',`<span style="color:${market.change_24h>=0?'#9be29b':'#ff8585'}">${market.change_24h>=0?'+':''}${nf(market.change_24h,2)}%</span>`]);
+      if(market.change_24h!=null)cardsArr.push(['24h',`<span style="color:${market.change_24h>=0?'#5fd39a':'#f07a7a'}">${market.change_24h>=0?'+':''}${nf(market.change_24h,2)}%</span>`]);
     }
     const cards=cardsArr.length?`<div class="row g-2 mb-3">${cardsArr.map(([l,v])=>`<div class="col"><div class="card stat p-2"><div class="l">${l}</div><div class="v">${v}</div></div></div>`).join('')}</div>`:'';
     const txBlock=barsBlock(mon,months.map(m=>({k:m.month,v:m.txs})),'the monthly histogram');
@@ -424,7 +387,7 @@ async function statsView(){
     const ctable=(geo.countries||[]).slice(0,25).map(c=>`<tr><td>${esc(c.country||c.cc||'?')}</td><td>${c.count}</td></tr>`).join('');
     const scnt=geo.status_counts||{};
     const swatch=(col,lbl,n)=>`<span class="me-3" style="white-space:nowrap"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${col};vertical-align:middle;margin-right:5px"></span>${lbl}${n!=null?' · '+n:''}</span>`;
-    const geoLegend=geo.status==='ok'?`<div class="subtle small mb-2">${swatch('#6cb4ff','Connected',scnt.connected||0)}${swatch('#8aa0bd','Known',scnt.known||0)}${swatch('#ff5d5d','Banned',scnt.banned||0)}</div>`:'';
+    const geoLegend=geo.status==='ok'?`<div class="subtle small mb-2">${swatch('#6aa8f0','Connected',scnt.connected||0)}${swatch('#7d8ea3','Known',scnt.known||0)}${swatch('#f07a7a','Banned',scnt.banned||0)}</div>`:'';
     setMain(`<div>
       ${cards}
       <div class="row g-3">
@@ -464,6 +427,8 @@ async function hashLookup(x){loading();try{await api(`/block/hash/${x}`);locatio
 function router(){
   const p=(location.hash||'#/').slice(1).split('/').filter(Boolean);
   nodeBanner();
+  const tab={block:'blocks',blocks:'blocks',token:'tokens',tokens:'tokens',nodes:'nodes',supply:'supply',stats:'stats',api:'api'}[p[0]||'blocks']||'';
+  document.querySelectorAll('#xtabs a[data-t]').forEach(a=>a.classList.toggle('on',a.dataset.t===tab));
   if(p[0]==='at')return connectNode(decodeURIComponent(p[1]));
   if(p[0]==='block')return showBlock(decodeURIComponent(p[1]));
   if(p[0]==='blocks')return blocksList(p[1]);
@@ -475,8 +440,6 @@ function router(){
   if(p[0]==='api')return apiView();
   if(p[0]==='supply')return supplyView();
   if(p[0]==='stats')return statsView();
-  if(p[0]==='vm'&&p[1])return vmContract(decodeURIComponent(p[1]));
-  if(p[0]==='vm')return vmList();
   if(p[0]==='hashlookup')return hashLookup(p[1]);
   return blocksList();
 }

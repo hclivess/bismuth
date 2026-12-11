@@ -3,254 +3,170 @@
 <head>
   <meta charset='utf-8'>
   <meta name='viewport' content='width=device-width, initial-scale=1'>
-  <title>Bismuth — fair-launched Python blockchain (since 2017)</title>
-  <meta name='description' content='Bismuth — a fair-launched, from-scratch Python blockchain (no ICO, no premine) live since 1 May 2017. Block explorer, ledger bootstrap, a 10-year retrospective, and a press archive.'>
+  <title>Bismuth — the fair-launched Python blockchain</title>
+  <meta name='description' content='Bismuth is a fair-launched, from-scratch Python blockchain — no ICO, no premine — on mainnet since 1 May 2017. Wallets, a one-command node installer, the block explorer and a decade of research and press.'>
   <link rel='canonical' href='https://bismuth.cz/'>
   <meta name='robots' content='index, follow, max-image-preview:large'>
-  <meta name='theme-color' content='#0b0f14'>
+  <meta name='theme-color' content='#090c11'>
   <meta name='color-scheme' content='dark'>
   <meta name='author' content='Bismuth Foundation'>
   <meta property='og:type' content='website'>
   <meta property='og:site_name' content='Bismuth'>
-  <meta property='og:title' content='Bismuth — fair-launched Python blockchain (since 2017)'>
-  <meta property='og:description' content='Bismuth — a fair-launched, from-scratch Python blockchain (no ICO, no premine) live since 1 May 2017. Block explorer, ledger bootstrap, a 10-year retrospective, and a press archive.'>
+  <meta property='og:title' content='Bismuth — the fair-launched Python blockchain'>
+  <meta property='og:description' content='Bismuth is a fair-launched, from-scratch Python blockchain — no ICO, no premine — on mainnet since 1 May 2017. Wallets, a one-command node installer, the block explorer and a decade of research and press.'>
   <meta property='og:url' content='https://bismuth.cz/'>
   <meta property='og:image' content='https://bismuth.cz/assets/og.png'>
   <meta property='og:image:width' content='1200'>
   <meta property='og:image:height' content='630'>
   <meta name='twitter:card' content='summary_large_image'>
-  <meta name='twitter:title' content='Bismuth — fair-launched Python blockchain (since 2017)'>
-  <meta name='twitter:description' content='Bismuth — a fair-launched, from-scratch Python blockchain (no ICO, no premine) live since 1 May 2017. Block explorer, ledger bootstrap, a 10-year retrospective, and a press archive.'>
+  <meta name='twitter:title' content='Bismuth — the fair-launched Python blockchain'>
+  <meta name='twitter:description' content='Bismuth is a fair-launched, from-scratch Python blockchain — no ICO, no premine — on mainnet since 1 May 2017. Wallets, a one-command node installer, the block explorer and a decade of research and press.'>
   <meta name='twitter:image' content='https://bismuth.cz/assets/og.png'>
-  <link rel='icon' href='/favicon.svg'>
-  <style>
-    :root{
-      --bg:#0b0f14; --panel:#111823; --line:#1c2530; --txt:#e6edf3; --muted:#8b9bab; --faint:#5c6b7a;
-      --accent:#5fa1ee; --accent2:#b364c2; --deep:#243b6b;
-      --sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-      --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-    }
-    *{box-sizing:border-box}
-    html{scroll-behavior:smooth}
-    body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
-    code{font-family:var(--mono);font-size:.92em;color:#9fd0ff}
-    a{color:var(--accent);text-decoration:none;overflow-wrap:anywhere}
-    a:hover{text-decoration:underline}
-    .wrap{max-width:1040px;margin:0 auto;padding:0 20px}
-    .glow{position:fixed;inset:0;z-index:-1;overflow:hidden;background:
-      radial-gradient(60% 50% at 50% -10%,rgba(95,161,238,.13),transparent 70%),
-      radial-gradient(40% 40% at 90% 10%,rgba(179,100,194,.08),transparent 70%)}
-    .orb{position:absolute;border-radius:50%;filter:blur(90px);opacity:.5;will-change:transform;mix-blend-mode:screen;pointer-events:none}
-    .orb.a{width:46vw;height:46vw;max-width:620px;max-height:620px;top:-12%;left:-8%;
-      background:radial-gradient(circle,rgba(95,161,238,.55),transparent 68%);animation:drift1 26s ease-in-out infinite}
-    .orb.b{width:40vw;height:40vw;max-width:540px;max-height:540px;top:8%;right:-10%;
-      background:radial-gradient(circle,rgba(179,100,194,.42),transparent 68%);animation:drift2 32s ease-in-out infinite}
-    .orb.c{width:34vw;height:34vw;max-width:460px;max-height:460px;bottom:-14%;left:28%;
-      background:radial-gradient(circle,rgba(36,59,107,.65),transparent 70%);animation:drift3 38s ease-in-out infinite}
-    @keyframes drift1{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(6vw,7vh) scale(1.12)}66%{transform:translate(-4vw,3vh) scale(.94)}}
-    @keyframes drift2{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(-7vw,6vh) scale(1.16)}}
-    @keyframes drift3{0%,100%{transform:translate(0,0) scale(1)}40%{transform:translate(5vw,-5vh) scale(1.1)}75%{transform:translate(-3vw,-2vh) scale(.96)}}
-    @media(prefers-reduced-motion:reduce){.orb{animation:none!important}}
-    header.nav{display:flex;align-items:center;justify-content:space-between;padding:20px 0;gap:16px;flex-wrap:wrap}
-    .brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:.5px;font-size:20px;color:var(--txt)}
-    .brand:hover{text-decoration:none}
-    .brand img{width:30px;height:30px}
-    nav a{color:var(--muted);margin-left:22px;font-size:15px;font-weight:600}
-    nav a:hover{color:var(--txt);text-decoration:none}
-    nav a.on{color:var(--txt)}
-    .btn{display:inline-block;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#08111f;
-      font-weight:800;padding:14px 26px;border-radius:12px;font-size:16px;border:0;cursor:pointer;
-      box-shadow:0 6px 24px rgba(95,161,238,.30);transition:transform .12s ease, box-shadow .12s ease}
-    .btn:hover{text-decoration:none;transform:translateY(-1px);box-shadow:0 10px 30px rgba(95,161,238,.42)}
-    .btn.ghost{background:transparent;color:var(--txt);border:1px solid var(--line);box-shadow:none;font-weight:700}
-    .btn.ghost:hover{border-color:var(--accent)}
-    .btn.sm{padding:9px 16px;font-size:14px;font-weight:700;border-radius:10px;box-shadow:none}
-    .btn.sm.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
-    .btn.sm.ghost:hover{border-color:var(--accent);color:var(--txt)}
-    .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-    .hero{text-align:center;padding:52px 0 40px}
-    .hero img.mark{width:96px;height:96px;filter:drop-shadow(0 8px 30px rgba(95,161,238,.35));margin-bottom:8px}
-    .hero h1{font-size:clamp(32px,6vw,56px);line-height:1.08;margin:16px 0 10px;letter-spacing:-.5px}
-    .hero h1 .g{background:linear-gradient(120deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
-    .hero p.lead{font-size:clamp(17px,2.4vw,21px);color:var(--muted);max-width:720px;margin:0 auto 26px}
-    .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:8px}
-    .badges{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:34px 0 0}
-    .badge{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 15px;font-size:13.5px;color:var(--muted)}
-    .badge b{color:var(--txt);font-weight:700}
-    .phead{padding:40px 0 6px}
-    .phead .back{color:var(--muted);font-size:14px}
-    .phead h1{font-size:clamp(26px,4.6vw,42px);line-height:1.12;margin:10px 0 8px;letter-spacing:-.3px}
-    .phead .lead{color:var(--muted);font-size:clamp(16px,2.2vw,19px);max-width:780px;margin:0 0 16px}
-    .phead .meta{color:var(--faint);font-size:14px;margin:0 0 14px}
-    section{padding:44px 0;border-top:1px solid var(--line)}
-    section.plain{border-top:0}
-    h2{font-size:clamp(22px,3.4vw,30px);margin:0 0 6px}
-    .sub{color:var(--muted);margin:0 0 26px;max-width:820px}
-    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px}
-    .grid.two{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
-    .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;transition:border-color .15s ease, transform .15s ease}
-    a.card:hover{text-decoration:none;border-color:var(--accent);transform:translateY(-2px)}
-    .card h3{margin:0 0 8px;font-size:18px;color:var(--txt)}
-    .card p{margin:0;color:var(--muted);font-size:15px}
-    .card .ico{font-size:22px;margin-bottom:10px}
-    .card .tag{display:inline-block;background:rgba(95,161,238,.12);border:1px solid rgba(95,161,238,.28);
-      color:#bcd8ff;font-size:12px;font-weight:600;border-radius:999px;padding:2px 9px;margin-left:6px;vertical-align:middle}
-    .card ul{list-style:none;margin:0;padding:0;font-size:14.5px}
-    .card ul li{margin:0 0 7px;color:var(--muted)}
-    .card ul li a{color:var(--accent)}
-    .card ul li .note{color:var(--faint);font-size:13px}
-    .dl{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-    pre{background:#070b10;border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow:auto;
-      color:#c9d6e5;font-size:13.5px;line-height:1.55;margin:0 0 12px}
-    pre code{color:#c9d6e5}
-    .warn{background:rgba(179,100,194,.07);border:1px solid rgba(179,100,194,.28);border-radius:14px;padding:16px 18px;color:var(--muted);font-size:14.5px}
-    .warn b{color:var(--txt)}
-    /* long-form article typography (10-years + coverage md) */
-    article{max-width:820px;font-size:16.5px;line-height:1.75;color:#c7d2de}
-    article h2{font-size:clamp(20px,3vw,26px);margin:2rem 0 .6rem;padding-bottom:.35rem;border-bottom:1px solid var(--line);color:var(--txt)}
-    article h3{font-size:1.18rem;margin:1.5rem 0 .4rem;color:var(--txt)}
-    article p{margin:0 0 1rem}
-    article a{color:var(--accent)}
-    article ul,article ol{margin:0 0 1rem;padding-left:1.35rem}
-    article li{margin:.35rem 0}
-    article blockquote{border-left:3px solid var(--accent);padding:.2rem 0 .2rem 1rem;color:var(--muted);margin:0 0 1rem}
-    article code{color:#9fd0ff}
-    article em{color:#c9d1d9}
-    article hr{border:0;border-top:1px solid var(--line);margin:1.6rem 0}
-    article img{max-width:100%;height:auto;border-radius:10px}
-    /* catalog tables */
-    .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;margin:0 0 20px}
-    table.cat{border-collapse:collapse;width:100%;font-size:14px;min-width:760px}
-    table.cat th,table.cat td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
-    table.cat tbody tr:last-child td{border-bottom:0}
-    table.cat thead th{background:#0e1621;color:var(--txt);font-weight:700;white-space:nowrap}
-    table.cat tbody tr:hover{background:rgba(95,161,238,.05)}
-    table.cat td.t{font-weight:600;color:var(--txt)}
-    table.cat .pill{display:inline-block;background:var(--panel);border:1px solid var(--line);border-radius:999px;
-      padding:1px 9px;font-size:12px;color:var(--muted)}
-    table.cat .muted{color:var(--faint)}
-    footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--faint);font-size:14px;text-align:center;margin-top:8px}
-    footer a{color:var(--muted);margin:0 9px}
-    .center{text-align:center}
-    @media(max-width:640px){nav{display:none}}
-
-  </style>
-  <script type='application/ld+json'>{"@context": "https://schema.org", "@type": "WebSite", "name": "Bismuth", "url": "https://bismuth.cz/", "description": "Bismuth \u2014 a fair-launched, from-scratch Python blockchain (no ICO, no premine) live since 1 May 2017. Block explorer, ledger bootstrap, a 10-year retrospective, and a press archive.", "publisher": {"@type": "Organization", "name": "Bismuth Foundation", "url": "https://bismuth.cz/"}}</script>
+  <link rel='icon' href='/favicon.svg' type='image/svg+xml'>
+  <link rel='stylesheet' href='/assets/site.css?v=bcdf3bddab'>
+  <script type='application/ld+json'>{"@context": "https://schema.org", "@type": "WebSite", "name": "Bismuth", "url": "https://bismuth.cz/", "description": "Bismuth is a fair-launched, from-scratch Python blockchain \u2014 no ICO, no premine \u2014 on mainnet since 1 May 2017. Wallets, a one-command node installer, the block explorer and a decade of research and press.", "publisher": {"@type": "Organization", "name": "Bismuth Foundation", "url": "https://bismuth.cz/", "logo": "https://bismuth.cz/favicon.svg"}}</script>
 </head>
 <body>
-  <div class='glow'><span class='orb a'></span><span class='orb b'></span><span class='orb c'></span></div>
-  <div class='wrap'>
-    <header class='nav'>
-      <a class='brand' href='/'><img src='/favicon.svg' alt=''> Bismuth</a>
-      <nav><a href='/#wallets'>Wallets</a> <a href='/10-years-of-bismuth'>The Story</a> <a href='/Bismuth_Interview_Catalog'>Press</a> <a href='https://explorer.bismuth.cz/'>Explorer</a> <a href='/#run'>Run a node</a> <a href='https://bismuthcoin.org/'>Community</a> <a href='https://github.com/hclivess/Bismuth'>GitHub</a></nav>
-    </header>
-
-    <div class='hero'>
-      <img class='mark' src='/favicon.svg' alt='Bismuth logo'>
-      <h1>The fair-launched<br><span class='g'>Python blockchain</span></h1>
-      <p class='lead'>Bismuth is a from-scratch blockchain — <b>no ICO, no premine</b> — running on mainnet
-        since <b>1&nbsp;May&nbsp;2017</b>. A decade-long, academically grounded testbed for ideas the rest of
-        the industry named years later.</p>
-      <div class='cta'>
-        <a class='btn' href='https://explorer.bismuth.cz/'>🔍&nbsp; Block Explorer</a>
-        <a class='btn ghost' href='#wallets'>💼&nbsp; Get a wallet</a>
-        <a class='btn ghost' href='/10-years-of-bismuth'>📜&nbsp; The 10-year story</a>
+  <a class='skip' href='#content'>Skip to content</a>
+  <header class='site-head'><div class='wrap'>
+    <a class='brand' href='/' aria-label='Bismuth home'><img src='/favicon.svg' alt='' width='22' height='33'>Bismuth</a>
+    <nav class='nav' aria-label='Primary'><a href='/#about'>About</a><a href='/#wallets'>Wallets</a><a href='/#node'>Run a node</a><a href='/10-years-of-bismuth'>Story</a><a href='/Bismuth_Interview_Catalog'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a class='cta' href='https://explorer.bismuth.cz/'>Explorer</a></nav>
+    <details class='menu'><summary aria-label='Menu'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 7h16M4 12h16M4 17h16'/></svg></summary><div class='panel'><a href='/#about'>About</a><a href='/#wallets'>Wallets</a><a href='/#node'>Run a node</a><a href='/10-years-of-bismuth'>Story</a><a href='/Bismuth_Interview_Catalog'>Press</a><a href='https://github.com/hclivess/Bismuth' class='ext' rel='noopener'>GitHub</a><a href='https://explorer.bismuth.cz/'>Explorer</a></div></details>
+  </div></header>
+  <main id='content'>
+    <div class='wrap'><section class='hero'>
+      <div>
+        <p class='eyebrow'>Mainnet since 1 May 2017</p>
+        <h1>The fair-launched <span class='g'>Python blockchain</span></h1>
+        <p class='lead'>Bismuth is an original blockchain written from scratch in Python. <b>No ICO, no premine</b>:
+          every coin in circulation was mined. Nearly a decade of uninterrupted mainnet, a peer-reviewed difficulty
+          controller, and a codebase anyone can read and run.</p>
+        <div class='actions'>
+          <a class='btn btn-primary' href='#wallets'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Get a wallet</a>
+          <a class='btn btn-secondary' href='https://explorer.bismuth.cz/'>Open the explorer<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></a>
+        </div>
+        <ul class='facts'>
+          <li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>No ICO</li><li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>No premine</li>
+          <li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>Open source</li><li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>Peer-reviewed</li>
+        </ul>
       </div>
-      <div class='badges'>
-        <span class='badge'>🎯 <b>Fair launch</b>, no premine</span>
-        <span class='badge'>🐍 <b>Python</b>, from scratch</span>
-        <span class='badge'>📅 Live since <b>2017</b></span>
-        <span class='badge'>🎓 <b>Peer-reviewed</b> consensus</span>
-      </div>
-    </div>
-
-    <section id='what'>
-      <h2>What is Bismuth?</h2>
-      <p class='sub'>An account-based chain widely cited as the first blockchain written in Python — not a
-        fork, built from the ground up with an unusually broad plugin ecosystem.</p>
-      <div class='grid'><div class='card'><div class='ico'>🎯</div><h3>Fair launch</h3><p>No ICO, no premine — mainnet since 1 May 2017. Everyone started from the same block zero.</p></div><div class='card'><div class='ico'>🐍</div><h3>Python, from scratch</h3><p>Widely cited as the first blockchain written in Python — an original codebase, not a fork.</p></div><div class='card'><div class='ico'>🧾</div><h3>Account model</h3><p>Signature-derived transaction IDs, with arbitrary <code>operation</code> + <code>openfield</code> data on every tx.</p></div><div class='card'><div class='ico'>⛏️</div><h3>Heavy3 PoW</h3><p>CPU/GPU-friendly proof-of-work with a peer-reviewed difficulty controller.</p></div><div class='card'><div class='ico'>🧩</div><h3>Plugin ecosystem</h3><p>Tokens, aliases, NFTs, DEX, naming and state channels — as composable building blocks.</p></div><div class='card'><div class='ico'>🎓</div><h3>Peer-reviewed</h3><p>Consensus analysed in <em>Modeling, Identification and Control</em> (2017–2018).</p></div></div>
-    </section>
-
-    <section id='wallets'>
-      <h2>💼 Get a wallet</h2>
-      <p class='sub'>Hosted right here on bismuth.cz — no third-party redirects. Verify your download against
-        <a href='/wallets/SHA256SUMS.txt'>SHA256SUMS.txt</a>.</p>
-      <div class='grid two'><div class='card'><h3>Tornado Wallet <span class='tag'>v0.1.48</span></h3><p>The recommended desktop wallet — full GUI, HD accounts, tokens &amp; aliases. Runs on Windows, macOS and Linux.</p><div class='dl'><a href='/wallets/TornadoBismuthWallet-0.1.48-setup.exe' class='btn sm ghost'>🪟 Windows</a><a href='/wallets/Tornado.Bismuth.Wallet.dmg' class='btn sm ghost'>🍎 macOS</a><a href='/wallets/TornadoBismuthWallet-x86_64.AppImage' class='btn sm ghost'>🐧 Linux</a></div><p style='margin-top:12px;font-size:13.5px'>Source &amp; release notes: <a href='https://github.com/bismuthfoundation/TornadoWallet'>TornadoWallet</a></p></div><div class='card'><h3>Tk Wallet <span class='tag'>0.9.4</span></h3><p>Classic lightweight Tkinter wallet — small, simple, battle-tested.</p><div class='dl'><a href='/wallets/Bismuth_wallet.exe' class='btn sm ghost'>🪟 Windows</a></div><p style='margin-top:12px;font-size:13.5px'>Source: <a href='https://github.com/bismuthfoundation/tk-wallet'>tk-wallet</a></p></div><div class='card'><h3>Paper Wallet <span class='tag'>offline</span></h3><p>Generate an offline cold-storage key pair in your browser — air-gapped, nothing sent anywhere.</p><div class='dl'><a href='https://github.com/AngainorDev/BIS-Paper' class='btn sm ghost'>Get it on GitHub</a></div></div><div class='card'><h3>Web wallets <span class='tag'>self-host</span></h3><p>Run your own node and connect a wallet to it, or use a public wallet server.</p><div class='dl'><a href='https://bismuth.im/wservers' class='btn sm ghost'>Active wallet servers</a></div></div></div>
-    </section>
-
-    <section id='story'>
-      <h2>📜 The story</h2>
-      <div class='card'>
-        <h3>10 Years of Bismuth</h3>
-        <p>A cited retrospective on the project's architectural firsts (2017–2026): semantic data/meaning
-          layering, an early plugin ecosystem and NFTs, on-chain sensor data before &ldquo;DePIN&rdquo; had a
-          name, and a peer-reviewed proof-of-work difficulty controller.</p>
-        <div class='btnrow'>
-          <a class='btn sm' href='/10-years-of-bismuth'>Read on site →</a>
-          <div class='dl'><a href='/10-years-of-bismuth.pdf' class='btn sm ghost'>PDF</a><a href='/10-years-of-bismuth.md' class='btn sm ghost'>Markdown</a><a href='/10-years-of-bismuth.bbcode.txt' class='btn sm ghost'>BitcoinTalk</a></div>
+      <aside class='netpanel' aria-label='Live network status'>
+        <div class='top'><span class='live' id='k-live'><i></i><span>Mainnet</span></span><span>Updated every 20&nbsp;s</span></div>
+        <div class='kpis'>
+          <div class='kpi wide'><div class='k'>Block height</div><div class='v' id='k-height'>—</div></div>
+          <div class='kpi'><div class='k'>Difficulty</div><div class='v' id='k-diff'>—</div></div>
+          <div class='kpi'><div class='k'>Avg block time</div><div class='v' id='k-time'>—</div></div>
+          <div class='kpi wide'><div class='k'>Network consensus</div><div class='v' id='k-cons'>—</div></div>
+        </div>
+        <div class='foot'><span class='hashline' id='k-hash'>&nbsp;</span>
+          <a href='https://explorer.bismuth.cz/'>Explorer&nbsp;→</a></div>
+      </aside>
+    </section></div>
+    <section class='section' id='about'><div class='wrap'>
+      <div class='s-head'><p class='eyebrow'>Protocol</p><h2>Built from first principles</h2>
+        <p>An account-based chain with its own consensus, its own proof-of-work and its own codebase,
+          designed to be understood, not just used.</p></div>
+      <div class='grid g3'><div class='tile'><div class='ico'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z'/><path d='m9 12 2 2 4-4'/></svg></div><h3>Fair launch</h3><p>No ICO, no premine, no founder allocation. Every coin was mined, starting from the same genesis block on 1&nbsp;May&nbsp;2017.</p></div><div class='tile'><div class='ico'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14'/></svg></div><h3>Original Python codebase</h3><p>Not a fork. Widely cited as the first blockchain written in Python, and readable end to end.</p></div><div class='tile'><div class='ico'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='m12 3 9 5-9 5-9-5z'/><path d='m3 13 9 5 9-5'/></svg></div><h3>Data on every transaction</h3><p>Each transaction carries an <code>operation</code> and an <code>openfield</code>, so applications build directly on the base layer.</p></div><div class='tile'><div class='ico'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><rect x='6' y='6' width='12' height='12' rx='2'/><path d='M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4'/></svg></div><h3>Heavy3 proof-of-work</h3><p>Memory-hard proof-of-work mined on CPUs and GPUs, steered by a feedback-control difficulty algorithm.</p></div><div class='tile'><div class='ico'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4h2a2 2 0 1 0 0-4H6V6h4z'/></svg></div><h3>Lean core, optional plugins</h3><p>Tokens, aliases and other features run as optional plugins over a small consensus core with an LMDB ledger.</p></div><div class='tile'><div class='ico'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z'/><path d='M4 21V5M8 7h7'/></svg></div><h3>Peer-reviewed</h3><p>Consensus and block validation analysed in <em>Modeling, Identification and Control</em> (2017, 2018).</p></div></div>
+    </div></section>
+    <section class='section' id='wallets'><div class='wrap'>
+      <div class='s-head row-between'><div><p class='eyebrow'>Wallets</p><h2>Hold and send BIS</h2>
+        <p>Official builds, served directly from bismuth.cz. No third-party redirects.</p></div>
+        <a class='btn btn-quiet btn-sm' href='/wallets/SHA256SUMS.txt'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z'/><path d='M14 3v5h5'/></svg>SHA256SUMS</a></div>
+      <div class='list'><div class='row-item'><div><h3>Tornado Wallet<span class='chip accent'>Recommended</span></h3><p>Full desktop wallet with HD accounts, tokens and aliases. Version 0.1.48.</p><div class='src'>Source: <a href='https://github.com/bismuthfoundation/TornadoWallet'>bismuthfoundation/TornadoWallet</a></div></div><div class='actions'><a class='btn btn-secondary btn-sm' href='/wallets/TornadoBismuthWallet-0.1.48-setup.exe'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Windows</a><a class='btn btn-secondary btn-sm' href='/wallets/Tornado.Bismuth.Wallet.dmg'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>macOS</a><a class='btn btn-secondary btn-sm' href='/wallets/TornadoBismuthWallet-x86_64.AppImage'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Linux</a></div></div><div class='row-item'><div><h3>Tk Wallet<span class='chip '>Lightweight</span></h3><p>The classic compact wallet: small, simple, battle-tested. Version 0.9.4.</p><div class='src'>Source: <a href='https://github.com/bismuthfoundation/tk-wallet'>bismuthfoundation/tk-wallet</a></div></div><div class='actions'><a class='btn btn-secondary btn-sm' href='/wallets/Bismuth_wallet.exe'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Windows</a></div></div><div class='row-item'><div><h3>Paper Wallet<span class='chip '>Cold storage</span></h3><p>Generate an offline key pair in your browser. Air-gapped; nothing is sent anywhere.</p></div><div class='actions'><a class='btn btn-quiet btn-sm' href='https://github.com/AngainorDev/BIS-Paper' rel='noopener'>GitHub<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/></svg></a></div></div><div class='row-item'><div><h3>Wallet servers</h3><p>Connect a light wallet to your own node, or to one of the public wallet servers.</p></div><div class='actions'><a class='btn btn-quiet btn-sm' href='https://bismuth.im/wservers' rel='noopener'>Server list<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/></svg></a></div></div></div>
+      <p class='note'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z'/><path d='m9 12 2 2 4-4'/></svg>Verify every download against the published SHA-256 checksums before running it.</p>
+    </div></section>
+    <section class='section' id='node'><div class='wrap split'>
+      <div>
+        <div class='s-head' style='margin-bottom:28px'><p class='eyebrow'>Run a node</p><h2>One command to a synced node</h2>
+          <p>The installer sets up everything a mainnet node needs and leaves a service that starts on boot.</p></div>
+        <ul class='checks'>
+          <li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg><div>Installs every dependency <span>— including the signature libraries mainnet needs</span></div></li>
+          <li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg><div>Registers the <code>bismuth-node</code> systemd service <span>— starts on boot</span></div></li>
+          <li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg><div>Bootstraps the ledger from a peer <span>— tip-hash verified, so it starts near the chain tip</span></div></li>
+          <li><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg><div>REST API on port 5659 <span>— the same API this site and the explorer use</span></div></li>
+        </ul>
+        <div class='actions'>
+          <a class='btn btn-secondary btn-sm' href='https://github.com/hclivess/Bismuth/blob/main/doc/11-configuration.md'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z'/><path d='M4 21V5M8 7h7'/></svg>Configuration reference</a>
+          <a class='btn btn-quiet btn-sm' href='https://github.com/hclivess/Bismuth'>Source on GitHub<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/></svg></a>
         </div>
       </div>
-    </section>
-
-    <section id='press'>
-      <h2>🎙️ Press &amp; coverage</h2>
-      <p class='sub'>A working bibliography of interviews, profiles, reviews and academic papers covering
-        Bismuth (2017–2024) — with cleaned, link-rot-proof local copies of each piece.</p>
-      <div class='grid two'><a class='card' href='/coverage/developer-interview-hclivess'><h3>Bismuth Developer Interview HCLivess (The First Python Crypto Currency)</h3><p>Steemit · &quot;&quot;</p></a><a class='card' href='/coverage/teamtalks-32-bismuth'><h3>TEAMTALKS #32 — Bismuth</h3><p>Medium · Aug 8, 2019</p></a><a class='card' href='/coverage/sleeping-legend'><h3>Bismuth(BIS) - A Sleeping Legend that Should be Remembered</h3><p>publish0x · 5 Mar 2024</p></a><a class='card' href='/coverage/first-python-blockchain-blackbeard'><h3>Bismuth — the first Python Blockchain</h3><p>Medium · Jan 16, 2019</p></a></div>
-      <div class='btnrow'><a class='btn sm' href='/Bismuth_Interview_Catalog'>Browse the full catalog →</a></div>
-    </section>
-
-    <section id='run'>
-      <h2>⛏️ Run a node</h2>
-      <p class='sub'>One command. The installer pulls every dependency (including the ed25519 / ecdsa signer
-        libs mainnet needs), registers a <code>systemd</code> service that starts on boot, and the node
-        <b>auto-bootstraps a recent ledger snapshot on first run</b> — so it starts near the chain tip, not
-        from genesis. No manual downloads, no pip juggling.</p>
-      <div class='grid two'>
-        <div class='card'>
-          <h3>Install &amp; run (Linux)</h3>
-          <pre><code>git clone https://github.com/hclivess/Bismuth
-cd Bismuth
-sudo ./install_node.sh</code></pre>
-          <p>That's it — deps, the <code>bismuth-node</code> service and the ledger bootstrap are handled for
-            you. Check it with <code>systemctl status bismuth-node</code>.</p>
+      <div>
+        <div class='term'>
+          <div class='bar'><i></i><i></i><i></i><span>bash — Linux</span>
+            <button class='copy' type='button' data-copy='cmd'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><rect x='9' y='9' width='11' height='11' rx='2'/><path d='M5 15V5a1 1 0 0 1 1-1h10'/></svg><span>Copy</span></button></div>
+          <pre id='cmd'><span class='p'>$ </span>git clone https://github.com/hclivess/Bismuth
+<span class='p'>$ </span>cd Bismuth
+<span class='p'>$ </span>sudo ./install_node.sh
+<span class='c'># check on it</span>
+<span class='p'>$ </span>systemctl status bismuth-node</pre>
         </div>
-        <div class='card'>
-          <h3>Options</h3>
-          <ul>
-            <li><code>--tor</code> <span class='note'>— also install Tor for private onion routing</span></li>
-            <li><code>--regnet</code> <span class='note'>— a local regtest node for development</span></li>
-            <li><code>--no-start</code> / <code>--restart</code> <span class='note'>— control the service</span></li>
-            <li>Idempotent &amp; re-runnable; won't disturb a running node unless you ask.</li>
-          </ul>
+        <div class='opts'>
+          <div><code>--tor</code><span>Also install Tor for private onion routing</span></div>
+          <div><code>--regnet</code><span>A local regtest node for development</span></div>
+          <div><code>--no-start</code><span>Install without starting the service</span></div>
+          <div><code>--restart</code><span>Restart a running node after an update</span></div>
         </div>
       </div>
-      <p class='sub' style='margin-top:16px'>Advanced: a fresh node bootstraps its LMDB ledger straight
-        from a peer's live database (tip-hash verified), or syncs from genesis. All settings:
-        <a href='https://github.com/hclivess/Bismuth/blob/main/doc/11-configuration.md'>doc/11</a>.</p>
-    </section>
-
-    <section>
-      <h2>🌐 Ecosystem &amp; services</h2>
-      <p class='sub'>The wider Bismuth ecosystem — explorers, pools, infrastructure and community.</p>
-      <div class='grid'><div class='card'><h3>Explorers</h3><ul><li><a href='https://explorer.bismuth.cz/' target='_blank' rel='noopener'>explorer.bismuth.cz</a> <span class='note'>— full stats &amp; geomap</span></li><li><a href='https://bismuth.im/' target='_blank' rel='noopener'>bismuth.im</a> <span class='note'>— community explorer &amp; API</span></li><li><a href='https://mybismuth.com/' target='_blank' rel='noopener'>mybismuth.com</a> <span class='note'>— alternative explorer</span></li></ul></div><div class='card'><h3>Mining</h3><ul><li><a href='http://eggpool.net/' target='_blank' rel='noopener'>Eggpool</a> <span class='note'>— mining pool</span></li><li><a href='https://github.com/bismuthfoundation/kbkminer' target='_blank' rel='noopener'>kbkminer</a> <span class='note'>— open-source miner</span></li><li><a href='https://bismuth.im/diff_chart' target='_blank' rel='noopener'>Difficulty chart</a></li></ul></div><div class='card'><h3>Infrastructure</h3><ul><li><a href='https://github.com/bismuthfoundation/hypernode/tree/beta99' target='_blank' rel='noopener'>Hypernode</a> <span class='note'>— second-tier network</span></li><li><a href='https://bismuth.im/wservers' target='_blank' rel='noopener'>Wallet servers</a> <span class='note'>— public node endpoints</span></li><li><a href='https://bismuth.im/apihelp' target='_blank' rel='noopener'>API help</a> <span class='note'>— explorer API docs</span></li></ul></div><div class='card'><h3>Trading</h3><ul><li><a href='https://www.dextools.io/app/ether/pair-explorer/0xf4f82f8d84c529987201609cecee8ab136a50c8c' target='_blank' rel='noopener'>wBIS on Ethereum</a> <span class='note'>— DEXTools</span></li><li><a href='https://www.dextools.io/app/bsc/pair-explorer/0x731b8244f818fd488d9dc516edd976a96459ae59' target='_blank' rel='noopener'>wBIS on BSC</a> <span class='note'>— DEXTools</span></li></ul></div><div class='card'><h3>Community</h3><ul><li><a href='https://discord.com/invite/DsEuMQ3' target='_blank' rel='noopener'>Discord</a></li><li><a href='https://t.me/cryptobismuth' target='_blank' rel='noopener'>Telegram</a></li><li><a href='https://www.reddit.com/r/cryptobismuth/' target='_blank' rel='noopener'>Reddit</a></li><li><a href='https://mstdn.social/@bis' target='_blank' rel='noopener'>Mastodon</a></li><li><a href='https://bitcointalk.org/index.php?topic=1896497.0' target='_blank' rel='noopener'>Bitcointalk</a> <span class='note'>— original 2017 thread</span></li><li><a href='https://linktr.ee/bismuthcoin' target='_blank' rel='noopener'>Linktree</a></li></ul></div><div class='card'><h3>Docs &amp; project</h3><ul><li><a href='https://bismuthcoin.org/' target='_blank' rel='noopener'>bismuthcoin.org</a> <span class='note'>— main site &amp; docs</span></li><li><a href='https://bismuthcoin.org/docs/papers/whitepaper/' target='_blank' rel='noopener'>Whitepaper</a></li><li><a href='https://github.com/hclivess/Bismuth' target='_blank' rel='noopener'>Source (GitHub)</a></li></ul></div></div>
-    </section>
-
-    <section>
-      <h2>🛠️ Build</h2>
-      <div class='btnrow'>
-        <a class='btn sm ghost' href='https://github.com/hclivess/Bismuth'>GitHub</a>
-        <a class='btn sm ghost' href='https://bismuthcoin.org/'>Community &amp; docs</a>
-        <a class='btn sm ghost' href='https://explorer.bismuth.cz/'>Block Explorer</a>
-        <a class='btn sm ghost' href='/Bismuth_Interview_Catalog'>Press archive</a>
+    </div></section>
+    <section class='section' id='research'><div class='wrap'>
+      <div class='s-head row-between'><div><p class='eyebrow'>Research &amp; press</p><h2>A decade on mainnet</h2>
+        <p>The architecture, the papers and the people, with link-rot-proof copies of every piece archived here.</p></div>
+        <a class='btn btn-secondary btn-sm' href='/Bismuth_Interview_Catalog'>Full press archive<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></a></div>
+      <div class='tile feature' style='margin-bottom:16px'>
+        <div class='body'>
+          <p class='eyebrow' style='margin-bottom:10px'>Retrospective</p>
+          <h3>10 Years of Bismuth</h3>
+          <p style='margin-bottom:22px'>A cited account of the project's architectural firsts from 2017 to 2026:
+            separating data from meaning, an early plugin ecosystem and NFTs, on-chain sensor data before
+            &ldquo;DePIN&rdquo; had a name, and a peer-reviewed proof-of-work difficulty controller.</p>
+          <div class='actions'><a class='btn btn-primary btn-sm' href='/10-years-of-bismuth'>Read the story<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></a>
+            <div class='actions'><a href='/10-years-of-bismuth.pdf' class='btn btn-quiet btn-sm'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>PDF</a><a href='/10-years-of-bismuth.md' class='btn btn-quiet btn-sm'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v11M7 10l5 5 5-5M5 20h14'/></svg>Markdown</a></div></div>
+        </div>
+        <div class='art'><ol class='timeline'>
+          <li><b>2017</b>Mainnet launch, no ICO or premine</li>
+          <li><b>2017</b>Difficulty control paper, MIC journal</li>
+          <li><b>2018</b>Tail-removal block validation, MIC</li>
+          <li><b>2019</b>Plugin ecosystem, tokens and NFTs</li>
+          <li><b>2026</b>v4.7: LMDB ledger, REST API</li>
+        </ol></div>
       </div>
-    </section>
-  </div>
-  <footer>
-    <div class='wrap'>
-      <div style='margin-bottom:10px'><a href='https://explorer.bismuth.cz/'>Explorer</a> · <a href='#wallets'>Wallets</a> · <a href='/10-years-of-bismuth'>The Story</a> · <a href='/Bismuth_Interview_Catalog'>Press</a> · <a href='https://bismuthcoin.org/'>Community</a> · <a href='https://github.com/hclivess/Bismuth'>GitHub</a></div>
-      <span>Bismuth — fair-launched Python blockchain, live since 1 May 2017.</span>
-    </div>
-  </footer>
+      <div class='grid g4'><a class='tile' href='/coverage/developer-interview-hclivess'><p class='meta'>Steemit · 7 Mar 2018</p><h3>Bismuth Developer Interview HCLivess (The First Python Crypto Currency)</h3><span class='more'>Read<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></span></a><a class='tile' href='/coverage/teamtalks-32-bismuth'><p class='meta'>Medium · Aug 8, 2019</p><h3>TEAMTALKS #32 — Bismuth</h3><span class='more'>Read<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></span></a><a class='tile' href='/coverage/first-python-blockchain-blackbeard'><p class='meta'>Medium · Jan 16, 2019</p><h3>Bismuth — the first Python Blockchain</h3><span class='more'>Read<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></span></a><a class='tile' href='/coverage/sleeping-legend'><p class='meta'>publish0x · 5 Mar 2024</p><h3>Bismuth(BIS) - A Sleeping Legend that Should be Remembered</h3><span class='more'>Read<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12h14M13 6l6 6-6 6'/></svg></span></a></div>
+    </div></section>
+    <section class='section' id='ecosystem'><div class='wrap'>
+      <div class='s-head'><p class='eyebrow'>Ecosystem</p><h2>Around the network</h2>
+        <p>Explorers, pools, infrastructure and the community that keeps Bismuth running.</p></div>
+      <div class='dir'><div><h3>Explorers</h3><ul><li><a href='https://explorer.bismuth.cz/' rel='noopener'>explorer.bismuth.cz</a><span>official</span></li><li><a href='https://bismuth.im/' rel='noopener'>bismuth.im</a><span>community</span></li><li><a href='https://mybismuth.com/' rel='noopener'>mybismuth.com</a><span>alternative</span></li></ul></div><div><h3>Mining</h3><ul><li><a href='http://eggpool.net/' rel='noopener'>Eggpool</a><span>pool</span></li><li><a href='https://github.com/bismuthfoundation/kbkminer' rel='noopener'>kbkminer</a><span>open source</span></li><li><a href='https://bismuth.im/diff_chart' rel='noopener'>Difficulty chart</a></li></ul></div><div><h3>Infrastructure</h3><ul><li><a href='https://github.com/bismuthfoundation/hypernode/tree/beta99' rel='noopener'>Hypernodes</a><span>second tier</span></li><li><a href='https://bismuth.im/wservers' rel='noopener'>Wallet servers</a><span>public endpoints</span></li><li><a href='https://explorer.bismuth.cz/#/api' rel='noopener'>REST API</a><span>reference</span></li></ul></div><div><h3>Trading</h3><ul><li><a href='https://www.dextools.io/app/ether/pair-explorer/0xf4f82f8d84c529987201609cecee8ab136a50c8c' rel='noopener'>wBIS on Ethereum</a><span>Uniswap</span></li><li><a href='https://www.dextools.io/app/bsc/pair-explorer/0x731b8244f818fd488d9dc516edd976a96459ae59' rel='noopener'>wBIS on BNB Chain</a><span>PancakeSwap</span></li></ul></div><div><h3>Community</h3><ul><li><a href='https://discord.com/invite/DsEuMQ3' rel='noopener'>Discord</a></li><li><a href='https://t.me/cryptobismuth' rel='noopener'>Telegram</a></li><li><a href='https://www.reddit.com/r/cryptobismuth/' rel='noopener'>Reddit</a></li><li><a href='https://mstdn.social/@bis' rel='noopener'>Mastodon</a></li><li><a href='https://bitcointalk.org/index.php?topic=1896497.0' rel='noopener'>Bitcointalk</a><span>since 2017</span></li></ul></div><div><h3>Project</h3><ul><li><a href='https://bismuthcoin.org/' rel='noopener'>bismuthcoin.org</a><span>docs</span></li><li><a href='https://bismuthcoin.org/docs/papers/whitepaper/' rel='noopener'>Whitepaper</a></li><li><a href='https://github.com/hclivess/Bismuth' rel='noopener'>GitHub</a><span>source</span></li><li><a href='https://linktr.ee/bismuthcoin' rel='noopener'>Linktree</a></li></ul></div></div>
+    </div></section>
+  </main>
+  <footer class='site-foot'><div class='wrap'>
+    <div class='cols'><div class='about'><a class='brand' href='/'><img src='/favicon.svg' alt='' width='22' height='33'>Bismuth</a><p>A fair-launched, from-scratch Python blockchain. No ICO, no premine. Mainnet since 1&nbsp;May&nbsp;2017.</p></div><div><h4>Bismuth</h4><ul><li><a href='/#about'>About</a></li><li><a href='/#wallets'>Wallets</a></li><li><a href='/#node'>Run a node</a></li><li><a href='/10-years-of-bismuth'>The 10-year story</a></li><li><a href='/Bismuth_Interview_Catalog'>Press archive</a></li></ul></div><div><h4>Network</h4><ul><li><a href='https://explorer.bismuth.cz/'>Block explorer</a></li><li><a href='https://explorer.bismuth.cz/#/stats'>Network stats</a></li><li><a href='https://explorer.bismuth.cz/#/nodes'>Nodes</a></li><li><a href='https://explorer.bismuth.cz/#/api'>REST API</a></li></ul></div><div><h4>Community</h4><ul><li><a href='https://github.com/hclivess/Bismuth'>GitHub</a></li><li><a href='https://bismuthcoin.org/'>bismuthcoin.org</a></li><li><a href='https://discord.com/invite/DsEuMQ3'>Discord</a></li><li><a href='https://t.me/cryptobismuth'>Telegram</a></li><li><a href='https://bitcointalk.org/index.php?topic=1896497.0'>Bitcointalk</a></li></ul></div></div>
+    <div class='base'><span>&copy; 2017&ndash;2026 Bismuth contributors &middot; open source</span><span>Built without trackers, cookies or third-party requests.</span></div>
+  </div></footer>
+<script>
+(function(){
+  var $=function(id){return document.getElementById(id)};
+  var nf=function(n,d){return Number(n).toLocaleString('en-US',{minimumFractionDigits:d||0,maximumFractionDigits:d||0})};
+  function tick(){
+    Promise.all([fetch('/api/stats/summary').then(function(r){if(!r.ok)throw 0;return r.json()}),
+                 fetch('/api/status').then(function(r){return r.ok?r.json():{}}).catch(function(){return {}})])
+    .then(function(v){var s=v[0],t=v[1];
+      $('k-height').textContent=nf(s.height);
+      $('k-diff').textContent=nf(s.difficulty,2);
+      $('k-time').innerHTML=nf(s.avg_block_time,1)+'<small>s</small>';
+      $('k-cons').innerHTML=nf(s.consensus_percentage,0)+'<small>%</small>';
+      if(t.last_block_hash)$('k-hash').textContent='tip '+t.last_block_hash;
+      $('k-live').className='live on';$('k-live').lastChild.textContent='Mainnet · live';
+    }).catch(function(){$('k-live').className='live';$('k-live').lastChild.textContent='Mainnet · offline';});
+  }
+  tick();setInterval(function(){if(!document.hidden)tick()},20000);
+})();
+</script>
+<script>
+document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){
+  var t=document.getElementById(b.getAttribute('data-copy')).innerText.split('\n').filter(function(l){return l&&l.charAt(0)!=='#'}).join('\n');
+  (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){
+    var o=b.lastChild.textContent;b.lastChild.textContent='Copied';setTimeout(function(){b.lastChild.textContent=o},1600)});
+})});
+</script>
 </body>
 </html>

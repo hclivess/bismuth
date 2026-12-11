@@ -1,12 +1,24 @@
 # bismuth.cz site builder
 
-Static builder for bismuth.cz. One template (`build_site.py`) → consistent SEO head
-(meta/OpenGraph/Twitter/JSON-LD), unified nav + download buttons + footer, dark theme.
+Static builder for bismuth.cz **and** the chrome of explorer.bismuth.cz. One design system:
+`web/site/assets/site.css` (framework-free, system fonts, inline SVG icons, no third-party requests),
+shared verbatim by the site and the explorer.
 
-- `gen_catalog.py` — Interview & Coverage Catalog data + md/bbcode output.
-- `build_site.py` — template helpers (head/nav/footer/dlbuttons) + coverage-md parsing.
-- `build_pages.py` — renders index, 10-years, catalog, coverage/* articles, sitemap.xml, robots.txt.
+- `build_site.py` — template helpers: SEO head, header/nav, footer, icons, download buttons, coverage-md parsing.
+- `build_pages.py` — renders index, the 10-year story, the press catalog, `coverage/*` articles, sitemap.xml,
+  robots.txt, and stamps the shared header/footer/stylesheet into `web/explorer/index.html` (between its
+  `<!--SITE:...-->` markers, in place).
+- `gen_catalog.py` — press catalog data + md/bbcode output.
 
-Coverage article sources live in `web/site/coverage/*.md` (cleaned from the PDFs in
-`/var/www/bismuth.cz/backups/`). Rebuild: `python3 build_pages.py` (writes to `$SITE_OUT`,
-default /tmp/site_out), then deploy to /var/www/bismuth.cz.
+Sources: `web/site/*.md`, `web/site/coverage/*.md`, catalog data in `gen_catalog.py`. Edit these and the
+generator — never the generated `*.html` — then rebuild.
+
+Build + deploy (both sites are served by nginx on this host):
+
+```sh
+SITE_OUT=/tmp/site_out python3 web/site/_build/build_pages.py
+cp -r /tmp/site_out/. /var/www/bismuth.cz/                       # wallets/ and backups/ live only on the server
+cp web/explorer/index.html /var/www/explorer.bismuth.cz/
+cp web/site/assets/site.css /var/www/explorer.bismuth.cz/assets/
+cp web/site/favicon.svg /var/www/explorer.bismuth.cz/
+```
