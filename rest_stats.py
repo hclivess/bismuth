@@ -11,7 +11,7 @@ A "top explorer" dashboard's worth of metrics, in three cost classes:
     request path NEVER does heavy work: it returns the current cached snapshot immediately and kicks ONE
     guarded background maintainer (``_maintain``) that brings every cache up to tip in a single shared pass
     (cold build if missing, incremental advance if stale), then exits — no API request can block on a scan.
-  * EXTERNAL, TTL-cached: node geolocation (ip-api.com) for the world map and market data (coingecko) for
+  * EXTERNAL, TTL-cached: node geolocation (ip-api.com) for the world map and market data (on-chain wBIS pool reserves) for
     price / market cap, both fetched server-side (no https mixed-content), gated by rest_api_geo /
     rest_api_market (default on) and degrading to nothing on failure.
 
@@ -30,8 +30,15 @@ import block_store
 GEO_TTL = 6 * 3600          # re-geolocate peers at most every 6 hours
 GEO_API = "http://ip-api.com/batch"   # free tier: http only, 100 IPs/batch, ~15 req/min — fine when cached
 MARKET_TTL = 300            # refresh price at most every 5 minutes
-MARKET_API = ("https://api.coingecko.com/api/v3/coins/bismuth?localization=false&tickers=false"
-              "&market_data=true&community_data=false&developer_data=false&sparkline=false")
+# BIS trades as wrapped BIS (wBIS, 8 decimals) in two AMM pools; coingecko delisted BIS (404 since 2026), so
+# price is read ON-CHAIN from public JSON-RPC: the wBIS pool's reserves times a deep stablecoin pair on the
+# same chain. Per chain: (rpc, wbis/quote pool, quote/usd pool, wbis is token0, usd is token0, usd decimals, dex).
+MARKET_POOLS = (
+    ("https://ethereum-rpc.publicnode.com", "0xf4f82f8d84c529987201609cecee8ab136a50c8c",
+     "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc", False, True, 6, "uniswap-v2"),       # wBIS/WETH, USDC/WETH
+    ("https://bsc-rpc.publicnode.com", "0x731b8244f818fd488d9dc516edd976a96459ae59",
+     "0x16b9a82891338f9ba80e2d6970fdda79d1eb0dae", True, True, 18, "pancakeswap-v2"),  # wBIS/WBNB, USDT/WBNB
+)
 
 CACHE_VERSION = 2           # heavy caches built from the LMDB ledger in integer units; older files are rebuilt
 SCAN_CHUNK = 2000           # blocks per read transaction during a scan (keeps LMDB read txns short)
@@ -457,6 +464,28 @@ def largest_txs(node, db, top=25):
 
 
 # ============================================================ market / price (external) ====
+def _reserves(rpc, pair):
+    """(reserve0, reserve1) of a Uniswap-v2-style pair via eth_call getReserves()."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+                       "params": [{"to": pair, "data": "0x0902f1ac"}, "latest"]}).encode()
+    req = urllib.request.Request(rpc, data=body, headers={"Content-Type": "application/json",
+                                                          "User-Agent": "bismuth-node"})
+    with urllib.request.urlopen(req, timeout=12) as r:
+        h = json.loads(r.read().decode("utf-8"))["result"][2:]
+    return int(h[0:64], 16), int(h[64:128], 16)
+
+
+def _pool_quote(rpc, pool, usd_pool, wbis_first, usd_first, usd_dec, dex):
+    """USD price of one wBIS and the pool's USD depth, from on-chain reserves (both quote assets: 18 dec)."""
+    r0, r1 = _reserves(rpc, pool)
+    wbis, quote = (r0, r1) if wbis_first else (r1, r0)
+    u0, u1 = _reserves(rpc, usd_pool)
+    usd, base = (u0, u1) if usd_first else (u1, u0)
+    quote_usd = (usd / 10 ** usd_dec) / (base / 1e18)
+    price = (quote / 1e18) / (wbis / 1e8) * quote_usd
+    return {"dex": dex, "price_usd": price, "liquidity_usd": 2 * (quote / 1e18) * quote_usd}
+
+
 def _market_compute(node):
     if getattr(node, "_stats_market_computing", False):
         return
@@ -464,16 +493,21 @@ def _market_compute(node):
 
     def work():
         try:
-            req = urllib.request.Request(MARKET_API, headers={"User-Agent": "bismuth-node"})
-            with urllib.request.urlopen(req, timeout=12) as r:
-                j = json.loads(r.read().decode("utf-8"))
-            md = j.get("market_data", {}) or {}
-            def g(d, k):
-                return (md.get(d) or {}).get(k)
-            data = {"price_usd": g("current_price", "usd"), "price_btc": g("current_price", "btc"),
-                    "market_cap_usd": g("market_cap", "usd"), "volume_24h_usd": g("total_volume", "usd"),
-                    "change_24h": md.get("price_change_percentage_24h"),
-                    "circulating_supply": md.get("circulating_supply"), "ath_usd": g("ath", "usd")}
+            pools = []
+            for spec in MARKET_POOLS:
+                try:
+                    pools.append(_pool_quote(*spec))
+                except Exception as e:
+                    node.logger.app_log.warning("market: %s pool read failed: %s" % (spec[6], e))
+            if not pools:
+                return
+            depth = sum(p["liquidity_usd"] for p in pools)
+            price = sum(p["price_usd"] * p["liquidity_usd"] for p in pools) / depth   # liquidity-weighted
+            sup = getattr(node, "_supply_cache", None)
+            circ = float(sup["circ"]) if sup else None
+            data = {"price_usd": price, "liquidity_usd": depth,
+                    "market_cap_usd": price * circ if circ else None, "circulating_supply": circ,
+                    "source": "on-chain: " + ", ".join(p["dex"] for p in pools), "pools": pools}
             cache = {"ts": int(time.time()), "data": data}
             node._stats_market_cache = cache
             _save(node, "market", cache)
@@ -489,9 +523,9 @@ def _market_compute(node):
 
 
 def market(node):
-    """Best-effort price / market cap from coingecko (id 'bismuth'), TTL-cached server-side. Gated by
-    rest_api_market (default on). {status, ts, price_usd, price_btc, market_cap_usd, volume_24h_usd,
-    change_24h, circulating_supply, ath_usd}."""
+    """Best-effort wBIS price read on-chain from the Uniswap/PancakeSwap pools (see MARKET_POOLS),
+    TTL-cached server-side. Gated by rest_api_market (default on). {status, ts, price_usd, liquidity_usd,
+    market_cap_usd, circulating_supply, source, pools}."""
     if not getattr(node, "rest_api_market", True):
         return {"status": "disabled"}
     cache = getattr(node, "_stats_market_cache", None)

@@ -362,6 +362,7 @@ async function statsView(){
       if(market.price_usd!=null)cardsArr.push(['Price','$'+nf(market.price_usd,4)]);
       if(market.market_cap_usd!=null)cardsArr.push(['Market cap','$'+compact(market.market_cap_usd)]);
       if(market.volume_24h_usd!=null)cardsArr.push(['24h vol','$'+compact(market.volume_24h_usd)]);
+      if(market.liquidity_usd!=null)cardsArr.push(['DEX liquidity','$'+compact(market.liquidity_usd)]);
       if(market.change_24h!=null)cardsArr.push(['24h',`<span style="color:${market.change_24h>=0?'#5fd39a':'#f07a7a'}">${market.change_24h>=0?'+':''}${nf(market.change_24h,2)}%</span>`]);
     }
     const cards=cardsArr.length?`<div class="row g-2 mb-3">${cardsArr.map(([l,v])=>`<div class="col"><div class="card stat p-2"><div class="l">${l}</div><div class="v">${v}</div></div></div>`).join('')}</div>`:'';

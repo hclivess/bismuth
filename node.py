@@ -1270,7 +1270,7 @@ if __name__ == "__main__":
     node.rest_api_write = getattr(config, "rest_api_write", False)   # POST /api/transaction (post-hardfork submit path)
     node.rest_api_proxy = getattr(config, "rest_api_proxy", True)    # GET /api/proxy same-origin relay for the explorer (read-only, SSRF-guarded; on by default)
     node.rest_api_geo = getattr(config, "rest_api_geo", True)        # GET /api/stats/geo node-map geolocation lookup (ip-api.com, cached; on by default)
-    node.rest_api_market = getattr(config, "rest_api_market", True)  # GET /api/stats/market price/market-cap lookup (coingecko, cached; on by default)
+    node.rest_api_market = getattr(config, "rest_api_market", True)  # GET /api/stats/market price/market-cap lookup (on-chain wBIS pools, cached; on by default)
     # API-sync: catch up over a peer's REST API instead of the socket (doc/17). Off by default; env-overridable
     # for the harness. The consume loop (api_sync_worker) is started after the node is fully initialized.
     node.api_sync_enabled = os.environ.get("BISMUTH_API_SYNC", "").lower() in ("1", "true", "yes") \

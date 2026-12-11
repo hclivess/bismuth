@@ -166,10 +166,70 @@ def dlbuttons(items):
     return "".join(out)
 
 
+# ------------------------------------------------------------------ link maintenance ----
+# Outbound links verified 2026-12-11 (scripted fetch + real browser + Steem API for Cloudflare-blocked posts).
+# Dead originals point at a Wayback Machine capture taken while the page was still live; None = no usable
+# copy, so the link is dropped and its text kept. bismuthplatform.com was taken over by an unrelated site:
+# it is ONLY ever linked through a pre-takeover (2021) capture. Applied to every generated page in write().
+WB = "https://web.archive.org/web/"
+LINK_FIXES = {
+    "dragginator.com/cup.php": WB + "20180805154347/http://dragginator.com:80/cup.php",
+    "dragginator.com": WB + "20240527120234/https://dragginator.com/",
+    "cryptooico.com": WB + "20211202033611/https://cryptooico.com/",
+    "altcointradershandbook.com/coin-report-bismuth": WB + "20241113061953/https://www.altcointradershandbook.com/coin-report-bismuth/",
+    "hypernodes.bismuth.live/?p=1086": WB + "20240424054203/https://hypernodes.bismuth.live/?p=1086",
+    "hypernodes.bismuth.live/?p=1110": WB + "20240616132642/https://hypernodes.bismuth.live/?p=1110",
+    "hypernodes.bismuth.live/?page_id=21": WB + "20240616121327/https://hypernodes.bismuth.live/?page_id=21",
+    "bismuthplatform.com": WB + "20210616132544/https://bismuthplatform.com/",
+    "bismuthplatform.com/whitepaper.pdf": WB + "20210920163930/https://bismuthplatform.com/whitepaper.pdf",
+    "cryptoshib.com/bismuth-dapp-building-platform": WB + "20241216232625/https://cryptoshib.com/bismuth-dapp-building-platform/",
+    "info.uniswap.org/pair/0x7ec5b4473e5bc8815dab476025b3534765f691ca": WB + "20201113105848/https://info.uniswap.org/pair/0x7ec5b4473e5bc8815dab476025b3534765f691ca",
+    "discordapp.com/invite/4tb3pyj": "https://discord.com/invite/4tB3pYJ",
+    "twitter.com/bismuthplatform": "https://x.com/bismuthplatform",
+    "github.com/hclivess/bismuth/blob/master/bismuth-supply.md": "https://github.com/hclivess/Bismuth/blob/main/bismuth-supply.md",
+    # gone, no useful capture: suspended / deleted / delisted / defunct
+    "medium.com/@thant11/bismuth-project-review-fdaa4976bd33": None,
+    "medium.com/@altcointhoreau/3-promising-altcoins-to-invest-in-for-2018-a-thoreau-analysis-f6cc95cd83": None,
+    "facebook.com/bismuthplatform": None,
+    "twitter.com/bismuth_cz": None,
+    "coingecko.com/en/coins/bismuth": None,
+    "tradesatoshi.com": None,
+    "qtrade.io": None,
+    "gitlab.io": None,
+}
+
+
+def _norm(u):
+    u = re.sub(r"^https?://", "", u.strip(), flags=re.I)
+    host, _, rest = u.partition("/")
+    host = host.lower().removeprefix("www.").split(":")[0]
+    key = host + ("/" + rest if rest else "")
+    return key.rstrip("/").lower()
+
+
+_ANCHOR = re.compile(r"<a(\s[^>]*?)href=(['\"])(.*?)\2([^>]*)>(.*?)</a>", re.S)
+
+
+def fix_links(page):
+    """Rewrite or drop dead outbound links (see LINK_FIXES)."""
+    def sub(m):
+        pre, q, href, post, text = m.groups()
+        key = _norm(_h.unescape(href))
+        if not href.lower().startswith("http") or key not in LINK_FIXES:
+            return m.group(0)
+        new = LINK_FIXES[key]
+        if new is None:
+            return text                                         # keep the text, drop the dead link
+        if new.startswith(WB):
+            post = " title='Archived copy (the original is offline)'" + post
+        return "<a%shref=%s%s%s%s>%s</a>" % (pre, q, e(new), q, post, text)
+    return _ANCHOR.sub(sub, page)
+
+
 def write(relpath, content, priority="0.6"):
     path = OUT + "/" + relpath
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w", encoding="utf-8").write(content)
+    open(path, "w", encoding="utf-8").write(fix_links(content))
     PAGES.append((relpath, priority))
 
 

@@ -119,7 +119,7 @@ def test_stats_largest_txs(client):
 
 
 def test_stats_market_disabled_in_tests(client):
-    # the regnet test config sets rest_api_market=False, so no external coingecko call is made
+    # the regnet test config sets rest_api_market=False, so no external RPC call is made
     code, body = _get("/stats/market")
     assert code == 200 and body["status"] == "disabled"
 

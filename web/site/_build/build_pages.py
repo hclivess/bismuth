@@ -166,6 +166,9 @@ def build_index():
         wrow("Tk Wallet", ("Lightweight", ""), "The classic compact wallet: small, simple, battle-tested. Version 0.9.4.",
              "Source: <a href='https://github.com/bismuthfoundation/tk-wallet'>bismuthfoundation/tk-wallet</a>",
              dl("/wallets/Bismuth_wallet.exe", "Windows")),
+        wrow("myBismuth", ("Web & Android", ""), "Non-custodial wallet in your browser, installable as an app. "
+             "Your 24-word mnemonic never leaves the device.", "",
+             ext("https://mybismuth.com/", "Open wallet")),
         wrow("Paper Wallet", ("Cold storage", ""), "Generate an offline key pair in your browser. Air-gapped; "
              "nothing is sent anywhere.", "", ext("https://github.com/AngainorDev/BIS-Paper", "GitHub")),
         wrow("Wallet servers", None, "Connect a light wallet to your own node, or to one of the public wallet servers.",
@@ -262,15 +265,21 @@ def build_index():
     eco = "".join([
         col("Explorers", [("explorer.bismuth.cz", S.EXPLORER, "official"),
                           ("bismuth.im", "https://bismuth.im/", "community"),
-                          ("mybismuth.com", "https://mybismuth.com/", "alternative")]),
-        col("Mining", [("Eggpool", "http://eggpool.net/", "pool"),
+                          ("Wallet servers", "https://bismuth.im/wservers", "live list")]),
+        col("Mining", [("Solo mining", S.GITHUB + "/blob/main/doc/21-mining.md", "built-in miner"),
+                       ("Pool mining", S.GITHUB + "/blob/main/doc/39-pool-mining.md", "guide"),
+                       ("GPU miners", S.GITHUB + "/tree/main/gpuminer", "CUDA / OpenCL"),
                        ("kbkminer", "https://github.com/bismuthfoundation/kbkminer", "open source"),
                        ("Difficulty chart", "https://bismuth.im/diff_chart", "")]),
-        col("Infrastructure", [("Hypernodes", "https://github.com/bismuthfoundation/hypernode/tree/beta99", "second tier"),
-                               ("Wallet servers", "https://bismuth.im/wservers", "public endpoints"),
-                               ("REST API", S.EXPLORER + "#/api", "reference")]),
-        col("Trading", [("wBIS on Ethereum", "https://www.dextools.io/app/ether/pair-explorer/0xf4f82f8d84c529987201609cecee8ab136a50c8c", "Uniswap"),
-                        ("wBIS on BNB Chain", "https://www.dextools.io/app/bsc/pair-explorer/0x731b8244f818fd488d9dc516edd976a96459ae59", "PancakeSwap")]),
+        col("Developers", [("REST API", S.EXPLORER + "#/api", "reference"),
+                           ("bismuth.im API", "https://bismuth.im/apihelp", "explorer API"),
+                           ("Configuration", S.GITHUB + "/blob/main/doc/11-configuration.md", ""),
+                           ("Plugins", "https://github.com/bismuthfoundation/BismuthPlugins", "")]),
+        col("Trading", [("wBIS / ETH", "https://app.uniswap.org/explore/pools/ethereum/0xF4F82f8d84C529987201609cecee8ab136A50c8c", "Uniswap"),
+                        ("wBIS / BNB", "https://pancakeswap.finance/info/v2/pairs/0x731b8244f818fd488d9dc516edd976a96459ae59", "PancakeSwap"),
+                        ("wBIS contract (Ethereum)", "https://etherscan.io/token/0xf5cB350b40726B5BcF170d12e162B6193b291B41", ""),
+                        ("wBIS contract (BNB Chain)", "https://bscscan.com/token/0x56672ecb506301b1E32ED28552797037c54D36A9", ""),
+                        ("BIS price", "https://www.livecoinwatch.com/price/Bismuth-BIS", "LiveCoinWatch")]),
         col("Community", [("Discord", "https://discord.com/invite/DsEuMQ3", ""),
                           ("Telegram", "https://t.me/cryptobismuth", ""),
                           ("Reddit", "https://www.reddit.com/r/cryptobismuth/", ""),
@@ -283,7 +292,7 @@ def build_index():
     ])
     ecosystem = f"""    <section class='section' id='ecosystem'><div class='wrap'>
       <div class='s-head'><p class='eyebrow'>Ecosystem</p><h2>Around the network</h2>
-        <p>Explorers, pools, infrastructure and the community that keeps Bismuth running.</p></div>
+        <p>Explorers, mining, developer tools, markets and the community that keeps Bismuth running.</p></div>
       <div class='dir'>{eco}</div>
     </div></section>
 """
@@ -398,8 +407,10 @@ def build_articles():
                              "mainEntityOfPage": canon})
         facts = "".join("<div><dt>%s</dt><dd>%s</dd></div>" % (k, v) for k, v in
                         (("Author", e(author)), ("Published in", e(src)), ("Date", e(date))) if v)
-        orig = ("<a class='btn btn-secondary btn-sm' href='%s' rel='noopener'>%sOriginal article</a>"
-                % (e(url), S.icon("ext"))) if url else ""
+        fixed = S.LINK_FIXES.get(S._norm(url), url) if url else ""     # dead originals -> archived copy / none
+        label = "Archived original" if fixed and fixed.startswith(S.WB) else "Original article"
+        orig = ("<a class='btn btn-secondary btn-sm' href='%s' rel='noopener'>%s%s</a>"
+                % (e(fixed), S.icon("ext"), label)) if fixed else ""
         acts = ("<div class='actions'>%s<a class='btn btn-quiet btn-sm' href='/coverage/%s.md'>%sMarkdown copy</a>"
                 "<a class='btn btn-quiet btn-sm' href='%s'>All press</a></div>" % (orig, slug, S.icon("download"), S.URL_PRESS))
         rail = "<aside class='rail' aria-label='About this article'><h4>About this article</h4><dl class='facts-list'>%s</dl>%s</aside>" % (facts, acts)

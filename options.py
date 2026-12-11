@@ -141,7 +141,7 @@ class Get:
         "rest_api_write": False,  # POST /api/transaction (tx submission over REST, the post-hardfork path); off by default
         "rest_api_proxy": True,   # GET /api/proxy same-origin relay so the https explorer can browse http nodes (read-only, SSRF-guarded); on by default
         "rest_api_geo": True,     # GET /api/stats/geo peer geolocation for the node map (ip-api.com, server-side cached); on by default
-        "rest_api_market": True,  # GET /api/stats/market price/market-cap (coingecko, server-side TTL-cached); on by default
+        "rest_api_market": True,  # GET /api/stats/market price/market-cap (on-chain wBIS pool reserves, server-side TTL-cached); on by default
         "api_sync": False,        # opt-in: catch up the chain over a peer's REST API instead of the socket (doc/17, api_sync_worker); off by default
         "api_sync_source": "",    # the REST peer to fast-sync from, "host:rest_port" (used when api_sync=True)
         # doc/35 peer-difficulty divergence detector + guarded self-heal (#23). The detector AND the guarded

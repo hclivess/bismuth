@@ -671,7 +671,7 @@ def _make_handler(node):
                         "/api/stats/rich_list": "top addresses by balance (background-cached, incremental); ?top=N (<=500)",
                         "/api/stats/top_miners": "mining distribution: blocks + reward per miner, share% (background-cached); ?top=N",
                         "/api/stats/largest_txs": "largest transactions by amount (background-cached); ?top=N (<=100)",
-                        "/api/stats/market": "price / market cap / 24h volume (coingecko, TTL-cached; rest_api_market to disable)",
+                        "/api/stats/market": "wBIS price / liquidity / market cap, read on-chain from the Uniswap + PancakeSwap pools (TTL-cached; rest_api_market to disable)",
                         "/api/stats/difficulty": "difficulty time-series sampled from the ledger's difficulty index",
                         "/api/stats/geo": "geolocated peers for the explorer node map (cached; rest_api_geo to disable)",
                         "/api/tokens": "all tokens on chain, ranked by transfer volume",
