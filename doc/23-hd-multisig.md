@@ -93,18 +93,13 @@ all funded addresses without scanning forever. See §3 below.
 
 ## 2. Multisig (M-of-N)
 
-### Two mechanisms, both shipped
-Bismuth now offers M-of-N **two** ways, and you pick by trade-off:
-- **§2.1 Native signer (base layer, consensus, hf2-gated)** — a real multisig *address type*; the node
-  verifies M signatures over the N-key redeem in its own signature path. Leaner and cheaper than a
-  contract, and it composes with timelocks/hashlocks for atomic-swap HTLCs (see doc/24). **Implemented.**
-- **§2.2 VM-custody vault (app layer, any fork)** — funds custodied by a contract released on M approvals.
-  Programmable (add policy, roles, spending limits) and needs **zero** consensus change.
+### The native signer (base layer, consensus, hf2-gated)
+M-of-N is a real multisig *address type*: the node verifies M signatures over the N-key redeem in its own
+signature path. **Implemented.**
 
-A normal Bismuth tx still verifies **one** signature against the sender address
+A normal Bismuth tx verifies **one** signature against the sender address
 (`digest_tx.validate → SignerFactory.verify_bis_signature`); the native signer (§2.1) extends exactly that
-path with a multisig verifier keyed on the `MAINNET_MULTISIG` / `TESTNET_MULTISIG` address version. The
-VM vault below (§2.2) instead locks funds to contract logic.
+path with a multisig verifier keyed on the `MAINNET_MULTISIG` / `TESTNET_MULTISIG` address version.
 
 ### 2.1 Native multisig signer (base layer, consensus) — IMPLEMENTED
 
@@ -134,8 +129,9 @@ signature field  = base64( bytes([k]) || (owner_idx, sig_len, DER_sig) × k )   
 **Fork gating.** The threshold check is pure crypto; the hf2 TIMING rule lives in the digester
 (`digest.py`): a block carrying a multisig **sender** at/below `node.fork_height` is rejected (an upgraded
 node must never accept a multisig spend a pre-fork node would reject — chain-split safety). Receiving
-*into* a multisig address is allowed any time (it is just an address). Inert once activated, exactly like
-the shielded / VM gates.
+*into* a multisig address is allowed any time (it is just an address). Inert until activation, exactly like
+the other hf2 gates. Post-fork a multisig spend still signs the frozen legacy buffer with explicit
+pubkeys — it does not move to the content-txid path (only single-sig secp256k1 does).
 
 **This directly answers the known native-multisig hazards** (signature ordering, threshold rules, replay,
 serialization): ordering is canonicalised by the strictly-increasing index rule (which also kills
@@ -167,51 +163,10 @@ node refuses.
 
 ### Still deferred for the native signer
 - **Thresholds beyond the 684-char field** (M ≳ 7) would need either compact (64-byte) signature encoding
-  or a base-tx field-size change (a heavier consensus change); the VM vault (§2.2) has no such cap.
-- **Nested / script multisig** (multisig-of-multisig, weighted keys, per-key policy) — use the VM vault.
-- **HTLC composition** (a hashlock/timelock spend path on top of the redeem) for atomic swaps is tracked
-  separately in doc/24.
-
-### 2.2 VM-custody vault (app layer)
-
-`contracts/multisig.py` — an M-of-N vault as a **VM contract**: funds are custodied by the contract and
-released only when at least M of the N owners approve a payout (P2SH/P2WSH lock a UTXO to a script
-requiring M-of-N; here funds are locked to a contract). It rides the existing hf2 VM like the
-escrow/raffle demos, is fully programmable, and needs **zero** consensus change.
-
-#### Model (one standing proposal at a time)
-- **DEPOSIT** — anyone funds the vault (`callvalue` accumulates the pot).
-- **PROPOSE** — an owner proposes `(recipient, amount)`: stores it, **clears all approvals**, and counts as
-  the proposer's own approval. A fresh PROPOSE supersedes any prior one (so stale approvals never carry
-  over — regression-tested).
-- **APPROVE** — an owner approves the standing proposal (idempotent: one owner = one approval).
-- **EXECUTE** — anyone may execute once ≥ M distinct owners approved and the pot covers the amount; it
-  marks executed **before** transferring (fail-safe against double-pay) and pays the stored recipient.
-
-Owners are identified by their CALLER fold (low 32 bits of the address), baked into the bytecode at
-deploy (`build([owner_id,...], threshold)`), like the escrow's party ids. Approvals are per-owner storage
-bits; EXECUTE sums them and compares to the threshold.
-
-#### Tests (`tests/test_multisig.py`)
-Offline (drive the bytecode directly): 2-of-3 full lifecycle, non-owner propose/approve rejected,
-below-threshold execute rejected (3-of-3 with 2 approvals), double-execute rejected, **approval reset on a
-new proposal**, idempotent approval, amount-over-pot rejected, and `build()` parameter validation. Live
-regnet: deploy a vault with the wallet as an owner (threshold 1), deposit, propose, execute, and confirm
-the custody drains to the payee.
-
-#### Honest limits
-- **CALLER folds are 32-bit** (a Bismuth design choice the VM exposes). Two different owner addresses
-  could in principle fold to the same 32-bit id; for a vault holding real value, choose owners whose folds
-  differ (trivially checkable) — `build()` rejects *exactly* equal owner ids but cannot see the full
-  addresses. A production vault should bind full addresses (e.g. hash them) rather than folds.
-- **Demo amount cap:** the proposed amount is one 32-bit word (~42.9 BIS in integer units), matching the
-  other demos' stored-amount limitation; a production vault carries a 64-bit amount.
-
-#### When to use which
-Use the **native signer (§2.1)** for plain M-of-N custody — treasuries, 2-of-3 escrow, shared wallets:
-it is cheaper, smaller, and composes with HTLC atomic swaps. Use the **VM vault (§2.2)** when you need
-*programmable* policy beyond a pure threshold (roles, spending limits, time windows, dispute flows, or
-multisig combined with arbitrary contract logic).
+  or a base-tx field-size change (a heavier consensus change).
+- **Nested / script multisig** (multisig-of-multisig, weighted keys, per-key policy) — not supported.
+- **HTLC composition** (a hashlock/timelock spend path on top of the redeem) for atomic swaps — not
+  implemented.
 
 ---
 

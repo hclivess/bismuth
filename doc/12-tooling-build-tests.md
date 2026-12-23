@@ -49,9 +49,9 @@ Layout:
 | `tests/test_api.py` | `api_ping`, `api_getbalance`, `api_getaddressinfo`, `api_gettransaction`, `api_getblockfromheight`, tokens/alias no-crash |
 | `tests/test_miner.py` | the built-in solo miner (`miner.py`) over regnet via `regtest_mine`/`regtest_powcheck`: embeds mempool txs, stamps the hf2 coinbase signal, mines real Heavy3, exercises the **dual-algo PoW** (sha224 vs blake2b anneal) ([21](21-mining.md)) |
 | `tests/test_pq_signer.py` | the **post-quantum** signer `polysign/signer_mldsa` (ML-DSA-65 / CRYSTALS-Dilithium3): sign/verify round-trips, deterministic-from-seed keys, hash-of-pubkey addresses ([20](20-post-quantum.md)) |
-| `tests/test_hf2_recoverable.py` | unit + adversarial coverage of the post-fork **recoverable-signature** path (ordinary single-sig secp256k1 only): signs the 32-byte content txid, 65-byte recoverable hex sig, `public_key` dropped, signer recovered via `ecrecover`, low-s enforced; verifies RSA/ED25519/native-multisig/shielded keep their legacy signing ([18](18-hardfork-hf2.md)) |
+| `tests/test_hf2_recoverable.py` | unit + adversarial coverage of the post-fork **recoverable-signature** path (ordinary single-sig secp256k1 only): signs the 32-byte content txid, 65-byte recoverable hex sig, `public_key` dropped, signer recovered via `ecrecover`, low-s enforced; verifies RSA/ED25519/native-multisig keep their legacy signing ([18](18-hardfork-hf2.md)) |
 | `tests/test_hf2_fork_transition.py` | regnet fork-transition over the wire: pre-fork **reject** of recoverable txs, post-fork **accept**, **reject-legacy** (post-fork single-sig must use the new path), and **content-txid lookup** (a 64-char lowercase-hex query resolves the on-read content hash; everything else hits the legacy signature-prefix match) ([18](18-hardfork-hf2.md)) |
-| `tests/test_tokens_aliases_plugin.py` | token + alias lifecycle through the `tokens_aliases` plugin: token issue/transfer, `alias:register`/`alias:transfer`/`alias:free`, and **reorg rollback** of the plugin's side-index ([27](27-tokens-aliases-plugin.md)) |
+| `tests/test_tokens_aliases_plugin.py` | token + alias lifecycle through the `tokens_aliases` plugin: token issue/transfer, `alias:register`/`alias:transfer`/`alias:free`, and **reorg rollback** of the plugin's side-index ([27](27-plugins.md)) |
 | `tests/regnet_smoke.py` | a standalone (non-pytest) gate — see below |
 | `tests/fork_transition_smoke.py` | standalone (non-pytest) **hf2 transition gate**: lock-in → restart mid-transition (sidecar replay) → real-miner sha224→blake2b boundary crossing with a pre-fork tx confirming post-fork → reorg back across the boundary → sidecar-less restart (self-healing re-derivation). Uses the `BISMUTH_REGNET_KEEP=1` test-only env escape so a regnet chain survives a restart ([18](18-hardfork-hf2.md)) |
 | `tests/config_custom.toml` | regnet test config (`regnet = true`, `heavy = false`, `port = "3030"`), copied to the repo root as `config_custom.toml` |
@@ -65,8 +65,9 @@ Beyond the above, the suite carries a broader consensus / fork / storage set —
 sign+verify round trip, and pins the fee formula — handy as a quick gate or in constrained
 environments.
 
-CI (`.travis.yml`) runs on Python 3.12, installs `requirements-node.txt` + `tests/requirements.txt`,
-copies the regnet config, and runs `python -m pytest -v`.
+There is no hosted test CI: run the suite locally (`cp tests/config_custom.toml . && python3 -m pytest -v`,
+installing `requirements-node.txt` + `tests/requirements.txt` first). The only workflow is the release
+build below.
 
 ## Gated multi-process node tests
 
@@ -107,10 +108,8 @@ Snapshots need no tooling: a node serves its ledger **DB-direct** on demand (`/a
 ## Install / build
 
 - `auto-install/bis-node-alone-install.sh` — unattended Ubuntu node setup (swap, OS limits, deps,
-  source download, hypernode plugin; the node bootstraps its LMDB ledger from peers on first start). Note: firewall config is commented out and the node
+  source download; the node bootstraps its LMDB ledger from peers on first start). Note: firewall config is commented out and the node
   is expected to start post-reboot via an external mechanism.
-- `compile_nuitka.cmd` + `setup.iss` — Windows: compile `node`/`node_stop`/`commands` with Nuitka and
-  build an Inno Setup installer (local/manual build).
 - `.github/workflows/release.yml` — **automated release binaries.** On a `v*` tag push (or manual
   `workflow_dispatch` for an existing tag) it builds a standalone `node` executable for **Windows, Linux
   and macOS** with PyInstaller (onefile, Python 3.11 — ed25519's sdist is broken on 3.12) and uploads

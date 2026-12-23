@@ -35,7 +35,7 @@ Three independent config flags:
 - `diff_divergence_detect` (default **True**): run the detector; on confirmed divergence emit a LOUD warning
   (local vs median vs sample_count) + a plugin alert hook. Cheap (a 5-min HTTP poll).
 - `diff_divergence_pause_mining` (default **False**, opt-in): on confirmed divergence set `node.mining_paused`
-  (checked in `miner.py`/`mining.py` before using `difficulty()`), since a wrong local difficulty in *either*
+  (checked in `miner.py` before using `difficulty()`), since a wrong local difficulty in *either*
   direction makes our mined blocks orphan-bound. Auto-clears on the next CLEAN reading (itself debounced).
 - `diff_divergence_autoheal` (default **True**, operator-enabled): perform the guarded heal below. Originally
   shipped opt-in pending a soak; the regnet soak validated detection (0 false positives, real quorum) and

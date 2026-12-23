@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Bismuth: A Peer-to-Peer Settlement Layer for Programmable Value</title>
 <meta name="author" content="The Bismuth Foundation"/>
-<meta name="dcterms.modified" content="2026-06-28"/>
+<meta name="dcterms.modified" content="2026-12-23"/>
 <meta name="subject" content="Crypto-asset white paper prepared on the template of Regulation (EU) 2023/1114 (MiCA), Article 6 and Annex I"/>
 <style type="text/css">
 /* ============================================================================
@@ -123,21 +123,20 @@ sup.fn { font-size: 7.5pt; vertical-align: super; line-height: 0; }
 <!-- ============================ TITLE BLOCK ============================ -->
 <h1 class="title">Bismuth: A Peer-to-Peer Settlement Layer<br/>for Programmable Value</h1>
 <p class="byline">The Bismuth Foundation</p>
-<p class="docmeta">www.bismuth.cz&#160;&#160;&#183;&#160;&#160;Edition 2026.1&#160;&#160;&#183;&#160;&#160;28 June 2026</p>
+<p class="docmeta">www.bismuth.cz&#160;&#160;&#183;&#160;&#160;Edition 2026.2&#160;&#160;&#183;&#160;&#160;23 December 2026</p>
 
-<p class="abstract"><span class="lead">Abstract.</span> A purely peer-to-peer settlement layer would let value move,
-and programs execute, directly between parties without any intermediary taking custody. Proof of work answers who
+<p class="abstract"><span class="lead">Abstract.</span> A purely peer-to-peer settlement layer would let value move
+directly between parties without any intermediary taking custody. Proof of work answers who
 may extend the ledger; it does not answer what a transaction is allowed to express. Bismuth keeps one
 account-based ledger and one memory-hard proof of work, and makes the transaction an abstract, extensible object: a
 payment carries only the economic fields it needs, while an optional operation and an optional data field let the
-same record also express a token, a name, a contract call, or a private transfer &#8212; every class ordered,
+same record also express a token, a name, or arbitrary application data &#8212; every class ordered,
 validated, and committed through one consensus path, with no special-purpose block types. A transaction is identified
 by the hash of its own content; signatures are verified through a family-agnostic framework spanning classical and
-post-quantum schemes; a deterministic RISC-V virtual machine custodies and moves real value under a state root the
-network commits to; a consensus-validated shielded layer carries private transfers; and state is one canonical chain
-plus rebuildable key-value projections. This protocol is brought into force by a single miner-activated upgrade, hf2,
-whose activation status on the public network is stated in Section&#160;16; as of this edition hf2 has not activated
-on the public network, so the capabilities above are not yet live there. This document describes that system and presents the disclosures for the BIS crypto-asset
+post-quantum schemes; fees respond deterministically to load; and state is one canonical chain committed atomically
+together with its key-value projections. This protocol is brought into force by a single miner-activated upgrade, hf2,
+whose activation status on the public network is stated in Section&#160;14; as of this edition hf2 has not activated
+on the public network, so the hf2 capabilities above are not yet live there. This document describes that system and presents the disclosures for the BIS crypto-asset
 on the template of Regulation (EU)&#160;2023/1114 (Markets in Crypto-Assets, &#8220;MiCA&#8221;), Article&#160;6
 and Annex&#160;I.</p>
 
@@ -177,13 +176,13 @@ crypto-asset is BIS. There was no pre-mine, no founder allocation, and no initia
 by the protocol as a block reward. Most of each block&#8217;s reward accrues to the miner that finds the block; in
 addition, on every tenth block until block&#160;4,380,000, the protocol paid a development reward equal to that
 block&#8217;s mining reward, and a separate, declining hypernode reward, to fixed protocol-designated addresses; the
-chain has since passed that height and those periodic payments have ended (see Section&#160;17). The network is run by independent nodes and miners; no person controls settlement or the order
+chain has since passed that height and those periodic payments have ended (see Section&#160;15). The network is run by independent nodes and miners; no person controls settlement or the order
 book.</p>
 
 <p>The ledger is account-based. A transaction is an eight-field record &#8212; timestamp, sender, recipient,
 amount, signature, public key, an <em class="term">operation</em> string, and an <em class="term">openfield</em>
-data field. The last two fields are a deliberate extension channel: tokens, names, contract calls, and private
-transfers are expressed through them and are ordered, validated, and committed through the same consensus path as an
+data field. The last two fields are a deliberate extension channel: tokens, names, and application protocols are
+expressed through them and are ordered, validated, and committed through the same consensus path as an
 ordinary payment, rather than fragmenting the chain into many special-purpose transaction types. Proof of work is Heavy3, a
 memory-hard function that forces each hash attempt to read from a one-gibibyte table, blunting the advantage of
 specialized hardware over commodity machines.</p>
@@ -192,17 +191,15 @@ specialized hardware over commodity machines.</p>
 RSA (the scheme in dominant use on the public network today), secp256k1, Ed25519, secp256r1, lattice-based ML-DSA,
 and native multisignature (the last three activate as spendable sender families only at hf2) &#8212; selected by the
 sender&#8217;s address rather than hard-coded into consensus, which
-positions the protocol to adopt post-quantum signatures without redefining how it thinks about identity. A
-deterministic RISC-V virtual machine that lets contracts custody and move real BIS takes effect at the
-<em class="term">hf2</em> upgrade. A consensus-validated shielded layer that carries private transfers inside
-ordinary transactions is implemented and consensus-wired but is not part of hf2; its activation is staged behind a
-separate, default-disabled height, to be scheduled in a later fork or omitted. As of the date of this document the
-public network has not activated hf2, so a holder should not assume those capabilities, or the other hf2 features,
-are live on the public network yet; their status is set out in Section&#160;16.</p>
+positions the protocol to adopt post-quantum signatures without redefining how it thinks about identity. The
+modernized serialization, content-addressed transaction identity, BLAKE2b proof of work, LWMA difficulty, and
+responsive fees take effect together at the <em class="term">hf2</em> upgrade. As of the date of this document the
+public network has not activated hf2, so a holder should not assume the hf2 features are live on the public network
+yet; their status is set out in Section&#160;14.</p>
 
 <p>BIS confers no claim against any person and grants no right to income, dividend, redemption, or governance. It is
 a volatile crypto-asset whose supply has no fixed maximum (Part&#160;G); its environmental footprint as a
-proof-of-work asset is disclosed in Section&#160;18. The disclosures required for a crypto-asset other than an
+proof-of-work asset is disclosed in Section&#160;16. The disclosures required for a crypto-asset other than an
 asset-referenced token or e-money token follow in the parts mapped to Annex&#160;I of MiCA, and the risk factors are
 set out in Part&#160;I.</p>
 
@@ -238,7 +235,7 @@ set out in Part&#160;I.</p>
   voluntarily, drawn up on the template of Article&#160;6 and Annex&#160;I, so that holders, prospective holders,
   and any person who may seek admission of BIS to trading have the comparable, structured, risk-aware information
   that MiCA is designed to provide. Where Annex&#160;I assigns a disclosure to an &#8220;issuer&#8221; or
-  &#8220;offeror,&#8221; that role does not exist for Bismuth and the item is completed accordingly. Section&#160;22
+  &#8220;offeror,&#8221; that role does not exist for Bismuth and the item is completed accordingly. Section&#160;20
   records the document&#8217;s standing in full.</p>
 </div>
 
@@ -255,14 +252,12 @@ set out in Part&#160;I.</p>
   <li><a href="#s7">7.&#160;&#160;Signatures and the signer abstraction</a></li>
   <li><a href="#s8">8.&#160;&#160;Issuance, the coinbase, and reward maturity</a></li>
   <li><a href="#s9">9.&#160;&#160;Fees</a></li>
-  <li><a href="#s10">10.&#160;&#160;The virtual machine</a></li>
-  <li><a href="#s11">11.&#160;&#160;Shielded value</a></li>
-  <li><a href="#s12">12.&#160;&#160;Storage architecture</a></li>
-  <li><a href="#s13">13.&#160;&#160;Networking and synchronization</a></li>
-  <li><a href="#s14">14.&#160;&#160;Wallets, hierarchical keys, and multisignature</a></li>
-  <li><a href="#s15">15.&#160;&#160;Post-quantum readiness</a></li>
-  <li><a href="#s16">16.&#160;&#160;The hf2 upgrade boundary</a></li>
-  <li><a href="#s17">17.&#160;&#160;Supply and the reward schedule</a></li>
+  <li><a href="#s10">10.&#160;&#160;Storage architecture</a></li>
+  <li><a href="#s11">11.&#160;&#160;Networking and synchronization</a></li>
+  <li><a href="#s12">12.&#160;&#160;Wallets, hierarchical keys, and multisignature</a></li>
+  <li><a href="#s13">13.&#160;&#160;Post-quantum readiness</a></li>
+  <li><a href="#s14">14.&#160;&#160;The hf2 upgrade boundary</a></li>
+  <li><a href="#s15">15.&#160;&#160;Supply and the reward schedule</a></li>
   <li class="sub"><a href="#disclosures">Crypto-asset disclosures (MiCA Annex I)</a></li>
   <li class="sub"><a href="#partA">Part A &#8212; Person responsible for the crypto-asset white paper</a></li>
   <li class="sub"><a href="#partB">Part B &#8212; Issuer</a></li>
@@ -273,11 +268,11 @@ set out in Part&#160;I.</p>
   <li class="sub"><a href="#partG">Part G &#8212; Rights and obligations</a></li>
   <li class="sub"><a href="#partH">Part H &#8212; Underlying technology</a></li>
   <li class="sub"><a href="#partI">Part I &#8212; Risks</a></li>
-  <li><a href="#sustainability">18.&#160;&#160;Principal adverse environmental impacts</a></li>
-  <li><a href="#marketing">19.&#160;&#160;Marketing communications</a></li>
-  <li><a href="#ongoing">20.&#160;&#160;Notification, publication, and modification</a></li>
-  <li><a href="#format">21.&#160;&#160;Machine-readable format</a></li>
-  <li><a href="#standing">22.&#160;&#160;Standing of this document</a></li>
+  <li><a href="#sustainability">16.&#160;&#160;Principal adverse environmental impacts</a></li>
+  <li><a href="#marketing">17.&#160;&#160;Marketing communications</a></li>
+  <li><a href="#ongoing">18.&#160;&#160;Notification, publication, and modification</a></li>
+  <li><a href="#format">19.&#160;&#160;Machine-readable format</a></li>
+  <li><a href="#standing">20.&#160;&#160;Standing of this document</a></li>
   <li><a href="#refs">References</a></li>
   <li><a href="#history">Revision history</a></li>
 </ul>
@@ -294,20 +289,20 @@ reason about and to maintain.</p>
 <p>Bismuth takes the opposite discipline. It answers the first question with proof of work and a single
 account-based ledger, and it answers the second by making the transaction an abstract object with two optional
 extension fields &#8212; a free-form <em class="term">operation</em> string and <em class="term">openfield</em>. Tokens,
-names, contract calls, and private transfers are not new kinds of block: they are ordinary transactions whose
+names, and application protocols are not new kinds of block: they are ordinary transactions whose
 operation and openfield carry the payload, ordered, validated, propagated, and committed through one consensus path.
 The base node need not understand any of them; the consensus engine stays small and explicit, while the meaning that
 can ride on top of it stays open-ended.</p>
 <p>This document describes the protocol in the form defined by its coordinated upgrade, <em class="term">hf2</em>,
-which folds the modernization of serialization, identity, proof of work, difficulty, fees, and execution into a
+which folds the modernization of serialization, identity, proof of work, difficulty, and fees into a
 single activation boundary. That is the protocol Bismuth is built to be, and the description that follows is in the
 present tense throughout; the activation mechanism and the current status of <em class="term">hf2</em> on the public
-network are set out in Section&#160;16 and in the risk disclosures of Part&#160;I. Consensus byte formats are
+network are set out in Section&#160;14 and in the risk disclosures of Part&#160;I. Consensus byte formats are
 defined in one place and locked by characterization tests, so that a change to storage, transport, or wallet code
 cannot silently alter what the chain means. The remainder of the paper describes the ledger and its transaction model
-(Sections&#160;2 and&#160;6&#8211;9), the proof of work and consensus (Sections&#160;3&#8211;5), the execution and
-privacy layers (Sections&#160;10&#8211;11), the storage, network, and wallet stack (Sections&#160;12&#8211;14), the
-cryptographic roadmap (Section&#160;15), the upgrade boundary (Section&#160;16), and issuance (Section&#160;17),
+(Sections&#160;2 and&#160;6&#8211;9), the proof of work and consensus (Sections&#160;3&#8211;5), the storage, network,
+and wallet stack (Sections&#160;10&#8211;12), the
+cryptographic roadmap (Section&#160;13), the upgrade boundary (Section&#160;14), and issuance (Section&#160;15),
 after which the crypto-asset disclosures required by Regulation (EU)&#160;2023/1114 follow in the parts mapped to
 its Annex&#160;I.</p>
 
@@ -327,10 +322,10 @@ address from spending the same balance twice through several transactions in one
 block is committed.</p>
 <p>The <code>operation</code> and <code>openfield</code> fields are the heart of the design. <code>operation</code>
 is a free-form, uncapped namespaced command &#8212; for example <code>token:issue</code>, <code>token:transfer</code>,
-<code>alias:register</code>, <code>vm:deploy</code>, <code>vm:call</code>, or <code>shield:spend</code> &#8212; and
-<code>openfield</code> carries the associated data. The base node orders and archives these transactions without
-needing to understand them; the subsystems that do understand them &#8212; the token and alias indexes, the virtual
-machine, the shielded pool &#8212; read the same canonical rows. Consensus validation of <code>vm:</code> operations activates at hf2; consensus validation of <code>shield:</code> operations is staged for a separate later scheduled activation, not part of hf2 (Sections&#160;10, 11, and&#160;16). A protocol can therefore be added at the
+or <code>alias:register</code> &#8212; and <code>openfield</code> carries the associated data. The base node orders
+and archives these transactions without needing to understand them; the subsystems that do understand them &#8212;
+such as the token and alias index, which runs as an optional node plugin &#8212; read the same canonical rows. A
+protocol can therefore be added at the
 interpretation layer without a new block format and without enlarging the consensus core. Both extension fields are
 optional: an ordinary payment carries neither, and an empty operation or openfield is dropped from the canonical
 transaction bytes entirely rather than encoded as an empty field (Section&#160;6). When present they are free-form and
@@ -355,7 +350,7 @@ the probability of finding a good candidate and is verified by every node identi
 <p>The inner hash is BLAKE2b truncated to 28 bytes. The annealing step, the lookup table, and the substring measure
 do not depend on that choice, so the digest primitive is the only part the protocol modernizes here. Before the hf2
 activation the inner hash is SHA-224: the network mines and validates the SHA-224 form below the activation height
-and the BLAKE2b form at and above it, with everything else about the work identical (Section&#160;16).</p>
+and the BLAKE2b form at and above it, with everything else about the work identical (Section&#160;14).</p>
 
 <h2 id="s4">4. Difficulty and block timing</h2>
 <p>The chain targets a sixty-second block interval. Difficulty is retargeted by an LWMA rule: a linearly weighted
@@ -400,7 +395,7 @@ variable-length field is explicitly length-prefixed &#8212; a form in which two 
 <p>Continuity across the
 boundary is preserved by height: the dispatcher selects the byte form by destination block height, so a historical
 block remains byte-identical when replayed while a block at or after the activation height hashes under the
-content-addressed rules. There is no global mode switch that could reinterpret old history (Section&#160;16).</p>
+content-addressed rules. There is no global mode switch that could reinterpret old history (Section&#160;14).</p>
 
 <h2 id="s7">7. Signatures and the signer abstraction</h2>
 <p>Bismuth does not hard-code one signature family into consensus. Verification is routed through a signer
@@ -418,7 +413,7 @@ address from it. Low-<em class="term">s</em> canonicality is enforced on this pa
 Other families keep an explicit or by-reference public key where recovery is impossible or undesirable. The unifying
 property is that the chain always validates against one authoritative content preimage, while the wire
 representation of key material may differ by family &#8212; which is also what positions the protocol to add a
-post-quantum scheme as a dispatch-and-encoding question rather than a redesign (Section&#160;15).</p>
+post-quantum scheme as a dispatch-and-encoding question rather than a redesign (Section&#160;13).</p>
 
 <h2 id="s8">8. Issuance, the coinbase, and reward maturity</h2>
 <p>New BIS enters circulation through the coinbase transaction, the block&#8217;s reward-bearing record, appended as the final transaction in each block. There
@@ -428,8 +423,8 @@ from a fixed formula rather than trusting the amount written into the transactio
 minting value by misreporting it.</p>
 <p>The coinbase is compact: because it is authorized by proof of work rather than a signed spend, its signature and
 public-key slots are not needed for a signature and are repurposed as a mining header &#8212; the freed signature
-slot carries the proof-of-work nonce and the freed public-key slot carries the network&#8217;s commitment to the
-virtual-machine state root (Section&#160;10), both bound into the block hash so a miner cannot alter them without
+slot carries the proof-of-work nonce and the freed public-key slot carries the miner&#8217;s upgrade-readiness
+signal (the marker <code>hf2</code>, or empty), both bound into the block hash so a miner cannot alter them without
 invalidating the block. Because the mining header now occupies those slots, the coinbase&#8217;s <code>operation</code> and
 <code>openfield</code> carry no mandatory payload: both are free-form, optional, and uncapped, left empty or
 carrying arbitrary miner data. A freshly mined reward is also subject to maturity. Because an account-based ledger has no
@@ -441,49 +436,15 @@ that a deep reorganization cannot retroactively invalidate payments funded by a 
 <p>Transaction fees are deliberately simple and are paid by the sender to the miner of the block. The base fee is
 responsive to load: the node derives a multiplier from the recent weight of blocks &#8212; a measure of structural
 load that counts payload size, not just transaction count &#8212; clamps it within a bounded range, and applies it to
-a small baseline, with additional surcharges for operation classes such as virtual-machine and shielded transactions
-whose validation burden is higher and for the size of the <code>openfield</code> payload. The result is a
+a small baseline, with a charge proportional to the size of the <code>openfield</code> payload and fixed surcharges
+for the operations that claim lasting namespace, token issuance and alias registration. The result is a
 deterministic, congestion-sensitive floor rather than an open-ended fee market, and it discourages using the chain as
 bulk storage while leaving ordinary payments inexpensive.</p>
 
-<h2 id="s10">10. The virtual machine</h2>
-<p>Bismuth&#8217;s contract layer is a deterministic RISC-V virtual machine implementing the RV32I integer
-instruction set, metered by a per-call gas limit and exposing a small system-call interface for storage, the caller
-and call value, the block number, hashing, value transfer, and calls into other contracts. The design refuses the premise that each richer
-application needs its own execution model; instead one instruction set and one state-transition engine host
-higher-order applications that compile or assemble to it. Contracts are introduced by <code>vm:deploy</code>
-transactions and invoked by <code>vm:call</code>; a contract&#8217;s address is derived from the content identifier
-of its deploy transaction, so contract identity depends on transaction content rather than on a malleable signature.</p>
-<p>The defining property is that a contract can custody and move real BIS. Value sent to a contract is transferred
-into a dedicated, unspendable custody sink on the ledger and mirrored as a contract balance in the virtual-machine
-state; when a contract pays out, the node debits that balance and writes deterministic settlement rows from the sink
-to the recipient. Because custody balances live in the contract state and are reconstructed by replaying the calls,
-a rollback rebuilds them exactly. Under hf2 the virtual-machine state root &#8212; a deterministic commitment over
-contract code, storage, and custody balances &#8212; becomes a consensus object: the miner commits the pre-state
-root into the coinbase header and a node rejects a block whose locally derived state root does not match, so an
-implementation bug surfaces as a visible block rejection rather than silent divergence. The virtual machine and its
-committed state root activate at hf2 (Section&#160;16).</p>
-
-<h2 id="s11">11. Shielded value</h2>
-<p>This layer is implemented and consensus-wired but is not part of the hf2 upgrade; its consensus activation is
-staged behind a separate, default-disabled height (Section&#160;16). The shielded layer is a consensus-validated privacy pool carried inside ordinary transactions, not a second chain.
-Its transfers are Bismuth transactions whose <code>shield:*</code> operations carry notes, ring members, key images,
-and commitments; their transparent envelope gives them a place in the total order while their inner cryptographic
-content determines private ownership and spend validity. The shielded state &#8212; notes, height-indexed rollback
-entries, key images, and flow accounting &#8212; lives in a dedicated key-value sidecar that rewinds or rebuilds to
-the chain tip.</p>
-<p>The design is staged. The first stage constructs stealth-address outputs so that only the intended recipient can
-recognize and spend a note while observers cannot link it to the recipient&#8217;s published shielded address. The
-second stage spends with linkable ring signatures and key images, so the chain prevents double spends &#8212; a key
-image may appear once &#8212; without revealing which ring member was spent. The third stage hides amounts with
-RingCT: Pedersen commitments, logarithmic Bulletproof range proofs, and a multilayer ring signature, built over the
-secp256k1 curve. The shielded layer replaces an earlier off-chain prototype whose spent-set logic lived outside
-consensus; here, validity is enforced by every full node as a consensus rule. Unlike the virtual machine, the shielded layer is not part of hf2; it is implemented and consensus-wired, but its activation is staged behind a separate, default-disabled activation height, to be scheduled in a later fork or omitted (Section&#160;16).</p>
-
-<h2 id="s12">12. Storage architecture</h2>
+<h2 id="s10">10. Storage architecture</h2>
 <p>Storage separates canonical chain data from rebuildable projections. The chain itself is the only authoritative
-history; balances, transaction-identifier indexes, contract state, shielded notes, reward accounting, token balances,
-and alias ownership are materialized views that must be reconstructible from the chain and removable on rollback. The
+history; balances, transaction-identifier indexes, reward accounting, token balances, and alias ownership are
+materialized views that must be reconstructible from the chain and removable on rollback. The
 keystone is a single LMDB environment that holds the block bodies by height together with every projection the
 node reads &#8212; the per-block difficulty record, signature and address-history indexes, per-address balances in
 integer units, content transaction identifiers and the public-key registry. A block and all of its projections are
@@ -494,7 +455,7 @@ with the chain.</p>
 block hashes from the stored chain data. A fresh node obtains the store directly from a peer as a consistent
 database image whose tip height and hash it verifies, or seeds the genesis block and synchronizes the chain.</p>
 
-<h2 id="s13">13. Networking and synchronization</h2>
+<h2 id="s11">11. Networking and synchronization</h2>
 <p>The native peer-to-peer protocol frames each message as a JSON payload behind a fixed-width length header over
 TCP. The public network listens on port&#160;5658, the test network on&#160;2829, and the development network
 on&#160;3030. Peers exchange version information, peer lists, synchronization triggers, heights, mempool contents,
@@ -502,26 +463,27 @@ and freshly mined blocks. Peer management persists peer sets, limits retries, tr
 opinions of the tip height, and maintains the reputation score that hardens tip selection.</p>
 <p>Alongside the socket protocol the node exposes a read-mostly HTTP interface (port&#160;5659 where enabled) that
 serves the same chain through a more parallel transport: status, difficulty, balances, blocks and ranges, headers,
-peers, fee and contract state, and an optional transaction-submission endpoint. The HTTP interface does not create a
+peers, fork and fee state, and an optional transaction-submission endpoint. The HTTP interface does not create a
 second validation path &#8212; submitted transactions pass through the same mempool checks as socket transactions
 &#8212; but it does enable headers-first and range-based fetches and capability discovery for faster sync. A node can
 also serve and fetch a verified ledger snapshot with a height, size, and checksum manifest, so a new node can install
 a snapshot and then validate forward from its boundary, reducing reliance on a single bootstrap host while preserving
 full verification from the snapshot onward.</p>
 
-<h2 id="s14">14. Wallets, hierarchical keys, and multisignature</h2>
+<h2 id="s12">12. Wallets, hierarchical keys, and multisignature</h2>
 <p>Key management is a client concern: the chain cares only about addresses and signatures, not how a key was
 derived, so wallet features need no consensus change. Bismuth supports hierarchical-deterministic wallets in the
 BIP32 style with BIP39 mnemonic seeds, which derive many addresses from one secret along standard derivation paths,
 and native multisignature, in which an <em class="term">M</em>-of-<em class="term">N</em> address is derived from a
 threshold and a sorted set of owner keys, the redeem information rides in the transaction, and the node verifies that
 a sufficient threshold of distinct owners authorized the spend; spending from a native-multisignature address is a
-post-fork sender path that activates at hf2 (Section&#160;16), while receiving into one is valid before activation. A
-multisignature vault can equally be expressed as a
-virtual-machine contract when programmable approval policy is wanted. A keyless browser provider exposes the wallet
+post-fork sender path that activates at hf2 (Section&#160;14), while receiving into one is valid before activation.
+After activation an ordinary single-signature secp256k1 sender signs the content identifier of the transaction
+(Section&#160;7); RSA, Ed25519, ML-DSA, and multisignature senders sign the established transaction buffer together
+with their public key or redeem information. A keyless browser provider exposes the wallet
 to web applications over an origin-isolated message channel without surfacing key material to the page.</p>
 
-<h2 id="s15">15. Post-quantum readiness</h2>
+<h2 id="s13">13. Post-quantum readiness</h2>
 <p>Because the signer abstraction selects a verification family from the sender&#8217;s address rather than fixing one
 in consensus, adopting a new signature scheme is principally a matter of address dispatch and wire encoding rather
 than a redesign of how the protocol thinks about identity. The repository already carries implementations of the
@@ -530,11 +492,11 @@ not mean the network has migrated to post-quantum signatures; it means the groun
 transition is far lighter than it would be for a protocol welded permanently to one classical scheme. The signature
 schemes accepted by public-network consensus today &#8212; RSA, secp256k1 ECDSA, and Ed25519 &#8212; are all classical;
 ML-DSA is one of the base-layer sender families whose acceptance is governed by the single hf2 activation boundary
-(Section&#160;16).</p>
+(Section&#160;14).</p>
 
-<h2 id="s16">16. The hf2 upgrade boundary</h2>
+<h2 id="s14">14. The hf2 upgrade boundary</h2>
 <p>The protocol described in this paper is brought into force at one activation boundary, hf2, rather than through a
-stream of independent toggles. The serialization, signature, proof-of-work, difficulty, fee, and execution changes
+stream of independent toggles. The serialization, signature, proof-of-work, difficulty, and fee changes
 are coupled and would be unsafe to switch on piecemeal, so a single upgrade activates them together. Activation is
 miner-driven and computed from the chain itself: upgraded miners place a readiness marker in their coinbase, and when
 a window of 1,000 consecutive blocks all carry it, the upgrade locks in at the earliest height that closes such a
@@ -546,18 +508,14 @@ second signal: one marker governs the whole bundle.</p>
 public network runs the predecessor ruleset: SHA-224 Heavy3, the feedback-controller difficulty, signature-derived
 transaction identifiers, text-form signing and block hashing, and the fixed base fee.
 The hf2 features &#8212; BLAKE2b Heavy3, LWMA difficulty, binary and integer serialization, content-addressed
-identity, recoverable secp256k1 signatures, coinbase compaction and reward maturity, the responsive base fee, the
-committed virtual-machine state root, the virtual machine,
+identity, recoverable secp256k1 signatures, coinbase compaction and reward maturity, the responsive base fee,
 and the base-layer sender families a pre-fork node refuses (native-multisignature, NIST&#160;P-256, and ML-DSA
 senders) &#8212; are implemented and exercised on the development network and in the test suite, but a holder should not assume
 any of them is live on the public network before activation. Activation depends on miner adoption; it may be delayed
 and is not guaranteed (Part&#160;I). This is the single most important operational fact for reading the rest of this
 document.</p>
-<p>The shielded layer is implemented and exercised on the development network and in the test suite, but it is not
-bundled into hf2: its consensus activation is staged behind a separate, default-disabled activation height that hf2
-does not set, and it may be scheduled in a later fork or omitted entirely.</p>
 
-<h2 id="s17">17. Supply and the reward schedule</h2>
+<h2 id="s15">15. Supply and the reward schedule</h2>
 <p>BIS was first mined on 1&#160;May&#160;2017 from a genesis block with no allocation to anyone; the entire supply
 has been created as block rewards. The mining reward is a function of block height, computed by the protocol and not
 read from the coinbase. In the current era the reward declines approximately linearly with height toward a permanent
@@ -586,12 +544,12 @@ mine.</p>
 <p>The following parts present the disclosures listed in Annex&#160;I to Regulation (EU)&#160;2023/1114 for a
 crypto-asset other than an asset-referenced token or an e-money token. Because Bismuth is fully decentralized and has
 no issuer and no offeror (see the <em class="term">Regulatory positioning</em> note in the front matter and
-Section&#160;22), items that presuppose such a person are completed by stating that the role does not exist, rather
+Section&#160;20), items that presuppose such a person are completed by stating that the role does not exist, rather
 than by attributing it to the Bismuth Foundation. Where a disclosure would, on a formal admission to trading, belong
 to the person seeking admission or to the operator of the trading platform, that is stated. Because this crypto-asset
 white paper is drawn up by a person other than an offeror, an issuer, or an operator of a trading platform, it
 identifies the person that drew it up &#8212; the Bismuth Foundation &#8212; and the reason it did so, as required by
-Article&#160;6(1), third subparagraph, of Regulation (EU)&#160;2023/1114 (Part&#160;A and Section&#160;22).</p>
+Article&#160;6(1), third subparagraph, of Regulation (EU)&#160;2023/1114 (Part&#160;A and Section&#160;20).</p>
 
 <h3 style="font-style:normal" id="partA"><span class="partlabel">Part A &#8212; Person responsible for the crypto-asset white paper</span></h3>
 <ol class="items">
@@ -599,7 +557,7 @@ Article&#160;6(1), third subparagraph, of Regulation (EU)&#160;2023/1114 (Part&#
 document.</li>
 <li><b>Legal form.</b> The Bismuth Foundation is an open-source developer collective, not a commercial issuer of BIS.
 It has not been constituted as a regulated entity for the purpose of a MiCA filing, because it is neither the issuer
-nor an offeror of BIS and makes no MiCA filing by publishing this document (Section&#160;22).</li>
+nor an offeror of BIS and makes no MiCA filing by publishing this document (Section&#160;20).</li>
 <li><b>Registered address and head office.</b> Not constituted for a MiCA filing. On any formal admission of BIS to
 trading, the registered particulars are those of the person seeking admission or the operator that draws up the white
 paper.</li>
@@ -638,8 +596,8 @@ activity.</p>
 <li><b>Name and ticker.</b> Project: Bismuth. Crypto-asset: BIS.</li>
 <li><b>Description.</b> Bismuth is a public, permissionless, proof-of-work blockchain with an account-based ledger and
 a generic, extensible transaction model, first mined on 1&#160;May&#160;2017. BIS is its native crypto-asset, used to
-transfer value and to pay transaction fees, and it is the unit that the protocol&#8217;s virtual machine custodies.
-Sections&#160;1&#8211;17 describe the project in technical detail.</li>
+transfer value and to pay transaction fees.
+Sections&#160;1&#8211;15 describe the project in technical detail.</li>
 <li><b>Persons involved.</b> The protocol is developed and maintained by the Bismuth Foundation and an open community
 of contributors under public version control at the project repository (Reference&#160;[6]). No advisor, placement
 agent, or crypto-asset service provider has been engaged in connection with an offer, because no offer is made.</li>
@@ -651,12 +609,11 @@ Its difficulty controller and block-validation method were analysed in the peer-
 in 2017&#8211;2018 [2,&#160;3,&#160;13]. A plugin &#8220;building-blocks&#8221; architecture and a documented corpus of
 on-chain protocols (tokens, aliases, naming, social, event sourcing) followed in 2018, alongside a design essay
 separating consensus over data from consensus over meaning [14]; a HyperNode proof-of-stake metrics layer operated
-from around block&#160;800,000. Later milestones include confidential (shielded) tokens and the first on-chain
-governance vote (2019), on-chain recording of real-world telemetry (2020), and cross-chain bridges to Ethereum and
-BNB&#160;Chain (2021). The HyperNode layer and the periodic development and hypernode rewards were retired at
-block&#160;4,380,000 (the HF4 boundary), which the chain has now passed (Section&#160;17). The current milestone is
+from around block&#160;800,000. Later milestones include the first on-chain governance vote (2019), on-chain recording of real-world
+telemetry (2020), and wrapped BIS (wBIS) on Ethereum and BNB&#160;Chain (2021). The HyperNode layer and the periodic development and hypernode rewards were retired at
+block&#160;4,380,000 (the HF4 boundary), which the chain has now passed (Section&#160;15). The current milestone is
 the coordinated <em class="term">hf2</em> upgrade described in this paper, which is miner-activated and, as of this
-edition, has not yet activated on the public network (Section&#160;16). The project is developed as open source and
+edition, has not yet activated on the public network (Section&#160;14). The project is developed as open source and
 has raised no funds.</li>
 <li><b>Use of funds collected.</b> Not applicable. No funds or other crypto-assets have been collected from the
 public in connection with BIS.</li>
@@ -674,7 +631,7 @@ applicable</span> &#8212; no offer.</li>
 <li>Issue price, subscription fee, or pricing method: <span class="na">not applicable</span> &#8212; no offer; the
 market price of BIS is determined by third-party platforms.</li>
 <li>Total number of crypto-assets offered or admitted: <span class="na">not applicable</span> as an offered quantity;
-the supply schedule is described in item&#160;8 of Part&#160;G and in Section&#160;17.</li>
+the supply schedule is described in item&#160;8 of Part&#160;G and in Section&#160;15.</li>
 <li><b>Prospective holders.</b> BIS is permissionless; there is no targeting of, or restriction on, holders at the
 protocol level. Eligibility to acquire BIS on a given platform is subject to that platform&#8217;s and the
 holder&#8217;s jurisdiction&#8217;s rules.</li>
@@ -698,7 +655,7 @@ the responsible person names the platform, the access method, and the costs.</li
 <li>Expenses of the offer: <span class="na">not applicable</span>.</li>
 <li><b>Conflicts of interest.</b> Contributors to the Bismuth project may hold BIS and may mine it; they receive no
 allocation other than mining and, until block&#160;4,380,000, the protocol&#8217;s development reward, which was paid to a fixed network address by
-the protocol (Section&#160;17), not by any offer; that periodic payment has since ended.</li>
+the protocol (Section&#160;15), not by any offer; that periodic payment has since ended.</li>
 <li><b>Applicable law and competent court.</b> The protocol is operated by a permissionless global network and is not
 governed by the law of any single jurisdiction. This voluntary document designates no governing law or competent
 court; on a formal admission to trading, the responsible person designates these.</li>
@@ -712,16 +669,13 @@ redeemable at par against, any official currency. It is not an asset-referenced 
 asset, or basket and seeks to maintain no stable value.</li>
 <li><b>Characteristics, classification data, and functionality.</b> BIS is fungible and divisible to eight decimal
 places. It is freely transferable on-chain, confers no claim or right against any person (Part&#160;G), and is used
-to transfer value and pay transaction fees; it is also the unit of value that the reference virtual machine custodies (Section&#160;10). For the classification of this white paper in the register kept under
+to transfer value and pay transaction fees. For the classification of this white paper in the register kept under
 Article&#160;109 (in the form specified by Commission Delegated Regulation (EU)&#160;2025/421), the relevant data are:
 crypto-asset category &#8212; <em class="term">other crypto-asset</em> (not an ART, not an EMT); distributed-ledger
 technology &#8212; the Bismuth proof-of-work blockchain; consensus mechanism &#8212; proof of work (Section&#160;3);
 native to its own ledger (not a token issued on a third-party ledger). Functionality timing: value transfer and fee
-payment function today; the programmable (virtual-machine) functionality, together with the other protocol changes
-bundled into the hf2 upgrade, is implemented and activates with the <em class="term">hf2</em> boundary. The shielded
-(privacy) functionality is implemented but is not bundled into hf2; its consensus activation is staged for a separate
-later scheduled activation, and it may be scheduled in a later fork or omitted (full list and current status in
-Section&#160;16).</li>
+payment function today; the protocol changes bundled into the hf2 upgrade are implemented and activate with the
+<em class="term">hf2</em> boundary (full list and current status in Section&#160;14).</li>
 </ol>
 
 <h3 style="font-style:normal" id="partG"><span class="partlabel">Part G &#8212; Rights and obligations</span></h3>
@@ -732,7 +686,7 @@ governance. A holder may hold and transfer BIS; the protocol imposes no obligati
 transaction fee on a transaction the holder makes.</li>
 <li><b>Modification of rights and obligations.</b> There are no attached rights to modify. The rules under which BIS
 is created and transferred are the consensus rules of the protocol, which change only through the miner-activated
-upgrade process described in Section&#160;16, identically for all holders, and not by the decision of any person.</li>
+upgrade process described in Section&#160;14, identically for all holders, and not by the decision of any person.</li>
 <li>Future offers by, or crypto-assets retained by, an issuer: <span class="na">not applicable</span> &#8212; no
 issuer; no person retains an allocation of BIS.</li>
 <li>Quality and quantity of goods or services for a utility token: <span class="na">not applicable</span>.</li>
@@ -748,7 +702,7 @@ development reward and a separate, declining hypernode reward were paid to fixed
 periodic payments ceased. Because the mining reward floors at a positive value rather than reaching zero, total supply
 increases without an upper bound and continues indefinitely; the per-block reward never falls below 0.5&#160;BIS,
 so continued issuance dilutes existing holders, and no inference about scarcity or future value should be drawn
-from the declining proportional rate of issuance. There is no burn, rebase, or demand-responsive supply mechanism. Section&#160;17 sets out the
+from the declining proportional rate of issuance. There is no burn, rebase, or demand-responsive supply mechanism. Section&#160;15 sets out the
 schedule.</li>
 <li>Protection and compensation schemes: <span class="na">none</span>. BIS is not covered by any value-protection or
 compensation scheme, nor by the investor compensation schemes under Directive&#160;97/9/EC or the deposit guarantee
@@ -767,8 +721,8 @@ BIP32/BIP39 derivation. Consensus byte formats are frozen and characterization-l
 reference implementation is open-source under the GNU General Public License.</li>
 <li><b>Consensus mechanism.</b> Proof of work. Blocks are produced by the memory-hard Heavy3 function described in
 Section&#160;3, targeting a sixty-second interval, with difficulty retargeting per Section&#160;4 and longest-valid-chain selection per Section&#160;5. Proof of work is the consensus mechanism whose environmental impacts are
-disclosed in Section&#160;18.</li>
-<li><b>Incentive mechanism and fees.</b> Miners are incentivized by the block reward (Section&#160;17) and by
+disclosed in Section&#160;16.</li>
+<li><b>Incentive mechanism and fees.</b> Miners are incentivized by the block reward (Section&#160;15) and by
 transaction fees (Section&#160;9). Fees are paid by the sender and accrue to the miner; the live fee is a small base
 fee plus a charge proportional to payload size.</li>
 <li><b>Operation of the ledger.</b> The distributed ledger is not operated by the Bismuth Foundation, by an issuer,
@@ -804,10 +758,9 @@ confirmed. The tax and regulatory treatment of acquiring, holding, and transferr
 holder&#8217;s jurisdiction and may change, and the regulatory characterisation of BIS and the standing of this
 document could be assessed differently by a competent authority.</li>
 <li><b>Risks of project implementation.</b> The coordinated <em class="term">hf2</em> upgrade is miner-activated and,
-as of the date of this document, has not activated on the public network; the features it carries (the virtual
-machine, BLAKE2b proof of work, and others in Section&#160;16) are inert on the public network
-until then. The shielded layer is not carried by hf2; it is separately staged behind a default-disabled activation
-height and is inert on the public network regardless of hf2. Activation depends on miner adoption and may be delayed, may not occur, or may surface defects on
+as of the date of this document, has not activated on the public network; the features it carries (BLAKE2b proof of
+work, LWMA difficulty, content-addressed identity, and the others in Section&#160;14) are inert on the public network
+until then. Activation depends on miner adoption and may be delayed, may not occur, or may surface defects on
 activation. These risks are mitigated by gating each change behind a single deterministic on-chain activation height,
 by replay-verifying every storage and serialization change to be byte-identical across the boundary, and by the
 consensus-invariant and characterization test suites; nevertheless, software of this complexity may contain defects.</li>
@@ -817,16 +770,16 @@ and attempt double-spends; the memory-hard Heavy3 function raises the cost of de
 reorganizations, but the risk is material for a smaller network and mining power may concentrate. Settlement is
 probabilistic, not final, until a transaction is buried under sufficient blocks. Consensus or implementation defects
 could cause chain splits or incorrect validation; these are mitigated by the frozen, characterization-locked
-serialization boundary, replay verification, value-conservation invariant tests, and &#8212; with
-<em class="term">hf2</em> &#8212; a consensus-committed virtual-machine state root, but cannot be excluded.
+serialization boundary, replay verification, value-conservation invariant tests, and atomic per-block commitment
+of the ledger and its indexes, but cannot be excluded.
 Classical RSA and elliptic-curve signatures would be vulnerable to a sufficiently capable quantum computer; the
 signer abstraction already supports the lattice-based ML-DSA family, so a migration is a dispatch-and-encoding change
-rather than a redesign (Section&#160;15), though no migration has been made. Bootstrap snapshots are verified forward
+rather than a redesign (Section&#160;13), though no migration has been made. Bootstrap snapshots are verified forward
 from a checksummed boundary rather than trusted blindly. Holders bear key-management and wallet-software risk.</li>
 </ol>
 
 <!-- ==================== SUSTAINABILITY (Art 6(1)(j), RTS 2025/422) ==================== -->
-<h2 class="pb" id="sustainability">18. Principal adverse environmental impacts</h2>
+<h2 class="pb" id="sustainability">16. Principal adverse environmental impacts</h2>
 <p>Article&#160;6(1)(j) of Regulation (EU)&#160;2023/1114 requires information on the principal adverse impacts on the
 climate and other environment-related adverse impacts of the consensus mechanism used to create the crypto-asset, in
 the form specified by Commission Delegated Regulation (EU)&#160;2025/422. Bismuth uses an energy-intensive proof-of-work consensus mechanism (Section&#160;3), so these impacts are a material disclosure.</p>
@@ -835,7 +788,7 @@ location, and efficiency of the machines that mine Bismuth are not known to any 
 <b>modelled estimates</b>, presented with the assumptions and method used to derive them, in the indicator structure
 of the Delegated Regulation. They are illustrative and should be refined with measured inputs; on a formal admission
 to trading the responsible person must publish the indicators with its own methodology and keep them current on a
-website (Article&#160;6(1)(j); Section&#160;20).</p>
+website (Article&#160;6(1)(j); Section&#160;18).</p>
 <table class="data">
 <caption>Table 1. Mandatory sustainability indicators (Commission Delegated Regulation (EU) 2025/422), modelled
 estimate. The 0.25&#160;MW aggregate mining power below is an unverified illustrative assumption, not a measurement:
@@ -865,7 +818,7 @@ the structural mitigation is the memory-hard design (Section&#160;3), which favo
 high-power machines, and the modest absolute scale of a small network&#8217;s aggregate mining power.</p>
 
 <!-- ==================== MARKETING (Art 7) ==================== -->
-<h2 id="marketing">19. Marketing communications</h2>
+<h2 id="marketing">17. Marketing communications</h2>
 <p>Article&#160;7 of Regulation (EU)&#160;2023/1114 governs marketing communications relating to a crypto-asset.
 Any marketing communication concerning BIS that is disseminated by a person within the scope of MiCA must be clearly
 identifiable as a marketing communication; must be fair, clear, and not misleading; must be consistent with this
@@ -885,8 +838,8 @@ if any, disseminates marketing communications about BIS within scope; this docum
 which such communications must be consistent.</p>
 
 <!-- ==================== ONGOING OBLIGATIONS (Art 8/9/12/13) ==================== -->
-<h2 id="ongoing">20. Notification, publication, and modification</h2>
-<p>This section records how the obligations in Articles&#160;8, 9, 12, and 13 of Regulation (EU)&#160;2023/1114
+<h2 id="ongoing">18. Notification, publication, and modification</h2>
+<p>This section records how the obligations in Articles&#160;8, 9, 10, and 13 of Regulation (EU)&#160;2023/1114
 relate to this document. <b>Notification (Article&#160;8).</b> A person seeking admission of BIS to trading, or an
 operator admitting it, must notify the crypto-asset white paper to the competent authority of its home Member State
 at least 20 working days before publication. This voluntary document is not such a notification and has not been
@@ -897,13 +850,13 @@ is published on the project website (Reference&#160;[6]) and is freely accessibl
 A required white paper must be modified whenever a significant new factor, material mistake, or material inaccuracy
 capable of affecting the assessment of BIS arises. The Bismuth Foundation maintains this document by edition: the
 authoritative source for the protocol&#8217;s behaviour is its open-source code, and material protocol changes
-&#8212; in particular the activation of <em class="term">hf2</em> (Section&#160;16) &#8212; will be reflected in a
+&#8212; in particular the activation of <em class="term">hf2</em> (Section&#160;14) &#8212; will be reflected in a
 revised edition, with the revision history kept at the end of the document. <b>Right of withdrawal
 (Article&#160;13).</b> No right of withdrawal arises: no offer to the public is made, and BIS is already admitted to
 trading, so under Article&#160;13(4) the 14-day withdrawal right does not apply to secondary-market purchases.</p>
 
 <!-- ==================== MACHINE-READABLE FORMAT (Art 6(10), ITS 2024/2984) ==================== -->
-<h2 id="format">21. Machine-readable format</h2>
+<h2 id="format">19. Machine-readable format</h2>
 <p>Article&#160;6(10) of Regulation (EU)&#160;2023/1114 requires the crypto-asset white paper to be made available in
 a machine-readable format. Commission Implementing Regulation (EU)&#160;2024/2984 specifies that format as a single
 XHTML document in which the Annex&#160;I fields are marked up using the Inline&#160;XBRL (iXBRL)&#160;1.1
@@ -916,7 +869,7 @@ are one file. On a formal admission to trading, the responsible person produces 
 published ESMA taxonomy.</p>
 
 <!-- ==================== STANDING ==================== -->
-<h2 id="standing">22. Standing of this document</h2>
+<h2 id="standing">20. Standing of this document</h2>
 <p>This document is published voluntarily by the Bismuth Foundation on the template of Article&#160;6 and
 Annex&#160;I of Regulation (EU)&#160;2023/1114. It is drawn up so that holders, prospective holders, trading
 platforms, and competent authorities have the structured, comparable information that the Regulation is designed to
@@ -931,7 +884,7 @@ statement, and in the marketing-communication statement &#8212; it reproduces th
 the label of the responsible person to reflect that the preparer is the Foundation and not an offeror. A person who
 seeks to admit BIS to trading, or who makes an offer of BIS, becomes the responsible person under MiCA and must
 satisfy the Regulation in full, including notification (Article&#160;8), publication (Article&#160;9), the
-machine-readable format (Section&#160;21), and ongoing modification (Article&#160;12). The ultimate source of truth
+machine-readable format (Section&#160;19), and ongoing modification (Article&#160;12). The ultimate source of truth
 for every technical statement in this document is the protocol&#8217;s open-source code (Reference&#160;[6]); where an
 earlier project description and the code disagree, the code governs.</p>
 
@@ -985,6 +938,11 @@ verification.</li>
 <li>Edition&#160;2026.1, 28&#160;June&#160;2026: first edition drawn up on the template of Regulation
 (EU)&#160;2023/1114, Article&#160;6 and Annex&#160;I. Rewritten from the protocol source as a technical and
 disclosure document; supersedes the 2019 Bismuth white paper.</li>
+<li>Edition&#160;2026.2, 23&#160;December&#160;2026: aligned with the reference implementation. The protocol is
+specified as a focused settlement layer: the contract virtual machine and the shielded-value layer are not part of
+the protocol, and the sections describing them are withdrawn (Sections&#160;10 onward renumbered accordingly). The
+post-hf2 coinbase public-key slot carries the upgrade-readiness signal only; fee surcharges are stated as
+implemented.</li>
 </ul>
 
 </body>

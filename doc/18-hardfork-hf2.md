@@ -32,8 +32,8 @@ Two kinds of modernization, and they must not be confused:
 
 Framework — **built**: the coinbase-signal **writer** (`regnet.py`; upgraded miners set `hf2`), the
 `/api/fork` readiness view (`rest_api.py` → `fork.fork_status`), and the live `block_height >= fork_height`
-**gate** in `digest` — which already keys the VM, value custody, state-root enforcement, dynamic fees,
-and the LWMA retarget. Each change below slots behind that one gate, replay-validated against pre-fork
+**gate** in `digest` — which already keys the binary block hash, the content txid + recoverable
+signatures, coinbase maturity, dynamic fees, the blake2b PoW and the LWMA retarget. Each change below slots behind that one gate, replay-validated against pre-fork
 blocks (unchanged).
 
 ## What `hf2` bundles
@@ -119,10 +119,7 @@ secp256k1 senders.
     explicit pubkeys + N-of-M verification over the **frozen `signature_buffer`**. Multisig does **NOT**
     sign the txid and does **NOT** drop pubkeys — only ordinary single-sig secp256k1 moves to the
     recoverable/ecrecover path. The digest multisig gate (`digest.py:572-585`) is unchanged.
-  - **SHIELDED / RingCT** txs (doc/22) KEEP their ring-signature scheme and their own message binding
-    (`shieldedv1._ring_message`), but a `shield:` tx is still an ordinary tx and still gets hf2's
-    content-hash txid for indexing/lookup; ecrecover is never applied to them. Note shielded *consensus*
-    validation is not part of hf2 — it is staged behind a separate `node.shielded_fork_height` (doc/22).
+  - **ED25519 and ML-DSA senders** likewise keep the legacy path (explicit pubkey + frozen buffer).
 
 **6. Content txid: derived from the row, indexed, shape-dispatched lookup.** The canonical
 content-hash txid is computed from the stored row by `essentials.format_raw_tx` / `block_store.txid_of`,
@@ -186,9 +183,8 @@ uncapped, free-form miner data. (Pre-fork the nonce rode in the openfield, `mine
 - `miner.py` / `regnet.py` build the wire tx; the **signer** (wallet send path,
   `send_nogui_noconf.py:124` `txid = signature_enc[:56]`) must switch to
   `blake2b(content).hexdigest()` and sign `unhex(txid)` post-fork.
-- `web/explorer/index.html:135,163,320-322`
-  (`.slice(0,56)` link + the `^[0-9a-fA-F]{56}$` search heuristic → add a 64-hex branch; display
-  `t.txid` when present, fall back to `signature`).
+- `web/explorer/index.html` — **DONE**: links/display use `t.txid` when present and fall back to
+  `signature.slice(0,56)`; search dispatches on 64-hex vs 56-hex.
 - `digest`'s block writer (`commit_block`): the content txid is indexed in the ledger's `txid` sub-db for
   lookups; it never enters the block-hash pre-image, which is untouched.
 
@@ -204,28 +200,12 @@ uncapped, free-form miner data. (Pre-fork the nonce rode in the openfield, `mine
 - mempool ledger-dup check `mempool.py:410-416` (matches on full `signature`) — the dedup key stays the
   full `signature` (still present and unique on every tx, recoverable single-sig included).
 
-**Map — the VM contract-address derivation (`vm_engine.contract_address`,
-`vm_engine.py:29-35`) — ✅ IMPLEMENTED.** The deploy address now derives from the deploy tx's CONTENT
-txid, **not** the (legacy, malleable) signature: `contract_address(seed)` returns
-`blake2b(str(seed).encode(), digest_size=28).hexdigest()`, and the deploy path feeds it the content
-txid via `_tx_id_of(row)` (`vm_engine.py:38-46`, `_deploy` at `:63-70`) — `blake2b` over the frozen
-six-field pre-image, normalised through `amounts.ledger_value` so it is storage-mode-agnostic and
-identical on the digest-execution and rebuild paths. Rationale: post-fork single-sig txs DROP the
-signature for the recoverable compact form, and that sig is malleable in `recovery_id` / low-s in a way
-the content-hash txid is not — so deriving the address from the canonical, content-derived txid makes
-deploy addresses deterministic from tx content and independent of signature encoding. VM is
-post-fork-only (inert pre-fork), so there was **no legacy contract address to preserve** — a clean
-switch with no dual path. (`digest_size=28` keeps the contract address a 56-hex Bismuth-style address.)
-
 **Gate.** Everything above keys on the single `block_height >= node.fork_height` (no second signal),
-matching the existing VM / multisig / LWMA / blake2b gates in `digest.py`. Shielded value is **NOT**
-in this list — it is staged behind a separate, default-`None` `node.shielded_fork_height` (doc/22), so
-it is not part of hf2 (a plain config knob, not a version-bits signal — the "no second signal" claim for
-hf2 still holds). Pre-fork:
+matching the existing multisig / LWMA / blake2b gates in `digest.py`. Pre-fork:
 `signature[:56]` id, DER/base64 sig, explicit pubkey, buffer-signing — **unchanged**, so no history
 rewrite (doc/18 "Continuity"). Replay-validated: pre-fork blocks re-hash identically (the txid is never
 stored and never enters the block-hash pre-image); post-fork blocks round-trip
-(content→txid→sig→ecrecover→address). RSA, ED25519, native multisig, and shielded/RingCT keep their
+(content→txid→sig→ecrecover→address). RSA, ED25519, ML-DSA and native multisig keep their
 existing legacy signing post-fork; ALL post-fork txs still carry the content-hash txid as their
 canonical id.
 
@@ -264,21 +244,19 @@ small PoW chains:
 *Risk: moderate* — consensus-critical but well-understood and widely battle-tested; deterministic and
 unit-testable against recorded solvetime series before activation.
 
-### E. Decentralized-apps VM — ❌ **REMOVED**
-A post-fork RISC-V (RV32I) smart-contract layer was built and regnet-tested behind its own activation
-gate, and then **deleted in full** — it never activated on any network and hf2 does not ship it. `vm:`
-operations carry no consensus meaning: they are stored as ordinary inert transaction data.
+### E. Decentralized-apps VM — not part of hf2
+hf2 ships no contract layer. `vm:` operations carry no consensus meaning: they are stored as ordinary
+inert transaction data.
 
 ### F. Dynamic fees → congestion-responsive base fee — ✅ **implemented, fork-gated, tested**
 A smooth, clamped, *deterministic* base fee that tracks recent network **congestion** over a window
-(`fee_dynamics.py`, the fee analogue of the LWMA); exposed at `/api/fee` for wallets. (The flat `shield:` surcharge was
-**removed** when shielded value was decoupled from hf2 — `shield:` txs now pay the ordinary fee; it is
-re-added later gated on `shielded_fork_height` if shielded is ever scheduled. Only the `vm:` surcharge
-remains in hf2.) *Risk: low* — gated; pre-fork the static `BASE_FEE` is unchanged.
+(`fee_dynamics.py`, the fee analogue of the LWMA); exposed at `/api/fee` for wallets. No operation-specific
+surcharge is added by hf2 (the pre-existing `token:issue` / `alias=` fee additions in
+`essentials.fee_calculate` are unchanged). *Risk: low* — gated; pre-fork the static `BASE_FEE` is unchanged.
 
 Congestion is measured by **block WEIGHT**, not just tx count: `weight = tx count + openfield bytes //
 W_UNIT` (`block_store.BlockStore.recent_block_weights`, `W_UNIT=1000`), a gas/vbyte-style measure — so a
-block of large RingCT/VM txs prices in its real footprint, not merely how many txs it holds (the baseline
+block of large-openfield txs prices in its real footprint, not merely how many txs it holds (the baseline
 is unchanged for all-tiny blocks, since each tiny tx is ~1 weight). `base_fee = static ×
 clamp(avg(recent_weights)/TARGET_WEIGHT, 0.5×, 10×)` over `WINDOW=20` blocks. The weight window is read
 from the LMDB ledger (`node.block_store.recent_block_weights`), which is rolled back with the chain, so

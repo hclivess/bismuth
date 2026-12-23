@@ -1,6 +1,6 @@
 # 13 — File reference
 
-An accurate per-file index of the tree (supersedes the stale `_FILES_DESCRIPTION.md`). *module* =
+An accurate per-file index of the tree. *module* =
 imported library; *script* = run directly.
 
 ## Node core
@@ -27,7 +27,6 @@ imported library; *script* = run directly.
 |---|---|---|
 | `mining_heavy3.py` | module | Heavy3 PoW + `check_block`; manages `heavy3a.bin`; **dual-algo** (`new_pow`: sha224→blake2b) at the single hf2 fork height |
 | `miner.py` | module | built-in solo miner — builds + mines (Heavy3) + digests on the tip; stamps the `hf2` coinbase signal; opt-in `mine=True` (doc/21) |
-| `mining.py` | module | legacy PoW (unused; kept for reference) |
 | `difficulty.py` | module | difficulty retarget (legacy PID controller) |
 | `difficulty_lwma.py` | module | hf2 LWMA retarget — symmetric/delicate/calculable; pure + **live fork-gated**: at/after `node.fork_height` `difficulty.py` (`difficulty.py:101`) routes its output through `lwma_next_difficulty` (doc/18) |
 | `fork.py` | module | hardfork heights + post-fork reward validation; **+ the deterministic signal-activated `dynamic_fork_height` scheduler** (doc/18) — **live**: `digest.py` (`digest.py:448`) runs it each digest and persists the locked height (replayed at startup) |
@@ -76,12 +75,12 @@ imported library; *script* = run directly.
 | `rpcconnections.py` | module | client-side `Connection` class (for wallets/scripts) |
 | `tor_manager.py` | module | Tor lifecycle (off / external / managed, ephemeral v3 onion) (doc/38) |
 | `rest_api.py` | module | read-only modern REST/JSON API server (status/blocks/balance/tx/peers); `/headers/range` (headers-first) + `/blocks/range?format=sync` (consensus-faithful digester tuples) + `/api/stats/{summary,monthly,tx_per_month,new_addresses,rich_list,top_miners,largest_txs,market,difficulty,geo}` (delegated to `rest_stats`) |
-| `rest_stats.py` | module | explorer stats payloads (doc/15): cheap on-demand `network_summary`/`difficulty_series` + background-cached `tx_per_month` (full-ledger histogram) + best-effort `geo_nodes` peer geolocation (gated `rest_api_geo`) |
+| `rest_stats.py` | module | explorer stats payloads (doc/15): cheap on-demand `network_summary`/`difficulty_series` + background-cached `tx_per_month` (full-ledger histogram) + best-effort `geo_nodes` peer geolocation (gated `rest_api_geo`) + `market` (wBIS price/liquidity read on-chain from the Uniswap V2 / PancakeSwap V2 pools) |
 | `rest_client.py` | module | stdlib REST client: capability discovery + parallel block fetch (`parallel_fetch`/`parallel_fetch_sync`) + `fetch_headers` for headers-first quick sync |
 | `api_sync.py` | module | capability-gated, fail-soft headers-first chain-segment fetch (`sync_segment`) — the seam between `rest_client` (transport) and the digester (consensus) |
 | `api_sync_worker.py` | module | the opt-in `api_sync` catch-up loop: pulls the chain from a peer's REST API into the digester |
 | `rpc_bitcoin.py` | module | bitcoind-compatible JSON-RPC adapter (flag `rpc_bitcoin`, off, :8332): ~32 methods — chain/header/mempool/mining/network reads, getrawtransaction/getbalance/estimatesmartfee, gated sendrawtransaction/submitblock; post-hf2 content-txids over the LMDB ledger; honest -32601 for UTXO/Script/PSBT/wallet |
-| `rpc_ethereum.py` | module | `eth_*` compatibility adapter (flag `rpc_ethereum`, off, :8545): 42 methods incl. eth_call/getCode/getStorageAt/estimateGas over the RISC-V `vm_state`; bounded by *literal* EVM compat (not MetaMask), ROADMAP/DIVERGENCE -32601 for unbacked |
+| `rpc_ethereum.py` | module | `eth_*` compatibility adapter (flag `rpc_ethereum`, off, :8545): chain and account reads (blocks, txs, balances, synthetic receipts, txpool, polling filters) over the LMDB ledger; contract-execution calls (`eth_call`/`getCode`/`getStorageAt`/`estimateGas`/`getLogs`) return -32601 since Bismuth has no contract VM; not a MetaMask drop-in |
 | `transport.py` | module | HTTP transport codecs (gzip/br) negotiated via `Accept-Encoding`; zero hard native deps |
 
 ## API / CLI
@@ -95,9 +94,7 @@ imported library; *script* = run directly.
 | `block_format.py` | module | pure block→JSON formatters (`blockstojson` / `blocktojsondiffs`), extracted from `apihandler` |
 | `commands.py` | script | CLI wrapper over node socket commands |
 | `legacy_sync_probe.py` | script | read-only diagnostic: verifies live wire/protocol compatibility with legacy mainnet peers (handshake / version / peer-list / block-height negotiation) |
-| `attic/demo_getstatus.py`, `attic/demo_getaddresssince.py` | scripts | single-command examples (retired to `attic/`; use the REST API) |
-| `cmd_addpeers.py`, `cmd_hn_reg_round.py`, `cmd_hn_last_block_ts.py` | scripts | peer add / hypernode-plugin queries |
-| `process_search.py` | module | check whether a process is running |
+| `cmd_addpeers.py` | script | add peers to a running node (single-command example) |
 
 ## Crypto / wallets
 
@@ -137,9 +134,16 @@ imported library; *script* = run directly.
 ## Tests, tooling, assets
 
 `tests/` (see [12](12-tooling-build-tests.md)), `static/` (runtime data: the LMDB ledger
-`blockstore-<ledger>` and per-ledger sidecars, + web assets), `install_node.sh` (full node installer:
+`blockstore-<ledger>` and per-ledger sidecars), `install_node.sh` (full node installer:
 deps + systemd unit; `scripts/install-node-service.sh` companion), `scripts/upgrade_ledger.py` (upgrade a
 pre-LMDB-only block store to the current ledger schema: difficulty replay anchored on peers'
 `/api/stats/difficulty`, then `BlockStore.reindex`; node stopped; doc/05), `scripts/migrate_config.py`
-(`config.txt` → `config.toml` by hand; the node also migrates automatically), `graphics/`, `auto-install/`, `compile_nuitka.cmd`, `setup.iss`,
-`.travis.yml`, `pytest.ini`, `doc/`.
+(legacy `config.txt` → `config.toml` by hand; the node also migrates automatically), `tools/` (soak /
+validation-exception finders), `graphics/` (doc plots), `auto-install/`, `.github/workflows/release.yml`
+(PyInstaller release binaries, doc/12), `pytest.ini`, `doc/`.
+
+## Pool, GPU miners, web
+
+`pool/` (pool server `optipoolware.py`, pool store, explorer, `optihash/` miner; doc/39),
+`gpuminer/` (CUDA + OpenCL GPU miners), `web/` (`site/` bismuth.cz, `explorer/` explorer.bismuth.cz,
+`wallet/` browser wallet + `lib/` provider; doc/33).

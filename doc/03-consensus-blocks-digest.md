@@ -25,15 +25,15 @@ characterization tests (see [14](14-known-issues-and-improvements.md)) passing i
       pre-image `(timestamp, address, recipient, amount, operation, openfield)`), the `public_key`
       field is **dropped**, the signer is recovered via `ecrecover` and must match the sender address,
       and low-s is enforced. **All other cases** — every pre-fork tx, and post-fork RSA / ED25519 /
-      native multisig / shielded — keep the legacy path:
+      ML-DSA / native multisig — keep the legacy path:
       `verify_bis_signature(sig, pubkey_b64, buffer, address)` over the explicit public key, where
       `buffer = str((timestamp, address, recipient, amount, operation, openfield)).encode()` (multisig
       requires M-of-N DER sigs over that frozen buffer — it does **not** sign the txid). The
       **last** transaction in the block is the coinbase/mining tx (amount 0). Pre-fork it has an RSA
       sender and the nonce is the first 128 chars of its openfield; **post-fork (→ see
       [doc/41](41-hf2-coinbase-free-fields.md)) the coinbase carries a mining header in its freed slots —
-      the `signature` slot holds the bare PoW nonce and the `public_key` slot holds the VM state-root
-      commitment `"vmsr"<root>` (+ optional `"hf2"` signal) — so it is never signature-verified or
+      the `signature` slot holds the bare PoW nonce and the `public_key` slot holds only the readiness
+      signal `"hf2"` or `""` — so it is never signature-verified or
       replay-checked, and its `operation`/`openfield` are optional free-form miner data.**
    4. **Block timestamp ordering** — coinbase timestamp must be strictly greater than
       `node.last_block_timestamp`.
@@ -57,14 +57,11 @@ characterization tests (see [14](14-known-issues-and-improvements.md)) passing i
        the mempool.
    11. **Update tip** — set `node.last_block` / `node.last_block_hash` (then write).
    12. **Plugin hooks** — fire `block` / `fullblock`.
-   13. **Post-fork reject checks** — once `block_height >= node.fork_height` (the dynamic hf2 fork; all
-       both are inert pre-fork and on regnet/when state is absent), still BEFORE the commit:
-       - **Multisig timing** (`digest.py` ~572): a multisig SENDER address
-         (`SignerFactory.address_is_multisig`) is only accepted at/after `fork_height`; any multisig
-         spend at a lower height raises (chain-split safety — receiving INTO a multisig is always fine).
-       - **Shielded value** (`digest.py` ~588): `shieldedv1.validate_block(...)` consensus-validates the
-         block's `shield:` txs (key-image double-spend, value conservation, ownership proofs); failure
-         raises. Parsed ops are stashed and applied to the LMDB sidecar only after `to_db` succeeds.
+   13. **Post-fork sender-type timing gate** (`digest.py` ~637), still BEFORE the commit: a SENDER
+       address of a post-fork-only type (native multisig, ML-DSA, secp256r1 —
+       `SignerFactory.address_is_post_fork_sender_type`) is only accepted at/after `node.fork_height`; any
+       such spend at a lower height (or while `fork_height` is unset) raises (chain-split safety —
+       receiving INTO such an address is always fine).
    14. **Commit** — `db_handler.commit_block(height, block_hash, rows, diff_save)`: the rows, the
        difficulty record and every ledger index (signature, address history, balances, txid, pubkey
        registry) in ONE LMDB write transaction (`BlockStore.commit_block`).
@@ -91,7 +88,7 @@ A transaction is rejected unless all hold:
 
 Coinbase tx additionally: must be last, amount exactly 0; pre-fork an RSA sender address. **Post-fork
 the coinbase is unsigned — its `signature`/`public_key` slots instead carry the mining header (PoW nonce
-+ VM state-root commitment), so it is not signature-verified (→ see
++ the optional `hf2` readiness signal), so it is not signature-verified (→ see
 [doc/41](41-hf2-coinbase-free-fields.md)).**
 
 No `operation` whitelist exists — any ≤30-char string is allowed. `token:issue`/`token:transfer`
@@ -114,9 +111,7 @@ The coinbase `reward` column stores `mining_reward + sum(fees in block)` — all
 `base` is the static `BASE_FEE = 0.01` pre-fork (and whenever no `base_fee` is passed). **Post-fork**
 the caller passes the **dynamic base fee** (`fee_dynamics.base_fee`): `0.01 × clamp(avg(recent block
 weights)/TARGET_WEIGHT, 0.5, 10)`. The congestion signal is per-block **WEIGHT/`TARGET_WEIGHT` (30)**
-read from the ledger (`block_store.recent_block_weights`). Post-fork
-also adds two execution surcharges (only when `vm_surcharge=True`): **+0.01** (`fee_dynamics.VM_SURCHARGE`)
-for `operation` starting `vm:`, and **+1** for `operation` starting `shield:` (doc/22 EC-validation cost).
+read from the ledger (`block_store.recent_block_weights`). There are no other operation surcharges.
 
 **Dev / HN rewards**: the Development Reward and Hypernode Payouts were minted every 10th block until
 height 4,380,000 and have concluded. Their totals are fixed balance allocations carried by the mainnet
@@ -144,13 +139,13 @@ rollback). This is a **fixed-height** fork — nothing here reads `node.fork_hei
 **2. Dynamic `hf2` fork (`node.fork_height`, signal-activated)** — the modern single bundle. Its height
 is **not** a constant: it is derived deterministically from an on-chain miner signal
 (`FORK2_SIGNAL = "hf2"` — read pre-fork from coinbase openfields, post-fork from the coinbase public_key
-slot beside the VM state-root commitment, → see [doc/41](41-hf2-coinbase-free-fields.md);
+slot, → see [doc/41](41-hf2-coinbase-free-fields.md);
 `dynamic_fork_height` locks in after a
 `FORK2_WINDOW`-block run and activates a `FORK2_BURY`-buried round boundary later) and persisted to a
 sidecar. `node.fork_height` is `None` until lock-in, so every rule below is inert on mainnet pre-fork.
 Everything bundled into hf2 gates on `block_height >= node.fork_height`: the blake2b Heavy3 PoW swap
 (`new_pow`, pipeline step 9), the fork-aware signature path (steps 3, `SignerFactory.verify_tx_signature`),
-the three post-fork reject checks (step 13: VM state-root, multisig timing, shielded `validate_block`),
+the post-fork sender-type timing gate (step 13),
 and the LWMA difficulty retarget (`difficulty_lwma.py`, gated in `difficulty.py`). There is one signal
 and one activation height — never add a second fork knob.
 

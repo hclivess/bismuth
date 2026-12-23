@@ -35,7 +35,6 @@ variants return named dicts; the others return raw tuples.
 | `block` | submit a mined block |
 | `stop` | raise `IS_STOPPING` for a graceful shutdown (localhost / whitelisted); same flag the `SIGTERM`/`SIGINT` handler sets — see [06](06-networking-protocol.md) |
 | `regtest_*` | regnet-only — dispatched to `regnet.command()` (see below) |
-| `txsend` | **deprecated / unsafe** — builds & signs a tx server-side from a raw private key |
 
 > `addlistlimmirjson` previously sent its response twice; the duplicate `send()` was removed during
 > the revival (see [14](14-known-issues-and-improvements.md)).
@@ -75,16 +74,14 @@ so the `api_*` methods live across `apihandler_blocks.py` / `apihandler_address.
 | `api_getpeerinfo` | connected-peer info |
 | `api_getblocksafterwhere` | **disabled** — raises `ValueError("Unsafe, do not use yet")` |
 
-Two `api_*` methods build SQL by string interpolation (`api_gettransaction_for_recipients`) or are
-deliberately disabled (`api_getblocksafterwhere`) for injection-safety reasons — see
+`api_gettransaction_for_recipients` validates its recipient list (a bounded list of well-formed
+addresses) and is slow; `api_getblocksafterwhere` (free-form where-conditions) stays deliberately
+disabled — see
 [14](14-known-issues-and-improvements.md).
 
 ## CLI & helper scripts
 
 - **`commands.py`** — `python3 commands.py <command> [arg1..arg5]`; connects to the local node
-  (port from config) and prints the reply. Wraps most of the commands above. `keygen`/`txsend`
-  transmit private keys — localhost use only.
-- **`attic/demo_getstatus.py`**, **`attic/demo_getaddresssince.py`** (retired to `attic/`),
-  **`cmd_addpeers.py`**, **`cmd_hn_reg_round.py`**, **`cmd_hn_last_block_ts.py`** — minimal examples of
-  single commands (the `HN_*` ones target the hypernode companion plugin).
-- **`process_search.py`** — `proccess_presence(name)` (sic) checks whether a process is running.
+  (port from config) and prints the reply. Wraps most of the commands above. `keygen`
+  returns a private key — localhost use only.
+- **`cmd_addpeers.py`** — minimal single-command example (add peers to a running node).

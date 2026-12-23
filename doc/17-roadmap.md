@@ -132,8 +132,8 @@
     ordinary single-sig secp256k1 uses the post-fork recoverable-signature path** — it signs the 32-byte
     content txid, carries a 65-byte recoverable hex signature, **drops the `public_key` field**, recovers
     the signer via `ecrecover`, and enforces **low-s** (`signer_ecdsa.sign_buffer_for_bis_recoverable` /
-    `verify_recoverable`). **RSA, ED25519, native MULTISIG, and shielded/RingCT keep their existing
-    legacy signing** post-fork (shielded is staged behind `shielded_fork_height`, doc/22) (multisig:
+    `verify_recoverable`). **RSA, ED25519, ML-DSA and native MULTISIG keep their existing
+    legacy signing** post-fork — the frozen string buffer plus an explicit public key (multisig:
     explicit pubkeys + N-of-M over the frozen buffer — it does **not** sign the txid). **ALL post-fork txs still receive the content-hash txid as their canonical
     id.** Pre-fork is byte-identical; historical txs keep their `signature[:56]` ids. Covered by
     `tests/test_hf2_recoverable.py` and `tests/test_hf2_fork_transition.py`.
@@ -153,8 +153,8 @@
     field. The fork should give the coinbase a compact, purpose-built encoding (Bitcoin-style special
     coinbase).
     - ✅ **Free-form coinbase fields + mining header — IMPLEMENTED + regnet-validated (doc/41).** Post-fork
-      the PoW nonce moves into the coinbase's **signature** slot and the `"vmsr"<root>` + optional `"hf2"`
-      signal into its **public_key** slot (both freed by compaction), so `operation`/`openfield` become
+      the PoW nonce moves into the coinbase's **signature** slot and the optional `"hf2"` readiness
+      signal (or `""`) into its **public_key** slot (both freed by compaction), so `operation`/`openfield` become
       **optional, uncapped, free-form** miner data — nothing is enforced on them. The coinbase stays
       PoW-authorized and is never signature-verified (`recipient == address` still enforced); the v2
       pre-image gains an omit-when-empty flag (version `0x01`→`0x02`). See
@@ -193,13 +193,12 @@
     families — `gettxout`/`listunspent`/`getnewaddress`/`sendtoaddress`/…) return an honest `-32601` with
     the specific reason rather than pretending.
   - **Ethereum/ERC-compatible interface** (`rpc_ethereum.py`, flag `rpc_ethereum`, port 8545) — **SHIPPED**:
-    42 `eth_*`/`net_*`/`web3_*`/`txpool_*` methods. NOT read-only — `eth_call`/`eth_getCode`/
-    `eth_getStorageAt`/`eth_estimateGas` execute over the committed **RISC-V `vm_state`** (the post-hf2
-    on-chain VM below — the Ethereum *execution model*, not EVM bytecode). Honestly bounded by *literal*
-    Ethereum compatibility, a deliberate design divergence plus roadmap items — NOT "Bismuth can't do
-    contracts": addresses are 28-byte (no reversible 0x map), replay is content-txid dedup (no account
-    nonce), and there is no contract VM at all — so `eth_call`/`eth_getCode`/`eth_getStorageAt`/
-    `eth_getLogs` have nothing to read. Unbacked methods return `-32601` with an honest reason. So it is
+    `eth_*`/`net_*`/`web3_*`/`txpool_*` methods backed by chain and account data (blocks, txs, balances,
+    fees, sync/peer/txpool status, synthetic receipts, polling filters). Bismuth is a value/data ledger
+    with no contract VM, and the shim is bounded by that and by deliberate design divergences: addresses
+    are 28-byte (no reversible 0x map), replay is content-txid dedup (no account nonce), and the PoW is
+    blake2b Heavy3. The execution half (`eth_call`/`eth_getCode`/`eth_getStorageAt`/
+    `eth_estimateGas`/`eth_getLogs`) therefore has nothing to read. Unbacked methods return `-32601` with an honest reason. So it is
     **not** a MetaMask drop-in, but it is a faithful Bismuth-flavoured `eth_*` API over chain data. Both adapters are unauthenticated + localhost-only (write paths
     additionally gated by `rest_api_write`); expose via a reverse proxy, never straight to the internet.
 - **Decentralized-apps v2 protocol — on-chain VM execution. REMOVED, not planned.** A RISC-V (RV32I)
@@ -213,8 +212,7 @@
   **replay-validated to produce byte-identical block hashes** against the Python node — a second
   implementation is the strongest test that the consensus rules are actually *specified*, not merely
   "whatever the Python does." Motivations: throughput (the blocking, no-asyncio socket/digest stack is
-  the measured bottleneck), memory safety, and a real toolchain for the RV32I contract VM (this doc's
-  "real C/Rust toolchains" direction — the same RISC-V ISA the demo contracts target). Staged so it
+  the measured bottleneck) and memory safety. Staged so it
   never forks the network:
   1. **Read / validating client** — sync (REST first, socket fallback), verify PoW + the Heavy3 hash +
      signatures (RSA/ECDSA/ED25519, polysign-equivalent) + the difficulty retarget, and re-hash every
@@ -222,8 +220,7 @@
   2. **Wallet + tx submission** — key load/sign for all signer types, mempool submit over REST.
   3. **Full validating node** — mempool, digest, peer serving; able to mine and be mined against,
      cross-validated node-to-node with the Python node before it carries any real peering.
-  Consensus-critical paths (Heavy3 PoW, LWMA/legacy retarget, serialization, signature schemes, and —
-  post-fork — the RV32I VM (and, if later scheduled, shielded ring-sig verification, doc/22)) are
+  Consensus-critical paths (Heavy3 PoW, LWMA/legacy retarget, serialization, signature schemes) are
   **ported with parity tests, never reinterpreted**. Default-off and non-authoritative until it matches Python block-for-block.
 - **Supersede the legacy socket / peer / block-processing stack with the API system.** This is the
   project's worst code — blocking, no asyncio, stall-prone — and the long-term plan moves its capability
@@ -274,8 +271,8 @@
   append-heavy, read-heavy, immutable workload, and a trivial embedded dependency
   (`pip install lmdb msgpack`). Older stores upgrade with `scripts/upgrade_ledger.py`. Remaining in this
   area: a formalised pruning model so a node need not retain the entire body history.
-- **Repository reorganization & modularization.** Retire dead files (✅ done — moved to `attic/` by
-  import-graph analysis) and break up the over-long modules behind **behavior-preserving, test-green**
+- **Repository reorganization & modularization.** Retire dead files (✅ done — identified by
+  import-graph analysis and deleted) and break up the over-long modules behind **behavior-preserving, test-green**
   extractions. `node.py` (~2.2k lines, with a ~1080-line socket-command `handle()`) is the prime
   target: turn the `if/elif` command chain into a dispatch table of small handlers, and lift the
   bootup/init and ledger-maintenance functions into focused modules (most already take `node`

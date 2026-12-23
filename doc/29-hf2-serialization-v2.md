@@ -18,8 +18,8 @@
 > - ✅ **Stage 2** — tx pre-image / **txid LIVE**: post-fork the canonical content txid is `tx_id_v2_s`
 >   (binary pre-image: integer atomic-unit amount + integer centisecond timestamp), wired through
 >   `essentials.format_raw_tx` (surfacing), `signerfactory.verify_tx_signature` + `hd_wallet.sign_transaction`
->   (single-sig secp256k1 signs/verifies the binary txid via ecrecover), `vm_engine` (contract address),
->   the REST `POST` echo, and the lite client. RSA/ED25519/multisig keep their legacy buffer **signing**
+>   (single-sig secp256k1 signs/verifies the binary txid via ecrecover),
+>   the REST `POST` echo, and the lite client. RSA/ED25519/ML-DSA/multisig keep their legacy buffer **signing**
 >   (their canonical id is still the binary txid). Full regnet suite green.
 > - ✅ **Stage 3** — pubkey compaction. The single-sig pubkey drops shipped (secp256k1 ecrecover + ED25519
 >   `public_key_from_address`). The consensus **address→key registry (pubkey-by-reference)** was first
@@ -31,8 +31,8 @@
 > - ✅ **Stage 4** — **coinbase compaction SHIPPED** (commit f7826513, §2.D below): the coinbase sig+pubkey are
 >   dropped from the wire + v2 pre-image + storage (PoW + reward formula authorize it), and the RSA-only
 >   mining restriction is lifted post-fork (any scheme mines). Red-teamed (inflation-safe) + regnet multinode
->   validated. **→ superseded by doc/41:** the freed sig/pubkey slots now carry a **mining header** (nonce +
->   `"vmsr"`/`"hf2"` commitment) instead of being empty, and the v2 pre-image bumped to `VERSION 0x02` with
+>   validated. **→ superseded by doc/41:** the freed sig/pubkey slots now carry a **mining header** (PoW nonce +
+>   the optional `"hf2"` readiness signal, or `""`) instead of being empty, and the v2 pre-image bumped to `VERSION 0x02` with
 >   omit-when-empty operation/openfield (§2.0, §2.A, §2.D). Remaining for hf2 lock-in: GPU kernels (bis.cu/bismuth.cl) ported to blake2b before any mainnet
 >   signal; and the typed/binary WIRE-protocol modernization (the tx is still the 8-field string tuple on the
 >   wire) is the largest remaining piece. All in the one fork.
@@ -79,7 +79,7 @@ All multi-byte integers are **unsigned, little-endian** unless a field is explic
 - `amount_units` = `amounts.to_units(amount)` (`amounts.py:23-25`), 1 BIS = 1e8. **u64 fixed width** (max 1.8e19 units ≫ supply). Fixed (not varint) because money math must have no canonicality footgun. Negative is unrepresentable; zero = `00*8` (legal: coinbase/zero-value carriers).
 - Addresses encoded as the **canonical address-string bytes** (ASCII/UTF-8), length-prefixed — NOT decoded to raw key bytes. Rationale: the string is what every signer's `public_key_to_address` emits and what `address_validate` checks (`signerfactory.py:116-131`); raw form differs per scheme. Max length ≤ 60 (RSA 56 hex `signerfactory.py:49`; Bism multisig up to 60 `signerfactory.py:54`), so **u8** prefix suffices.
 - `operation`: UTF-8 bytes, **u8** length prefix (cap `[:30]`, `digest_tx.py:59`).
-- `openfield`: raw opaque bytes, **u32** length prefix (cap 100000, `digest_tx.py:60`; RingCT ~95KB `ringct.py:42` — u16 would overflow). Length is a **byte** count, not char count (fixes the latent char-vs-byte slice ambiguity in `digest_tx.py:60`; the fee/weight path already counts bytes, `fee_dynamics.py:31`).
+- `openfield`: raw opaque bytes, **u32** length prefix (pre-fork cap 100000, `digest_tx.py:60` — u16 would overflow; post-fork the openfield is uncapped, doc/41). Length is a **byte** count, not char count (fixes the latent char-vs-byte slice ambiguity in `digest_tx.py:60`; the fee/weight path already counts bytes, `fee_dynamics.py:31`).
 
 ### 2.A Transaction pre-image (signing + txid) — `signature_buffer_v2`
 
@@ -108,7 +108,7 @@ off   field            width   notes
 
 Chain (unchanged shape from A.1): `txid = blake2b(signature_buffer_v2(...), digest_size=32).hexdigest()` (64 hex); single-sig secp256k1 signs `signed_message(txid)` = the 32 raw bytes, recoverable compact 65-byte r‖s‖v, low-s enforced (`signer_ecdsa.py:146-172`).
 
-**Worked example** — `ts=1500000000.00`, `amount=1.00000000`, sender ECDSA `Bis1VbuFefph6dRwXNTCN2paQbpfkPmAm9` (34 chars), recipient RSA 56-hex, `op="vm:call"`, `openfield="x"`:
+**Worked example** — `ts=1500000000.00`, `amount=1.00000000`, sender ECDSA `Bis1VbuFefph6dRwXNTCN2paQbpfkPmAm9` (34 chars), recipient RSA 56-hex, `op="vm:call"` (an arbitrary operation string — `vm:` carries no meaning on chain), `openfield="x"`:
 ```
 B2 01                                            MAGIC, VERSION
 00 1C F2 EF 22 00 00 00                          ts_cs = 150000000000
@@ -186,13 +186,13 @@ Approx per-tx savings: secp256k1 ~1.7KB → ~65B; ED25519 pubkey→0, sig 88→6
 
 The coinbase carries no value and is authorized by **PoW + reward rules, never a spend signature** (`doc/18:160-164`); its RSA sig+pubkey are dead weight (the signature even signed `amount='0.00000000'`, not the real reward). 3-way adversarially red-teamed first; verdict **inflation-safe** (the node RECOMPUTES the reward via `calculate_mining_reward+fees`, `digest.py:277-278`, and forces the wire amount to 0 — a miner never controls it).
 
-**What shipped (simpler than the binary-record sketch below):** the coinbase keeps the normal 8-field tuple shape but with an **empty `signature` and `public_key`**. The compaction is done by *omitting* those two fields from the v2 block-hash pre-image (`bismuth_serialize._v2_tx_bytes`, `is_coinbase=(i==n-1)` in `block_hash_v2`) and by producers sending them empty post-fork — no separate parsed binary record (re-parsing "hf2"/"vmsr" out of the openfield was rejected as fragile). The openfield (signal + VM root + nonce) stays as-is; the storage layer (txrec) stores the empty fields naturally. Consensus changes: `signerfactory.verify_tx_signature(is_coinbase=)` enforces empty sig+pubkey + skips the per-scheme verify; `digest.check_duplicate_signatures` skips the empty-sig reject/replay for the coinbase (THE blocker the design originally missed); `digest_tx.validate` keeps RSA-only **pre-fork** but allows **any scheme post-fork**.
+**What shipped (simpler than the binary-record sketch below):** the coinbase keeps the normal 8-field tuple shape but with an **empty `signature` and `public_key`**. The compaction is done by *omitting* those two fields from the v2 block-hash pre-image (`bismuth_serialize._v2_tx_bytes`, `is_coinbase=(i==n-1)` in `block_hash_v2`) and by producers sending them empty post-fork — no separate parsed binary record (re-parsing "hf2" out of the openfield was rejected as fragile). The openfield (signal + nonce) stays as-is; the storage layer (txrec) stores the empty fields naturally. Consensus changes: `signerfactory.verify_tx_signature(is_coinbase=)` enforces empty sig+pubkey + skips the per-scheme verify; `digest.check_duplicate_signatures` skips the empty-sig reject/replay for the coinbase (THE blocker the design originally missed); `digest_tx.validate` keeps RSA-only **pre-fork** but allows **any scheme post-fork**.
 
 > **What doc/41 changed (implemented + regnet-validated):** rather than leaving the coinbase sig/pubkey empty, the post-fork coinbase packs a **mining header** into those freed wire slots:
 > - **`signature` slot = the PoW nonce** (read post-fork by `digest_tx.nonce_v2` / `digest.verify_proof_of_work`, was parsed out of `openfield`).
-> - **`public_key` slot = the commitment** `"vmsr"<64-hex-state-root>` + optional `"hf2"` fork signal (the VM state root is now read here in `digest.py`, was `openfield`).
+> - **`public_key` slot = the readiness signal**: `"hf2"` or `""` (read here by `/api/fork` post-fork, was `openfield`). It carries no state root.
 >
-> This **frees `operation` and `openfield`** to be **optional, uncapped, free-form** miner data — a miner need not populate them. The coinbase block-hash pre-image (`_v2_tx_bytes`, `is_coinbase`) no longer omits sig/pubkey; it **commits slot[4]=nonce + slot[5]=commitment** (each u8-length-prefixed), so neither the nonce nor the state root can be ground or forged. Consensus reader/verifier changes: the coinbase is **never signature-verified or replay-checked**; `SignerFactory.verify_tx_signature` no longer requires the coinbase sig/pubkey be empty (it keeps only `recipient==address`); the fork signal is read **per-era** in `/api/fork` (`openfield` pre-fork, `public_key` post-fork). Validated end-to-end on regnet: `test_hf2_fork_transition`, `test_vm_post_fork`, `test_regnet_dual_pow`, `test_fork_wiring`, `test_pool_integration`; legacy characterization vectors unchanged, v2 vectors regenerated.
+> This **frees `operation` and `openfield`** to be **optional, uncapped, free-form** miner data — a miner need not populate them. The coinbase block-hash pre-image (`_v2_tx_bytes`, `is_coinbase`) no longer omits sig/pubkey; it **commits slot[4]=nonce + slot[5]=signal** (each u8-length-prefixed), so neither can be ground or forged. Consensus reader/verifier changes: the coinbase is **never signature-verified or replay-checked**; `SignerFactory.verify_tx_signature` no longer requires the coinbase sig/pubkey be empty (it keeps only `recipient==address`); the fork signal is read **per-era** in `/api/fork` (`openfield` pre-fork, `public_key` post-fork). Validated end-to-end on regnet: `test_hf2_fork_transition`, `test_regnet_dual_pow`, `test_fork_wiring`, `test_pool_integration`; legacy characterization vectors unchanged, v2 vectors regenerated.
 
 **MULTI-SCHEME MINING:** the legacy `address_is_rsa` coinbase restriction (`digest_tx.py:66`) is **lifted post-fork** — since the coinbase needs no signature, ecdsa / ED25519 / ML-DSA / multisig addresses can all mine. (Pre-fork stays RSA-only, frozen, for chain-split safety.) Validated: `test_coinbase_compaction`, characterization (rebaselined), `test_regnet_dual_pow`, 3-node multinode (sig-less coinbases across the fork, chain parity byte-identical), 2-node signatures.
 
@@ -203,22 +203,20 @@ The original compact-binary-record design (NOT shipped — kept for reference; t
 u8      version            0x01 = hf2 compact coinbase
 u32 LE  timestamp_cs       round(block_ts*100); == block timestamp gate (digest.py:506)
 u8      addr_len || miner_address   RSA 56-hex (coinbase is RSA-gated, digest_tx.py:66)
-u8      flags              bit0: hf2 readiness signal; bit1: VM state-root present
-[if bit1] vm_state_root    32 raw bytes (blake2b-256 pre-state root; NOT the "vmsr"+64hex string)
+u8      flags              bit0: hf2 readiness signal
 u64 LE  nonce              PoW nonce as integer (replaces '%0x' hex string + concat)
 ```
 - `amount` (0), `operation` ("0"), `recipient` (==miner) are omitted constants (`digest_tx.py:64-67`).
 - Fork signal: 1 flag bit instead of the 3-char "hf2" string (kept for `fork.has_fork_signal`/window counting, `fork.py:29-31`).
-- VM state-root: 32 raw bytes instead of `"vmsr"+64hex` (96 chars → 32 bytes, replacing `vm_engine.py:150-168`).
 - nonce: u64 (`getrandbits(64)` is already 64-bit, `miner.py:86`).
 
-Total ~50 bytes vs ~1.9KB today. Validator: (1) reconstruct PoW `openfield`/`nonce` strings deterministically and run `mining_heavy3.check_block(..., new_pow=True)` (`mining_heavy3.py:101-122`, `digest.py:533`) so PoW stays bit-identical to what the miner solved; (2) read `vm_state_root` directly and enforce against `node.vm_state_root` (`digest.py:550-570`; `flags bit1` required once VM is active — the mandatory-root rule `digest.py:561-566`); (3) validate reward by reward rules (no sig); (4) still derive a content-hash **txid** over the six logical fields (via `signature_buffer`/`from_units` reconstruction) so explorers/`format_raw_tx` resolve it. The miner address is committed *into* the PoW pre-image (`address+openfield+blockhash`, `miner.py:87`), so the payout address can't be swapped without redoing PoW.
+Total ~50 bytes vs ~1.9KB today. Validator: (1) reconstruct PoW `openfield`/`nonce` strings deterministically and run `mining_heavy3.check_block(..., new_pow=True)` (`mining_heavy3.py:101-122`, `digest.py:533`) so PoW stays bit-identical to what the miner solved; (2) validate reward by reward rules (no sig); (3) still derive a content-hash **txid** over the six logical fields (via `signature_buffer`/`from_units` reconstruction) so explorers/`format_raw_tx` resolve it. The miner address is committed *into* the PoW pre-image (`address+openfield+blockhash`, `miner.py:87`), so the payout address can't be swapped without redoing PoW.
 
 ---
 
 ## 3. Blast-radius checklist (every site to change, grouped)
 
-Source of truth: `bismuth_serialize.py:22-54`. Frozen by `tests/test_characterization.py:177-192`, `tests/test_hf2_recoverable.py:31-38`, `tests/test_amount_migration.py:36`, `tests/test_headers_sync.py:28`.
+Source of truth: `bismuth_serialize.py:22-54`. Frozen by `tests/test_characterization.py:177-192`, `tests/test_hf2_recoverable.py:31-38`, `tests/test_headers_sync.py:28`.
 
 ### 3.1 Codec — `bismuth_serialize.py` (add beside frozen, never mutate)
 - Add `signature_buffer_v2(ts_cs:int, addr, recip, amount_units:int, op, openfield) -> bytes` (§2.A).
@@ -231,12 +229,10 @@ Source of truth: `bismuth_serialize.py:22-54`. Frozen by `tests/test_characteriz
 - `signerfactory.py:187` — non-ecdsa branch must pick `signature_buffer` vs `_v2` by `post_fork` (today hard-codes legacy). The ecdsa branch (`:184`) already uses `tx_id` and is fine once `tx_id` is dispatcher-backed.
 - `digest_tx.py:106-118` (`Transaction.validate`) and `mempool.py:392-408` (`merge`) — already compute `post_fork` from destination height and route through `verify_tx_signature`; no structural change.
 - `essentials.py:72-77` (`format_raw_tx`) — already gated on `fork_height`; ensure post-fork `tx_id` pre-image == `signature_buffer_v2`.
-- `vm_engine.py:45` (`_tx_id_of`) — contract-address seed picks up v2 via `tx_id`.
 - `replay_verify.py:66` — thread optional `fork_height` param into `verify_blocks`; default `None` ⇒ existing legacy behavior; call `block_hash_at(height, fork_height, ...)`.
 
 ### 3.3 Highest-risk parallel copies (NOT routed through the module — fix or they silently diverge)
 - `node.py:1248-1252` (`verify`, startup ledger-sig check) — inlines `str((...)).encode()` and verifies with NO fork awareness. **Latent bug #1, §6.** Route through `verify_tx_signature` with `post_fork = fork_height is not None and int(row[0]) >= fork_height`.
-- `node.py:958-962` (deprecated `txsend`) — inline `str(remote_tx)` buffer. Deprecated; gate or leave pre-fork-only.
 - `send_nogui_noconf.py:118-124` — inline `str(transaction)` buffer + `txid = signature_enc[:56]`. **Latent bug #2, §6.**
 - `ledger_genesis.py` — the genesis block as constants (no signing/hashing at runtime); pre-fork, leave.
 
@@ -247,13 +243,12 @@ Source of truth: `bismuth_serialize.py:22-54`. Frozen by `tests/test_characteriz
 The ledger's `sig` sub-db (`signature[:56]` keys, `BlockStore.signature_exists`); `digest.py` duplicate check; the in-memory mempool keyed by signature. Replay protection keys on the **signature**, not the txid — unaffected by txid semantics, but verify the post-fork 65-byte recoverable sig is still a stable dedup key.
 
 ### 3.6 Signers / wallets / CLI (sign or compute txid)
-SIGN: `signer_rsa.py:162-171`, `signer_ecdsa.py:131-148`, `signer_ed25519.py:136-142`, `signer_mldsa.py:123-127`, `signer_multisig.py` + `multisig_wallet.py:79-106`, `signer_secp256r1.py`, `signer_btc.py`, `signer_crw.py`. VERIFY: `signerfactory.py:151-188`, per-signer `verify_bis_signature(_raw)`. Wallets: `wallet_helpers.py:24-39` (`sign_rsa`), `hd_wallet.py:221-246`, `multisig_wallet.py:94-106`. Demos/tests: `tests/_lite_client.py:92-142`, `_lmdb_demo.py:40`, `web/predictionmarket/relay.py:48-55`.
+SIGN: `signer_rsa.py:162-171`, `signer_ecdsa.py:131-148`, `signer_ed25519.py:136-142`, `signer_mldsa.py:123-127`, `signer_multisig.py` + `multisig_wallet.py:79-106`, `signer_secp256r1.py`. VERIFY: `signerfactory.py:151-188`, per-signer `verify_bis_signature(_raw)`. Wallets: `wallet_helpers.py:24-39` (`sign_rsa`), `hd_wallet.py:221-246`, `multisig_wallet.py:94-106`. Tests: `tests/_lite_client.py:92-142`.
 
 ### 3.7 Storage boundary (references frozen form, does not redefine — keep both branches)
 `amounts.py`, `block_store.py` (`typed_row` / `units`), `digest.py` (12-field `block_transactions` row; integer units when `LEDGER_INTEGER`, but block hash uses the separate `to_tuple`, so storage mode does not affect consensus).
 
 ### 3.8 Non-impacts (verified)
-- Shielded/RingCT carrier sigs sign their own domain-separated message (`shieldedv1.py:277-280`, `ringct.py` MLSAG); payload rides in `operation`+`openfield` and is transitively committed by the outer sig. `shieldedv1.validate_block` (`:704-759`) reads 12-field rows by index — depends on row shape, not buffer encoding.
 - PoW (`mining_heavy3.py`, `miner.py`, gpuminer) consumes `block_hash` output but is separate from tx serialization (already blake2b post-fork).
 - Field-truncation ceilings (consensus-frozen): sig`[:684]`, pubkey`[:1068]`, op`[:30]`, openfield`[:100000]` at `digest_tx.py:57-60`, `mempool.py:350-368`; multisig depends on `SIG_FIELD_MAX=684`/`PUBKEY_FIELD_MAX=1068` (`signer_multisig.py:23-27`). The v2 encoding replaces truncation-slicing with exact-length encode; preserve the ceilings as decoder bounds.
 
@@ -282,7 +277,7 @@ Order: risky consensus byte-change lands **last**, behind the height gate; each 
 - **Rollback risk:** mempool and digester must compute `post_fork` from the same destination height — they already do.
 
 ### Stage 3 — Pubkey-by-reference, raw sig/pubkey, coinbase compaction
-- **Files:** `block_store.py:67-94` (promote pk/pkr to address-keyed registry), `signerfactory.py:160-163` (raw verify dispatch), `signer_ed25519.py` (recover key from address), coinbase build/validate in `miner.py`, `digest.py:533,550-570`, `vm_engine.py:150-168`.
+- **Files:** `block_store.py:67-94` (promote pk/pkr to address-keyed registry), `signerfactory.py:160-163` (raw verify dispatch), `signer_ed25519.py` (recover key from address), coinbase build/validate in `miner.py`, `digest.py`.
 - **Gate:** all on `block_height_new >= fork_height`.
 - **Test:** drive a regnet chain past a low `fork_height` with `tests/fork_transition_smoke.py` / `tests/test_hf2_fork_transition.py` so blocks straddle the boundary.
 - **Rollback risk:** the **straddle block** (first v2 block, `previous_hash` = last legacy 56-hex hash). `block_hash_v2` takes `previous_hash` as a hex string and special-cases the boundary; verify it links. Reject `pubref=1` from an unregistered address.
@@ -311,7 +306,7 @@ Keep `tests/test_characterization.py:177` (`signature_buffer`) and `:185` (`bloc
 
 **A. Endianness of the binary codec.** The tx-encoding analysis specced little-endian; the block-hash analysis specced big-endian. *Recommendation: little-endian everywhere.* Matches `u64::to_le_bytes()`/`u32::to_le_bytes()` for the "byte-for-byte reproducible in a future Rust client" goal; pick once and pin in the characterization vectors.
 
-**B. Does the binary tx pre-image apply to ALL post-fork schemes, or only single-sig secp256k1?** A.1 explicitly froze the **string** buffer for RSA/ED25519/native-multisig/shielded post-fork (`doc/18-hardfork-hf2.md:106-112`), so naively this leaves *two* live pre-image forms after hf2 (v2 binary for single-sig ecdsa; legacy string for the rest). *Recommendation: ship v2 binary for single-sig secp256k1 only* (the dominant path, already ecrecover) and keep the legacy buffer for the other schemes, matching A.1's freeze; revisit unifying in a later fork. This is the one decision that changes whether `signature_buffer_at` returns one or two post-fork forms — confirm with the user before Stage 2, since it is a consensus scope question, not an implementation detail.
+**B. Does the binary tx pre-image apply to ALL post-fork schemes, or only single-sig secp256k1?** A.1 explicitly froze the **string** buffer for RSA/ED25519/native-multisig post-fork (`doc/18-hardfork-hf2.md:106-112`), so naively this leaves *two* live pre-image forms after hf2 (v2 binary for single-sig ecdsa; legacy string for the rest). *Recommendation: ship v2 binary for single-sig secp256k1 only* (the dominant path, already ecrecover) and keep the legacy buffer for the other schemes, matching A.1's freeze; revisit unifying in a later fork. This is the one decision that changes whether `signature_buffer_at` returns one or two post-fork forms — confirm with the user before Stage 2, since it is a consensus scope question, not an implementation detail.
 
 **C. Block-hash width.** 56-hex (sha224, blake2b digest_size=28) vs 64-hex (blake2b-256). *Recommendation: 64-hex.* The block hash is an opaque chain link, not an address; no width-compat reason to truncate. Pin the boundary special-case (first post-fork block's `previous_hash` is 56-hex).
 
@@ -332,4 +327,4 @@ Both fixes are post-fork-only branches; pre-fork paths stay byte-for-byte unchan
 ---
 
 ## 7. Files to touch (summary)
-`bismuth_serialize.py` (codec + dispatchers) · `tests/test_characterization.py` (v2 + dispatch vectors) · `digest.py:521` (gate block hash), `:224,550-570` · `digest_tx.py:120` (v2 tuple) · `signerfactory.py:187,160-163` (gate non-ecdsa buffer, raw verify) · `signer_ed25519.py` (recover key from address) · `block_store.py:67-94` (address-keyed pubkey registry) · `miner.py`, `vm_engine.py:150-168` (coinbase compaction) · `replay_verify.py:66` (optional `fork_height`) · `node.py:1248-1252` (bug 1) · `send_nogui_noconf.py:124` (bug 2) · dual-mode lookup extensions in §3.4. No changes to `fork.py`.
+`bismuth_serialize.py` (codec + dispatchers) · `tests/test_characterization.py` (v2 + dispatch vectors) · `digest.py:521` (gate block hash), `:224,550-570` · `digest_tx.py:120` (v2 tuple) · `signerfactory.py:187,160-163` (gate non-ecdsa buffer, raw verify) · `signer_ed25519.py` (recover key from address) · `block_store.py:67-94` (address-keyed pubkey registry) · `miner.py` (coinbase compaction) · `replay_verify.py:66` (optional `fork_height`) · `node.py:1248-1252` (bug 1) · `send_nogui_noconf.py:124` (bug 2) · dual-mode lookup extensions in §3.4. No changes to `fork.py`.

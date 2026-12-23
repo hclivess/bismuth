@@ -1,6 +1,12 @@
 Bismuth maximum supply after hypernodes-hardfork
 =======
 
+> **Historical note (2019).** This page records the supply analysis made at the hypernode hard fork
+> (block 854,660). The Development Reward and Hypernode Payouts it discusses have since **concluded**:
+> they were minted every 10th block until height 4,380,000 and are now carried as fixed balance
+> allocations in the ledger (`ledger_genesis.MAINNET_ALLOCATIONS`, see [doc/03](doc/03-consensus-blocks-digest.md)),
+> so the "paid infinitely" scenario below no longer applies. The current reward formula is in doc/03.
+
 When hypernodes were introduced, the team decided to reduce the maximum supply. When Bismuth-Mainnet started, the formula for rewards was this:
 ```python
 if db_block_height <= 10000000:
@@ -64,7 +70,7 @@ The hn rewards are actually paid infinitely. Means, after 10.000.000 blocks, the
 
 ![Oups, where is the plot?](/graphics/rewards.png)
 
-The plot is created by this [script](supply_calc.py) and therefore shows the actual mining reward of the actual block (it gets it by asking [bismuth.online API](http://bismuth.online/api/stats/latestblock)). From this block and time mined, the script calculates the estimated time, when for example block 10.000.000 is mined.
+The plot was created by a (since retired) `supply_calc.py` script and therefore shows the actual mining reward of the actual block (it gets it by asking [bismuth.online API](http://bismuth.online/api/stats/latestblock)). From this block and time mined, the script calculates the estimated time, when for example block 10.000.000 is mined.
 
 As we can see here, the reward will last for about ... a long time. 
 

@@ -77,7 +77,7 @@ signature (`r‖s‖recovery_id`) as lowercase hex; the **`public_key` field is 
 address)`) recovers the signer via **ecrecover** and requires the derived address to equal the sender
 — there is no explicit public key to check. **Low-s is enforced** (high-s/zero is rejected, never
 normalised) so the signature is non-malleable. Everything else — all pre-fork txs, and post-fork
-**RSA / ED25519 / native multisig / shielded (RingCT)** (shielded staged behind `shielded_fork_height`, doc/22) — keeps the legacy
+**RSA / ED25519 / ML-DSA / native multisig** — keeps the legacy
 `verify_bis_signature(signature, public_key, buffer, address)` path over the frozen
 `signature_buffer` with an explicit public key (multisig signs the buffer with N-of-M explicit
 pubkeys; it does **not** sign the txid). All post-fork txs still get the content-hash txid as their
@@ -85,26 +85,24 @@ canonical id regardless of which scheme verified them.
 
 ## Fees
 
-`essentials.fee_calculate(openfield, operation='', block=0, base_fee=None, vm_surcharge=False)`
+`essentials.fee_calculate(openfield, operation='', block=0, base_fee=None)`
 (`essentials.py:268`) = `base + len(openfield)/100000`, **+10** for `token:issue`, **+1** when
 `openfield` starts with `alias=`; quantized to 8 dp (`block` is unused, kept for call-site
 compatibility). `base` is the static `BASE_FEE = 0.01` (`essentials.py:40`) when `base_fee is None`.
 This **static** formula is the **pre-fork** consensus fee — pinned by the characterization checks in
 `tests/regnet_smoke.py` (and `tests/test_characterization.py`).
 
-**Post-fork (hf2) — dynamic base fee + surcharges.** Post-fork the base is **demand-responsive**, not
+**Post-fork (hf2) — dynamic base fee.** Post-fork the base is **demand-responsive**, not
 the static `0.01`. Once per block (`digest.py:483-500`) `node.base_fee` is set to
 `fee_dynamics.base_fee(BASE_FEE, recent_loads, target=TARGET_WEIGHT)` (`fee_dynamics.py:39`): a
 window-averaged (`WINDOW=20`), clamped (`[MIN_MULT=0.5, MAX_MULT=10]×` the static fee) multiple of
 `0.01` that scales with recent **block WEIGHT** — `tx count + openfield-bytes // W_UNIT` (a
 gas/vbyte-style measure), **not** tx count alone. The weight window is read from the **LMDB
-ledger** (`block_store.recent_block_weights`). `digest` passes this `base_fee` (and `vm_surcharge=node.fee_post_fork`)
-into every `fee_calculate` call (`digest.py:207-209, 248-250`). With `vm_surcharge` on, `vm:` txs add
-`fee_dynamics.VM_SURCHARGE = 0.01` (gas). The `shield:` surcharge was **removed** when shielded was
-decoupled from hf2 — `shield:` txs now pay the **ordinary fee** (the +1 EC-heavy surcharge returns
-only if shielded is later scheduled, gated on `shielded_fork_height`) — `essentials.py:280-286`. Wallets read the live minimum from `/api/fee`
-(`base_fee`, plus `static_base_fee`, `post_fork`, `vm_surcharge`, `target_weight`, `window`, the mult
-clamps). The formula is a pure, deterministic function of the recent chain (no saved fee state across
+ledger** (`block_store.recent_block_weights`). `digest` passes this `base_fee`
+into every `fee_calculate` call; the only operation surcharges are `token:issue` (+10) and an `alias=`
+openfield (+1) (`essentials.fee_calculate`). Wallets read the live minimum from `/api/fee`
+(`base_fee`, plus `static_base_fee`, `post_fork`, `target_weight`, `weight_unit_bytes`, `window`, the
+mult clamps). The formula is a pure, deterministic function of the recent chain (no saved fee state across
 restarts), and the ledger is rolled back with the chain so the window is always canonical.
 
 ## `simplecrypt.py`

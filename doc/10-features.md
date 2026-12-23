@@ -52,7 +52,7 @@ Action hooks fired by the core: `init` (`{manager}`), `token_issue`, `token_tran
 `block`, `fullblock`, `diff`, `digestblock`, `mined` (per accepted mined block), `sync`
 (`syncing_from`), and `rollback` (during a reorg, from `chain_ops.py`). Filter hooks: `peer_ip` (lets a
 plugin rewrite/ban an IP before connecting), `filter_rollback_ip`, and `extra_commands_prefixes` (lets a
-plugin register new socket command prefixes — this is how the hypernode companion exposes `HN_*`).
+plugin register new socket command prefixes).
 See the BismuthPlugins repository for examples.
 
 ## Regnet (`regnet.py`)

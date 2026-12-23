@@ -7,8 +7,7 @@ name: release
 #
 # PyInstaller (onefile) is used for reproducible cross-platform CI builds. Python 3.11 is pinned because
 # the ed25519 sdist's bundled versioneer is broken on 3.12 (configparser.SafeConfigParser/readfp); 3.11
-# installs it cleanly. The local Nuitka recipe (compile_nuitka.cmd + setup.iss) remains for a compiled
-# Windows build + Inno installer.
+# installs it cleanly.
 
 on:
   push:

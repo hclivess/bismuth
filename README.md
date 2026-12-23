@@ -1,6 +1,6 @@
 # Bismuth
 
-Bismuth is a **proof-of-work cryptocurrency and smart-contract platform written in Python**. A node
+Bismuth is a **proof-of-work cryptocurrency written in Python**. A node
 validates blocks, maintains the ledger, talks to peers, mines, and serves wallets and explorers.
 
 > **Status — modernization fork.** This tree is an in-progress modernization of the Bismuth node. The
@@ -133,7 +133,7 @@ socket sync. Full REST API reference: [`doc/15`](doc/15-rest-api.md).
 | Networking (modern) | `rest_api.py`, `rest_client.py`, `transport.py` | HTTP API + parallel fetch + compression |
 | Crypto / keys | `polysign/` | RSA / ECDSA / ed25519 signers |
 
-Full design docs are in [`doc/`](doc/) — start with [`doc/01-overview.md`](doc/01-overview.md) and the
+Full design docs are in [`doc/`](doc/) — start with [`doc/00-overview.md`](doc/00-overview.md) and the
 [file reference](doc/13-file-reference.md).
 
 ---
@@ -142,7 +142,7 @@ Full design docs are in [`doc/`](doc/) — start with [`doc/01-overview.md`](doc
 
 | | | |
 |---|---|---|
-| [01 Overview](doc/01-overview.md) | [02 Architecture & threads](doc/02-architecture-and-threads.md) | [03 Consensus, blocks, digest](doc/03-consensus-blocks-digest.md) |
+| [00 Overview](doc/00-overview.md) | [02 Architecture & threads](doc/02-architecture-and-threads.md) | [03 Consensus, blocks, digest](doc/03-consensus-blocks-digest.md) |
 | [04 PoW & difficulty](doc/04-pow-and-difficulty.md) | [05 Database & ledger](doc/05-database-and-ledger.md) | [06 Networking protocol](doc/06-networking-protocol.md) |
 | [07 Mempool](doc/07-mempool.md) | [08 API & commands](doc/08-api-and-commands.md) | [09 Crypto, wallets, keys](doc/09-crypto-wallets-keys.md) |
 | [10 Features](doc/10-features.md) | [11 Configuration](doc/11-configuration.md) | [12 Tooling, build, tests](doc/12-tooling-build-tests.md) |
@@ -167,14 +167,14 @@ Detailed plan: [`doc/17-roadmap.md`](doc/17-roadmap.md). Database deep-dive: [`d
 - **Modern HTTP layer** — read-only REST API; capability discovery (reachable = capable); parallel,
   gzip/br-compressed block fetch client (`rest_client.py`); `mainnet0023` capability signal.
 
-**◑ In progress / next**
-- Wire the parallel REST fetch into the **actual sync path**, so nodes catch up over the HTTP API
-  instead of the serial, blocking socket loop.
+- **The `hf2` hard fork, built and signal-gated** ([`doc/18`](doc/18-hardfork-hf2.md)) — binary/integer
+  serialization, content-hash BLAKE2b txid (secp256k1 single-sig signs it), coinbase compaction,
+  coinbase maturity, LWMA difficulty and the blake2b Heavy3 PoW; activates when miners signal `hf2`.
+- **REST sync** — `api_sync` reconstructs a peer's chain over the HTTP API alone (default off until
+  mainnet peers serve REST).
 
-**🗺️ Planned**
-- **Consensus hard fork** — sign/hash native integer units + a binary tx encoding (deleting the
-  `'%.8f'`/`'%.2f'` string conversions, all tagged `# HARDFORK`), and adopt a bounded,
-  content-derived **txid** (nado-style BLAKE2b, the signature signs the txid).
+**🗺️ Next**
+- **GPU-miner blake2b host path** — the operational gate before hf2 is signalled on mainnet.
 - **Deprecate the blocking socket protocol** in favour of the HTTP API for node-to-node traffic.
 - **Repository reorganization** — group modules, retire dead files.
 
@@ -182,14 +182,16 @@ Detailed plan: [`doc/17-roadmap.md`](doc/17-roadmap.md). Database deep-dive: [`d
 
 ## Community & links
 
-- **Website:** https://bismuth.cz · **Explorers:** https://bismuth.im
-- **Hypernodes:** https://hypernodes.bismuth.live · https://bismuth.world
+- **Website:** https://bismuth.cz · https://bismuth.world · **Explorers:** https://explorer.bismuth.cz · https://bismuth.im
 - **Wallets:** [download from bismuth.cz](https://bismuth.cz) ·
   [BIS Paper Wallet](https://github.com/AngainorDev/BIS-Paper) ·
   [Android](https://github.com/redDwarf03/my_bismuth_wallet)
-- **Exchanges:** [CoinGecko](https://www.coingecko.com/en/coins/bismuth) · [CoinMarketCap](https://coinmarketcap.com/currencies/bismuth/)
+- **Markets:** wrapped BIS (wBIS) pools on [Uniswap V2 / Ethereum](https://etherscan.io/address/0xf4f82f8d84c529987201609cecee8ab136a50c8c) ·
+  [PancakeSwap V2 / BNB Chain](https://bscscan.com/address/0x731b8244f818fd488d9dc516edd976a96459ae59)
+  (the node reads price + liquidity from them on-chain: `/api/stats/market`) ·
+  [CoinMarketCap](https://coinmarketcap.com/currencies/bismuth/)
 - **Social:** [Discord](https://discord.gg/dKVZd4z) · [Reddit](https://www.reddit.com/r/cryptobismuth) ·
-  [Telegram](https://t.me/cryptobismuth) · [Blog](https://hypernodes.bismuth.live/?page_id=20)
+  [Telegram](https://t.me/cryptobismuth)
 - **Source:** https://github.com/hclivess/Bismuth
 
 ## License

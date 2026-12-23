@@ -1,6 +1,6 @@
 # 04 — Proof-of-Work (Heavy3) & difficulty
 
-PoW lives in `mining_heavy3.py` (current), `mining.py` (legacy, unused), `hmac_drbg.py` (the DRBG
+PoW lives in `mining_heavy3.py`, `hmac_drbg.py` (the DRBG
 that seeds the lookup file), `difficulty.py` (retarget) and `difficulty_lwma.py` (the fork-gated LWMA
 retarget — see [18](18-hardfork-hf2.md)). `miner.py` is the built-in solo miner that drives this PoW
 ([21](21-mining.md)). `digest.py` calls `check_block()` for every block; `difficulty()` is recomputed
@@ -34,9 +34,6 @@ q_received_timestamp, q_db_timestamp_last, peer_ip='N/A', app_log=None, new_pow=
 
 In every case the **stored** difficulty is the original `diff0` ("lie about what diff was matched, so
 the retarget algorithm isn't disturbed"). In regnet, `diff0` is forced to `REGNET_DIFF-8 = 8`.
-
-`mining.py` is the pre-Heavy3 algorithm (single drop tier, no memory-hard step). It is **not imported
-anywhere** and is retained only for reference.
 
 ### Dual-algo PoW (built, inert until signalled; bundled into hf2)
 

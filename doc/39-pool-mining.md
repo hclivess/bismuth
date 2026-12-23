@@ -16,7 +16,7 @@ fork-transition still needs live validation on a real pool + miners (see §5).**
 | `pool.toml` / `optihash/miner.toml` | pool / miner config (stdlib `tomllib`, typed; replaced the old `.txt`). |
 
 It imports the node's modules from the repo root (`connections`, `mining_heavy3`, `options`, `essentials`,
-`fork`, `vm_engine`) — so it uses the node's **already-hf2-ready** `mining_heavy3` directly.
+`fork`) — so it uses the node's **already-hf2-ready** `mining_heavy3` directly.
 
 ## 2. hf2 readiness (Stage 1 — node-mirrored)
 
@@ -76,8 +76,7 @@ detected; pre-fork path unchanged); and an HTTP smoke test of the Flask-free exp
 
 **Needs live validation on a real pool + miners across the activation height** (cannot be done in this
 environment — no node+miners+fork): the end-to-end blake2b transition (miner finds a blake2b share → pool
-validates `new_pow=True` → builds a signalling coinbase → node accepts); the **VM state-root commitment**
-the node enforces post-activation; and the exact activation-boundary `(tip+1) >= fork_height` off-by-one.
+validates `new_pow=True` → builds a signalling coinbase → node accepts); and the exact activation-boundary `(tip+1) >= fork_height` off-by-one.
 Deploy Stage 1 and confirm against a synced node **before** the fork.
 
 ## 6. Node communication: 100% REST (no legacy socket to the node)

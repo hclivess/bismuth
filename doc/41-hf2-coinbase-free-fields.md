@@ -13,7 +13,7 @@ Gated on `node.fork_height` (folds into the single hf2 fork — no new signal). 
 > requires empty; recipient==address kept) + digest readers (nonce from slot[4], signal from slot[5],
 > coinbase never sig-verified/replay-checked) + miner.py/regnet.py/optipoolware.py construction + the
 > fork-signal reader reading per-era (openfield pre-fork, public_key post-fork) + the §2.C tests inverted.
-> Validated on live regnet: test_hf2_fork_transition, test_vm_post_fork, test_regnet_dual_pow,
+> Validated on live regnet: test_hf2_fork_transition, test_regnet_dual_pow,
 > test_fork_wiring, test_pool_integration.
 >
 > **Follow-up (NOT in this change):** the GPU miner HOST drivers. `gpuminer/optihash.py` (CUDA, pool
@@ -83,7 +83,7 @@ Non-coinbase v2 pre-image (`signature_buffer_v2` and `_v2_tx_bytes`) gains the s
 
 `FLAGS` disambiguates "field absent" from "field present and empty" deterministically; two
 implementations cannot diverge on quoting. The u8 `nonce`/`commitment` length prefixes match the
-historical `[:128]` nonce bound and the fixed 4+64(+3)-byte commitment.
+historical `[:128]` nonce bound and the 0- or 3-byte commitment (`""` or `"hf2"`).
 
 ### Enforcement removed (post-fork only)
 
@@ -97,7 +97,6 @@ historical `[:128]` nonce bound and the fixed 4+64(+3)-byte commitment.
 | reader | pre-fork source | post-fork source |
 |---|---|---|
 | `digest_tx` nonce | `openfield[:128]` | `signature` slot |
-| `vm_engine.extract_state_root` | `openfield` | `public_key` slot |
 | `fork.has_fork_signal` / `db_fork_signal_reader` | `openfield` | `public_key` slot |
 | `rest_api` `/api/fork` query | `openfield LIKE` | `public_key LIKE` |
 

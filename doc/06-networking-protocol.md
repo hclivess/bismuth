@@ -99,15 +99,6 @@ The flat 1-peer-1-vote `most_common` height is hardened with a per-peer **reputa
   the node syncs to. `reputable_count` (peers with a positive score) gates deep auto-recovery rollbacks
   so a fresh sybil flood cannot force a reorg.
 
-## Hyperlane
-
-`hyperlane.py` is a placeholder manager (a log-and-sleep heartbeat loop); the `hyperlane` worker
-command (`worker.py:325`) is a no-op (`pass`). Nothing imports `hyperlane.py` — it is vestigial and
-kept pending a human decision. The asyncio variant has been retired to `attic/hyperlane_asyncio.py`
-(no longer in the active tree); its class-level `asyncio.get_event_loop()` (which raised on
-Python ≥3.10) was fixed to create a per-instance loop (`asyncio.new_event_loop()`) in `__init__`
-before it was attic'd — see [14](14-known-issues-and-improvements.md).
-
 ## Graceful shutdown
 
 Every loop (worker, ConnectionManager, miner, main) honours the `node.IS_STOPPING` flag. It is raised

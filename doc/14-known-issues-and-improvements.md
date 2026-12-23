@@ -22,8 +22,7 @@ identical under the available test coverage).
 | `plugins.py` | `unload_plugin(name)` recursed into itself (masked by a bare `except`) | call `_unload_plugin(name)` |
 | `mempool.py` | invalid-timestamp tx fell through without `continue` (reused a stale value) | added `continue` |
 | `send_csv.py` | module-level `print(sys.argv[3])` crashed on too few args; literal `None` args | use `--wallet`, pass empty operation/openfield |
-| `attic/hyperlane_asyncio.py` | class-level `asyncio.get_event_loop()` raises on Python ≥3.10 | retired to `attic/` (unused, broken stub) |
-| `mining.py` | used `Decimal` without importing it | added `from decimal import Decimal` |
+| `mining.py` | used `Decimal` without importing it | added `from decimal import Decimal` (module since deleted as dead code) |
 | `node.py` | `addlistlimmirjson` sent its response twice | removed the stray second `send()` |
 
 ### Consensus: fork-stall mitigation (the 59-block checkpoint)
@@ -67,7 +66,7 @@ snapshot, else genesis + sync), and refuses to start on a store with an older sc
 
 ### Tooling
 - A **dependency-light pytest suite** replaces the `bismuthclient`/`bismuthcore`-based tests (which
-  don't run on 3.12). See [12](12-tooling-build-tests.md). `.travis.yml` now targets Python 3.12.
+  don't run on 3.12). See [12](12-tooling-build-tests.md). CI (`.github/workflows/release.yml`) targets Python 3.12.
 
 ## Known, not yet fixed
 
@@ -98,12 +97,12 @@ snapshot, else genesis + sync), and refuses to start on a store with an older sc
 - **No payload size cap on the Linux `receive()` path** (`connections.py`). The non-Linux path caps at
   100 MB; the Linux `poll` path does not, so a malicious peer could request a huge allocation. A
   symmetric cap should be added.
-- **SQL built by string interpolation** in `apihandler.api_gettransaction_for_recipients` (address
-  list), and `api_getblocksafterwhere` is hard-disabled (`raise ValueError("Unsafe…")`). Both should
-  be reworked with parameterized queries before exposure.
-- **`txsend` / `keygen` transmit private keys** over the socket — localhost-only, and `txsend` is
-  deprecated; candidates for removal.
-- **Dead code**: `mining.py` (legacy PoW, unused); `digest.block_already_exists` can never return
+- **`api_getblocksafterwhere` is hard-disabled** (`raise ValueError("Unsafe…")`): free-form
+  where-conditions were never safe to evaluate; it needs a structured filter before re-exposure.
+  `api_gettransaction_for_recipients` validates its recipient list but is a slow scan.
+- **`keygen` returns a private key** over the socket — localhost-only; a candidate for removal
+  (`txsend`, which took one, is removed).
+- **Dead code**: `digest.block_already_exists` can never return
   `True` (its caller's `continue` is unreachable); a wrong return annotation on
   `Transaction.from_raw_transaction`.
 

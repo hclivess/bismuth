@@ -10,7 +10,7 @@ is the longest prefix of the block hash's bits that appears as a *substring* of 
 
 A block = the pending mempool transactions + a **coinbase** (the miner's reward tx) that carries the
 mined nonce. Pre-fork the nonce rides in the coinbase **openfield**; **post-fork it moves to the
-coinbase `signature` slot** and the VM state-root commitment to the `public_key` slot, freeing
+coinbase `signature` slot** and the optional `hf2` readiness signal to the `public_key` slot, freeing
 `operation`/`openfield` as free-form miner data (→ see **doc/41**). Bismuth blocks are built by the
 entity that mines them:
 
@@ -31,22 +31,20 @@ Enable with `mine=True` and a funded wallet; it runs in its own thread (`mining_
 sync via `db_lock`. Each block:
 
 1. `mine_nonce` — search a winning coinbase nonce on the current tip (no lock; pure compute).
-   **Pre-fork** the mined value is a coinbase `openfield` = a **fixed prefix** (the readiness signals +
-   the VM state root) + the nonce. **Post-fork** (→ doc/41) the nonce goes to the coinbase `signature`
-   slot and `"vmsr"<root>`[+`hf2`] to the `public_key` slot; `openfield` is no longer assembled.
+   **Pre-fork** the mined value is a coinbase `openfield` = a **fixed prefix** (the `hf2` readiness
+   signal, or empty) + the nonce. **Post-fork** (→ doc/41) the nonce goes to the coinbase `signature`
+   slot and `hf2` (or `""`) to the `public_key` slot; `openfield` is no longer assembled.
 2. acquire `db_lock`, **re-check the tip** (discard if it moved while mining),
 3. `_build_block` — `[pending mempool txs…, signed coinbase]` in the exact tuple shape the digester wants,
 4. `digest_block` — validate + commit (it manages `db_lock` release).
 
-The mining-header payloads (pre-fork the coinbase openfield prefix `_coinbase_prefix`; post-fork the
-`signature`/`public_key` mining header per doc/41):
+The only mining-header payload besides the nonce (pre-fork the coinbase openfield prefix
+`_coinbase_prefix`; post-fork the `public_key` slot per doc/41):
 - `hf2` — hard-fork readiness for the WHOLE bundle, incl. the modernised PoW, if `fork_signal=True` (doc/18).
-- `vmsr`+root — the committed VM state root, **mandatory** once hf2 is active (doc/19).
 
-Pre-fork these (with the nonce) all ride inside the single PoW-hashed `openfield` string, and the node
-detections **search** for the markers so the concatenation order is not fragile. **Post-fork** (→ doc/41)
-the nonce sits in the `signature` slot and `"vmsr"<root>`[+`hf2`] in the `public_key` slot; both stay
-committed to the block-hash pre-image, so PoW and the state-root guard keep their teeth. The PoW
+Pre-fork it rides (with the nonce) inside the single PoW-hashed `openfield` string, and the node
+detection **searches** for the marker. **Post-fork** (→ doc/41) the nonce sits in the `signature` slot
+and `hf2` (or `""`) in the `public_key` slot; both stay committed to the block-hash pre-image. The PoW
 pre-image FORMAT (`address + nonce + block_hash`) is unchanged — only WHERE the nonce is stored moved.
 
 ## Dual-algo PoW — the modernisation (doc/18-D, bundled into hf2)
@@ -67,7 +65,7 @@ Activation is the hf2 signalling itself (`fork.dynamic_fork_height`):
 - when the trailing window is all-signalled it locks in and activates at a buried boundary;
 - the digester caches `node.fork_height`; `block_height >= node.fork_height` ⇒ `new_pow=True`,
   fed to `check_block` (validation) and used by `miner.py` (mining) — the same height that gates
-  LWMA, fees, the VM and the serialization era.
+  LWMA, fees and the serialization era.
 
 So the miner runs old→new across the fork automatically: below the height it mines/validates sha224, at
 and above it mines/validates blake2b. The CPU paths already do this (`mining_heavy3.diffme_heavy3:87` —

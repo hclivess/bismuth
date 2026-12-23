@@ -93,7 +93,7 @@ Nonce/dup: Bismuth dedups on the signature/tx content, so the wallet must vary t
 * **At rest:** seed encrypted (passphrase → Argon2/scrypt KDF → AES-GCM) in `IndexedDB` of the **wallet
   origin only**. Unlocked into memory for a session; auto-locks on idle.
 * **Accounts:** HD-derived; the active account's address is what `bismuth_accounts` returns. Watch-only import
-  (address, no key) for spectators (doc/28 §6 betting can be address-keyed).
+  (address, no key) for read-only views.
 * **Never exported:** no API returns the seed/private key. `signMessage` exists so dApps that need a key
   get a *signature/derived pubkey*, not the key.
 

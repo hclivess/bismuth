@@ -355,4 +355,4 @@ and the payoff is the ability to move fast precisely when there is no time to sp
 > tested code** (`SignerType.MLDSA`, registered in the factory, `tests/test_pq_signer.py` 6/6 green) — it
 > signs and verifies real ML-DSA-65. What remains **gated/not-active** is consensus ACCEPTANCE: no mainnet
 > path mints or validates ML-DSA txs until a `pq` signalled fork (§4.4 / §5 step 1) is deliberately
-> triggered — exactly how the VM and the dual-algo PoW are real-but-inert until their forks.
+> triggered — exactly how the dual-algo PoW is real-but-inert until its fork.

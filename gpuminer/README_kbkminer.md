@@ -15,7 +15,7 @@ GPU CUDA Miner for Bismuth.
 * ```screen -mS node python3 node.py``` You need to wait a while for the Junction Noise file to be created and the ledger bootstrapped and synced. While you wait you can press ```Ctrl-A d```to detach from the screen session, and ```screen -r node``` to go back.
 * ```cd ~``` ```git clone https://github.com/Bismuthfoundation/Optipoolware.git```
 * ```cd Optipoolware``` ```pip3 install -r requirements.txt```
-* ```cp optipoolware.py ../Bismuth``` ```cp pool.txt ../Bismuth```
+* ```cp optipoolware.py ../Bismuth``` ```cp pool.toml ../Bismuth``` (the in-tree `pool/` directory carries the same `optipoolware.py` + `pool.toml`)
 * ```cd ~/Bismuth``` ```screen -mS pool python3 optipoolware.py``` You can press ```Ctrl-A d```to detach from the pool session, and ```screen -r pool``` to go back.
 * ```sudo apt install nvidia-cuda-toolkit``` followed by ```nvcc --version``` to check the version. In this example V10.1.243 was used.
 * ```cd ~``` ```git clone https://github.com/Bismuthfoundation/kbkminer.git```
@@ -54,7 +54,7 @@ If you want to install kbkminer on the Ubuntu 20.04 Desktop edition, instead of 
 * ```screen -mS node python3 node.py``` You need to wait a while for the Junction Noise file to be created and the ledger bootstrapped and synced. While you wait you can press Ctrl-A d to detach from the screen session, and screen -r node to go back.
 * ```cd ~ git``` ```clone https://github.com/Bismuthfoundation/Optipoolware.git```
 * ```cd Optipoolware pip3 install -r requirements.txt```
-* ```cp optipoolware.py ../Bismuth``` ```cp pool.txt ../Bismuth```
+* ```cp optipoolware.py ../Bismuth``` ```cp pool.toml ../Bismuth``` (the in-tree `pool/` directory carries the same `optipoolware.py` + `pool.toml`)
 * ```cd ~/Bismuth``` ```screen -mS pool python3 optipoolware.py``` You can press Ctrl-A dto detach from the pool session, and screen -r pool to go back.
 * ```sudo apt install cmake gcc-8 g++-8```
 * ```cd ~``` ```git clone https://github.com/pybind/pybind11.git```
@@ -88,7 +88,7 @@ Here's how the setting should look for the `RTX 4090`:
 set(CUDA_NVCC_FLAGS ${CUDA_NVCC_FLAGS};-gencode=arch=compute_89,code=sm_89)
 ```
 #### Pool Configuration:
-When running the pool `optipoolware.py`, try adjusting the `mine_diff` setting in `pool.txt` to find the optimal value.
+When running the pool `optipoolware.py`, try adjusting the `mine_diff` setting in `pool.toml` to find the optimal value.
 
 Example value:
 ```

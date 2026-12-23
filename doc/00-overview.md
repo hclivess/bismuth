@@ -1,128 +1,206 @@
-# 00 — Modernization overview (start here)
+# 00 — Overview (start here)
 
-The single map of the Bismuth node modernization: what exists, what's active, what's deliberately
-inert, and what's planned. Detailed companions: file index [`13`](13-file-reference.md), the ledger
-[`05`](05-database-and-ledger.md), roadmap [`17`](17-roadmap.md), the hard fork [`18`](18-hardfork-hf2.md),
-post-quantum signatures [`20`](20-post-quantum.md), the solo miner / PoW
-[`21`](21-mining.md), the hf2 binary/integer serialization spec [`29`](29-hf2-serialization-v2.md).
+The single top-level map of the Bismuth full node **as it stands today**: what Bismuth is, how the node
+is put together, the state of every subsystem, and where each detailed doc lives. Read this, then
+[`02`](02-architecture-and-threads.md) (startup + threads), then the subsystem you care about.
+Consensus rules are authoritative in [`03`](03-consensus-blocks-digest.md) and
+[`04`](04-pow-and-difficulty.md); the full doc index is [`README.md`](README.md).
 
-## Principles (non-negotiable)
+## 1. What Bismuth is
 
-1. **Consensus does not change** except at an explicit, signalled hard fork. The signing-buffer and
-   block-hash byte forms are frozen in `bismuth_serialize.py` and characterization-locked.
-2. **Replay-verified.** Every storage/representation change re-hashes the whole chain through the frozen
-   boundary (`replay_verify.py`, `tests/test_replay.py`) and must be **byte-identical**.
-3. **Incremental, reversible, default-off.** New behaviour is config-flagged and validated on regnet +
-   independent replay before it can matter. Old peers keep working.
-4. **Modernize at the edges, freeze the core.** New clean modules at the seams; the consensus core is
-   touched only through the frozen layer, and only at the fork.
+Bismuth is a Proof-of-Work cryptocurrency written in Python. A single program — `node.py` — is the full
+node: it validates and stores the chain, talks to peers, serves wallets/explorers/exchanges over the
+legacy socket API and the REST API, and accepts mined blocks. The GUI/CLI wallets live in separate
+repositories (TornadoWallet, tk-wallet); this repo is the node, its built-in solo miner, the pool
+software and the no-GUI helpers.
 
-## Current state — honest status table
+Distinguishing design choices:
+
+- **Transactions are 8-field tuples** (`timestamp, sender, recipient, amount, signature, public_key,
+  operation, openfield`). The `operation` + `openfield` pair is a generic data channel that features
+  (tokens, aliases, messages) are built on *without* changing the base tuple.
+- **Transaction id.** *Pre-fork* the txid is the first 56 chars of the signature. *Post-fork* the
+  canonical txid is a **content hash** — `blake2b-256` over the transaction content (the binary v2
+  pre-image, [`29`](29-hf2-serialization-v2.md)), 64 lowercase hex chars, indexed in the ledger's
+  `txid` sub-db. Lookup is shape-dispatched: a 64-char hex query resolves through the `txid` index,
+  anything else through the `sig` (signature[:56]) index. Pre-fork rows keep their bytes and ids.
+- **One LMDB ledger.** The whole chain and every index the node reads (difficulty, signatures, address
+  history, balances, txids, pubkey registry) live in one LMDB environment; each block commits — and each
+  reorg rolls back — in a single transaction ([`05`](05-database-and-ledger.md)).
+- **Memory-hard PoW ("Heavy3")** over a deterministic 1 GiB lookup file, with a PID-style difficulty
+  controller targeting a 60-second block time; hf2 switches to LWMA difficulty and the blake2b inner
+  hash ([`04`](04-pow-and-difficulty.md), [`21`](21-mining.md)).
+- **Signatures** via the vendored `polysign` abstraction: RSA-4096 by default, plus ECDSA
+  secp256k1/secp256r1, ED25519 and post-quantum ML-DSA-44/65/87 ([`09`](09-crypto-wallets-keys.md),
+  [`20`](20-post-quantum.md)). *Post-fork*, only **ordinary single-sig secp256k1** signs the 32-byte
+  content txid with a 65-byte recoverable signature and drops the `public_key` field (signer recovered
+  via `ecrecover`, low-s enforced). RSA, ED25519, ML-DSA and native multisig keep signing the legacy
+  buffer with an explicit public key.
+- **A bespoke wire protocol**: 10-byte zero-padded length header + JSON payload over raw TCP
+  ([`06`](06-networking-protocol.md)), alongside the modern REST API ([`15`](15-rest-api.md)).
+
+### At a glance
+
+| | |
+|---|---|
+| **Language** | Python 3 (single-process, multi-threaded node) |
+| **Consensus** | PoW Heavy3 + PID retarget (LWMA post-hf2), 60 s target block time |
+| **Addresses** | `sha224(public_key_pem).hexdigest()` → 56-char hex (RSA); scheme-specific for the other signers |
+| **Storage** | One LMDB environment per network; in-memory mempool; tokens/aliases in the plugin's own LMDB store |
+| **Configuration** | `config.toml` + `config_custom.toml` ([`11`](11-configuration.md)) |
+| **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
+| **Version** | app `4.7.0.1` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
+
+### Networks
+
+| Network | Purpose | Port | `ledger_path` → LMDB ledger | Notes |
+|---|---|---|---|---|
+| **mainnet** | production | 5658 | `static/ledger.db` → `static/blockstore-ledger.db` | REST on 5659 |
+| **testnet** | public test chain | 2829 | `static/ledger_test.db` → `static/blockstore-ledger_test.db` | |
+| **regnet** | local regression testing | 3030 | `static/regmode.db` → `static/blockstore-regmode.db` | fixed difficulty, blocks minted on demand (`regtest_generate`) |
+
+`ledger_path` names the ledger; the LMDB environment is `blockstore-<ledger name>` beside it
+(`kvstore.store_path`), so every network has its own store.
+
+## 2. The shape of the node
+
+```
+                         ┌──────────────────────── node.py ────────────────────────┐
+  peers (TCP 5658) ────► │ ThreadedTCPServer → per-conn handler (socket command set)│
+  wallets/explorers ───► │           │                                              │
+  (legacy socket API)    │           ├─ digest_block()  ── consensus core ──────────│
+                         │           │     ├ mining_heavy3 (PoW verify)             │
+  REST clients ────────► │ rest_api  │     ├ difficulty / difficulty_lwma (retarget)│
+  (HTTP :5659)           │ (aiohttp) │     ├ polysign / SignerFactory (sig verify)  │
+                         │           │     └ DbHandler → BlockStore (LMDB ledger)   │
+                         │  Mempool ◄┘     (in memory)       tokens_aliases plugin  │
+                         │  ConnectionManager → worker() threads → outbound sync     │
+                         └───────────────────────────────────────────────────────────┘
+```
+
+Data flow for a new block: a miner or peer sends a `block` (or `blocksfnd` during sync); the handler
+calls `digest_block()` (`digest.py`), which takes `node.db_lock`, validates every transaction
+(signature → balance/overspend → double-spend), verifies the PoW against the current difficulty,
+computes the reward, commits the block in one LMDB transaction, prunes the mempool and advances the
+tip. Outbound `worker()` threads relay the new tip; fork choice is described in
+[`47`](47-fork-resolution.md).
+
+## 3. Subsystem map
 
 | Area | What | State |
 |---|---|---|
-| Consensus-safety guardrail | `tests/test_consensus_invariants.py` — no overspend / double-spend / negative / foreign-sender / tampered-sig | **active, every test run** |
-| Integer atomic-unit storage | `amounts.py` + `replay_verify` | **on (regnet)**, default-off mainnet |
-| LMDB ledger | `block_store.py` — ONE LMDB environment: blocks, pubkey dedup, per-block difficulty, signature / address / balance / txid / pubkey-registry indexes; one transaction per block commit and per reorg | **the ledger** — the only store on every network |
-| O(1) balances | `block_store` `bal` sub-db — per-address credited/rewards/debited/fees in integer units, maintained inside the block commit | **active** — the consensus overspend check and every balance API read it |
-| Dev / Hypernode reward totals | `ledger_genesis.MAINNET_ALLOCATIONS` — fixed balance allocations (meta `alloc`), replacing the old negative-height reward rows | **active** on mainnet |
-| Auto hard-fork scheduler | `fork.dynamic_fork_height` + coinbase signal writer + `/api/fork` | **WIRED** — signal→detect→schedule works end-to-end on regnet (`test_fork_wiring`); inert on mainnet until miners signal |
-| LWMA difficulty | `difficulty_lwma.py`, gated in `difficulty()` | **GATED behind `fork_height`** (LWMA past activation, legacy before); inert until a fork activates |
-| GPU miner | `gpuminer/` — CUDA (`bis.cu`) + OpenCL (`bismuth.cl`), today's **sha224-inner** Heavy3 | **vendored**, GPU-untested here; kernels are **sha224-only** (no blake2b path) — must be ported to blake2b before any mainnet hf2 signal (operational gate) |
-| REST API | `rest_api.py` — status/blocks/balance/tx/headers/peers/`fork` | **active** on the live node (:5659) |
-| Address-history query | `block_store` `addr` index (role, address, height, idx) — ordered LMDB range scans | **active** |
-| Bitcoin JSON-RPC | `rpc_bitcoin.py` — ~32 bitcoind methods (chain/mempool/mining/network reads + gated sendrawtransaction/submitblock); post-hf2 content-txids, block_store-backed; honest -32601 for UTXO/Script/PSBT/wallet | **implemented**, flag `rpc_bitcoin` (off); regnet-tested |
-| Ethereum/ERC adapter | `rpc_ethereum.py` — 42 `eth_*` methods incl. `eth_call`/`getCode`/`getStorageAt` over the RISC-V `vm_state`; bounded by *literal* EVM compat (not a MetaMask drop-in), ROADMAP/DIVERGENCE -32601 for the rest | **implemented**, flag `rpc_ethereum` (off); regnet-tested |
-| Block explorer | `explorer.bismuth.cz` (SPA over the REST API) | **live** — blocks/tx/address + **Tokens / Nodes / Supply / Contracts** views, SVG favicon, node-switcher |
-| Explorer/RPC endpoints | `/api/supply`, `/api/tokens`, `/api/token/{n}`, `/api/token/tx/{address}`, `/api/alias/{name}`, `/api/aliases/{address}`, `/api/nodes`, `/api/proxy?target=` + token-index | **live/done** (supply background-computed; token-first indexes) |
-| Bootstrap | `snapshot_p2p.py` — DB-direct LMDB snapshot streamed from peers (`env.copyfd`), tip height + hash verified; else seed genesis (`ledger_genesis`) and sync | **active** (doc/43) |
-| Peer reputation + penalization | `peers_reputation.py` | **WIRED** — validate-height-is-real reward/penalize (synced-only), reputation-weighted tip |
-| Auto-recovery rollback | `essentials.rollback_allowed` | **default ON** (`rollback_consensus`) — reputation-gated deep rollback replaces the rigid `rollback_depth` strand |
-| Unified rollback + reorg test | `chain_ops.rollback` → `BlockStore.rollback` | **done** — the ledger and every index roll back in one LMDB transaction, then the plugin stores (`test_rollback_reorg`) |
-| Connectivity/sync fixes | self-dial false-consensus, back-off, headers-first, ed25519 dep | **active** |
+| **LMDB ledger** | `block_store.py` — sub-dbs `blocks`, `hashes`, `pk`/`pkr` (pubkey dedup), `diff`, `sig`, `addr`, `bal`, `txid`, `pkref`, `meta`; `dbhandler.py` is a thin facade; `kvstore.py` is the LMDB layer ([`36`](36-kvstore-engine-seam.md)) | **the ledger** on every network; schema upgrades via `scripts/upgrade_ledger.py` ([`05`](05-database-and-ledger.md), [`26`](26-storage-postfork.md)) |
+| O(1) balances | `bal` sub-db — per-address credited/rewards/debited/fees in integer units, written inside the block commit | **active** — the overspend check and every balance API read it |
+| Allocations | `ledger_genesis.MAINNET_ALLOCATIONS` — the concluded Development Reward / Hypernode Payouts totals as fixed balance allocations (meta `alloc`) | **active** on mainnet |
+| Integer amount storage | `amounts.py`, `ledger_integer_amounts` | regnet-validated; default off |
+| Unified rollback | `chain_ops.rollback` → `BlockStore.rollback`, then the plugin stores | **done** (`test_rollback_reorg`) |
+| Consensus guardrail | `tests/test_consensus_invariants.py` — no overspend / double-spend / negative / foreign-sender / tampered-sig | **every test run** |
+| Difficulty | `difficulty.py` (PID); `difficulty_lwma.py` gated on `node.fork_height` | LWMA **gated**, inert until hf2 activates |
+| #23 divergence self-heal | `chain_ops.detect_difficulty_divergence` ([`35`](35-difficulty-divergence-selfheal.md)) | detect + autoheal **default on**, loop-guarded |
+| Auto-recovery rollback | `essentials.rollback_allowed`, `rollback_consensus` | **default on**, reputation-gated |
+| Fork resolution | `fork_resolution.py` — tri-state probes, possession-before-rollback, corroborated deep reorgs ([`47`](47-fork-resolution.md)) | **active** |
+| Peer reputation | `peers_reputation.py` | **wired** — reputation-weighted tip |
+| Accuser | equivocation detect/prove/propagate ([`31`](31-accuser.md)) | Phase 1, inert by default |
+| From-genesis sync | `assume_valid_height` + historical waiver registry ([`30`](30-genesis-sync-exceptions.md)) | built, default-inert |
+| hf2 scheduler | `fork.dynamic_fork_height` + coinbase signal + `/api/fork` | **wired** end-to-end on regnet (`test_fork_wiring`); inert on mainnet until miners signal |
+| Coinbase maturity | rewards unspendable until `COINBASE_MATURITY` deep ([`42`](42-coinbase-maturity.md)) | hf2-gated |
+| Solo miner | `miner.py`, dual-algo Heavy3 (`mining_heavy3.py`) ([`21`](21-mining.md)) | built; blake2b path gated on hf2 |
+| Pool | `pool/` server + miners ([`39`](39-pool-mining.md)) | built |
+| GPU miner | `gpuminer/` — CUDA (`bis.cu`) + OpenCL | vendored, GPU-untested here; blake2b host path is the operational gate before a mainnet hf2 signal |
+| REST API | `rest_api.py` (+ `rest_client.py`, `transport.py`) ([`15`](15-rest-api.md)) | **on by default** (:5659), reads; writes need `rest_api_write` |
+| api_sync | `api_sync.py`, `api_sync_worker.py` — headers-first chain fetch over REST | proven by a two-node harness; default off (`api_sync`) |
+| Bootstrap | `snapshot_p2p.py` — DB-direct LMDB snapshot from peers, tip height + hash verified; else genesis + sync ([`43`](43-p2p-snapshot.md)) | **on by default** (`snapshot_serve`, `bootstrap_p2p`) |
+| Bitcoin JSON-RPC | `rpc_bitcoin.py` — bitcoind-style chain/mempool/mining/network reads + gated send/submit; -32601 for UTXO/Script/PSBT/wallet | implemented, flag `rpc_bitcoin` (off) |
+| Ethereum shim | `rpc_ethereum.py` — `eth_*` chain and account reads (blocks, txs, balances, receipts, filters); contract-execution calls (`eth_call`, `eth_getCode`, …) answered -32601 since there is no contract VM | implemented, flag `rpc_ethereum` (off) |
+| Market data | `rest_stats.py` `/api/stats/market` — wBIS price/liquidity read on-chain from the Uniswap V2 (Ethereum) and PancakeSwap V2 (BNB Chain) pools | **active** |
+| Tokens / aliases | `plugins/tokens_aliases` + `token_index.py`, own LMDB store, rolled back on every reorg ([`27`](27-plugins.md)) | **shipped** |
+| HD + multisig wallets | `hd_wallet.py`, `bip39.py`, `multisig_wallet.py` ([`23`](23-hd-multisig.md)) | **shipped** |
+| Browser wallet | non-custodial `window.bismuth` provider ([`33`](33-browser-wallet.md)) | shipped |
+| Tor | off / external / managed + ephemeral onion ([`38`](38-tor-onion.md)) | built |
+| Explorer | `explorer.bismuth.cz` (`web/explorer`, SPA over the REST API) — blocks, tx, address, tokens, nodes, supply, stats | **live** |
 
-"Inert" =
-present and tested but never called by the running node.
+"Inert" = present and tested but not triggered on mainnet until its gate opens.
 
-## How the pieces fit
+## 4. The hf2 hard fork
 
-**Storage.** The ledger is ONE LMDB environment (`block_store.py`, `static/blockstore-ledger.db` for the
-default `ledger_path`): block bodies (pubkey-deduped), the per-block difficulty record, and every index the
-node reads — signature, address history, balances (integer units), content txid, pubkey registry.
-`commit_block` writes a block and all of that in one transaction; a reorg is one `rollback` transaction.
-The concluded Development Reward / Hypernode Payouts totals are fixed balance allocations
-(`ledger_genesis.MAINNET_ALLOCATIONS`). It all sits *behind the frozen boundary*, so it changes no block
-hash. Detail: [05](05-database-and-ledger.md).
+There is **exactly one** consensus fork — `hf2` ([`18`](18-hardfork-hf2.md)) — and everything that
+changes consensus folds into it. Activation is signal-driven: upgraded miners place the readiness signal
+`hf2` in their coinbase, every node computes the same activation height from the chain
+(`fork.dynamic_fork_height`, cached on the single `node.fork_height`), and the new rules switch on at the
+next round boundary. The bundle:
 
-**Consensus safety.** `tests/test_consensus_invariants.py` enforces the value rules on every run; it is
-the robustness guardrail every future change must keep green. The one structural bug fixed live was a
-node **dialing itself and reporting false 100 % consensus** (`peers_pool.can_connect_to`).
+- binary/integer serialization and the content-hash txid ([`29`](29-hf2-serialization-v2.md));
+- secp256k1 single-sig signing the txid (recoverable signature, no `public_key` field);
+- coinbase compaction: the freed coinbase signature slot carries the mining nonce, the `public_key` slot
+  carries only the readiness signal `hf2` or `""`, and `operation`/`openfield` are free-form
+  ([`41`](41-hf2-coinbase-free-fields.md)) — the reward formula is unchanged;
+- coinbase maturity ([`42`](42-coinbase-maturity.md));
+- LWMA difficulty and the blake2b-inner Heavy3 PoW ([`04`](04-pow-and-difficulty.md), [`21`](21-mining.md)).
 
-**The hard fork (`hf2`, doc/18).** Everything that changes the block hash is bundled into one
-deliberately-scheduled event, activated by `fork.dynamic_fork_height`: upgraded miners stamp a signal
-into their coinbase, every node computes the activation height identically from the chain (no split),
-and the new rules switch on at the next round-1000 boundary. Bundle: integer/binary serialization +
-content-hash txid (which also now anchors the VM contract address) + canonical raw-byte sig/pubkey
-encoding + pubkey-by-reference + coinbase compaction (the freed coinbase slots repurposed as a free-form
-mining header — nonce + state-root/signal, [doc/41](41-hf2-coinbase-free-fields.md)) — the full
-serialization rework folds into this **single** hf2 fork (no second signal), specified in [doc/29](29-hf2-serialization-v2.md) with **Stage 0
-shipped** (`bismuth_serialize.signature_buffer_v2` / `tx_id_v2`, dormant);
-and the **LWMA difficulty** (symmetric, delicate, deterministically calculable — the fix for the brutal
-up-only ratchet); and the **blake2b Heavy3 PoW swap** (bundled into the same single fork since 2026-06-12 —
-stamping `hf2` asserts blake2b mining readiness too). The only consensus change to the coinbase *reward*
-tx is the **mandatory VM pre-state-root commitment** (`vm_engine.embed/extract_state_root`, REJECTED if
-missing or mismatched post-fork, `digest.py:545-569`) — the **reward formula itself is unchanged**.
-**Continuity:** old blocks keep their bytes and
-hashes; new rules apply forward only; validation is height-gated; no re-sync. The gate scaffold now
-exists: the **scheduler is wired** (`fork.dynamic_fork_height`, cached on the single `node.fork_height`
-in `digest.py`) and **LWMA is gated** in `difficulty.py` (active past activation, legacy before). The **dual-algo PoW** (today's sha224-inner Heavy3
-vs. the modernised blake2b-inner Heavy3, same anneal + substring difficulty, selected by
-`height >= node.fork_height`) is also **built** (`mining_heavy3.py` `new_pow` switch, gated in
-`digest.py`/`miner.py`) and inert until miners signal hf2 — see
-[21](21-mining.md).
+**Continuity:** old blocks keep their bytes and hashes; new rules apply forward only; validation is
+height-gated; no re-sync.
 
-**Mining.** Today's PoW is Heavy3 (`mining_heavy3.py`: sha224 → 1 GB memory-hard anneal → substring
-difficulty). `gpuminer/` mines it on GPU. The miner is coupled to the PoW: any Heavy3 change must update
-the kernels in lockstep — and the vendored CUDA/OpenCL kernels (`bis.cu`, `bismuth.cl`) are **sha224-only**
-today, so they must be ported to the blake2b inner hash before any mainnet hf2 signal (an operational gate
-on the bundled PoW swap, not a separate fork).
+## 5. Principles
 
-**Edges.** `rest_api.py` (+ `rest_client.py`, `transport.py`, `api_sync.py`) is the modern, parallel,
-compressed alternative to the legacy socket stack; `explorer.bismuth.cz` consumes it. Planned edge
-adapters: Bitcoin-compatible JSON-RPC and an Ethereum/ERC compatibility shim (doc/17).
+1. **Consensus changes only at the signalled `hf2` fork.** The block-hash and signing pre-images are
+   frozen in `bismuth_serialize.py` and characterization-locked.
+2. **Replay-verified.** Every storage/representation change re-hashes the chain through the frozen
+   boundary (`replay_verify.py`, `tests/test_replay.py`) and must be byte-identical.
+3. **Incremental and config-flagged.** New behaviour is validated on regnet + replay before it can
+   matter on mainnet; old peers keep working.
+4. **Modernize at the edges, freeze the core.** New clean modules at the seams; the consensus core is
+   touched only through the frozen layer, and only at the fork.
 
-## Operational deployment (live)
+## 6. Repository layout (top level)
 
-- **Node:** synced mainnet node, `rest_api=True` on :5659, serving the API.
-- **bismuth.cz:** nginx + Let's Encrypt; links the explorer.
-- **explorer.bismuth.cz:** static SPA + same-origin `/api/` proxy to the node; block paging, address +
-  tx + balance lookup.
-- Fresh nodes bootstrap from **peers**: a DB-direct LMDB snapshot (`snapshot_serve` / `bootstrap_p2p`,
-  doc/43), else genesis + sync.
+| Path | What |
+|---|---|
+| `node.py`, `node_init.py` | the node (entry point) and its startup |
+| `digest.py`, `digest_tx.py`, `chain_ops.py`, `fork_resolution.py` | validate/commit pipeline, rollback, fork choice |
+| `mining_heavy3.py`, `miner.py`, `difficulty.py`, `difficulty_lwma.py`, `hmac_drbg.py` | PoW, solo miner, difficulty |
+| `block_store.py`, `dbhandler.py`, `kvstore.py`, `txrec.py`, `sigbytes.py`, `addrbytes.py`, `ledger_genesis.py` | storage (LMDB ledger, facade, codecs, genesis + allocations) |
+| `mempool.py` | unconfirmed-transaction pool (in memory) |
+| `connections.py`, `connectionmanager.py`, `peershandler.py`, `peers_*.py`, `worker.py`, `snapshot_p2p.py`, `tor_manager.py` | networking + bootstrap |
+| `apihandler*.py`, `commands.py`, `rest_api.py`, `rest_stats.py`, `rpc_bitcoin.py`, `rpc_ethereum.py` | API surfaces + CLI |
+| `essentials.py`, `wallet_keys.py`, `hd_wallet.py`, `bip39.py`, `multisig_wallet.py`, `polysign/` | crypto / wallets / signatures |
+| `fork.py`, `bismuth_serialize.py` | hf2 scheduling + frozen serialization |
+| `plugins/`, `plugins.py`, `plugin_base.py`, `token_index.py`, `regnet.py` | feature layers |
+| `options.py`, `config.toml`, `mandatory_message.json`, `peers*.txt` | configuration / data |
+| `pool/`, `gpuminer/` | pool server/miners, GPU miners |
+| `web/` | bismuth.cz site, explorer, browser wallet |
+| `tests/`, `scripts/`, `tools/` | test suite, maintenance scripts |
+| `doc/` | this documentation |
 
-## Testing
+Per-file detail: [`13`](13-file-reference.md).
 
-`python3 -m pytest -q` boots a real regnet node and runs the full suite (consensus invariants, replay
-byte-identity, characterization lock, storage round-trips/bit-match, headers sync, REST, mempool
-anti-spam, the LWMA + fork-scheduler unit tests, …), all against the LMDB ledger.
+## 7. Entry points
 
-## What's left (in rough order)
+| Command | Purpose |
+|---|---|
+| `python3 node.py` | run a node (reads `config.toml` / `config_custom.toml`) |
+| `python3 node.py regnet2` | run a regnet node (used by the tests) |
+| `python3 node_stop.py` | ask a local node to stop |
+| `python3 commands.py <cmd> [args]` | CLI wrapper over node socket commands |
+| `python3 send_nogui_noconf.py …` | build/sign/submit a transaction without prompts |
+| `python3 miner.py` | built-in solo miner ([`21`](21-mining.md)) |
+| `python3 -m pytest -q` | full test suite (boots a real regnet node) |
+| `python3 tests/regnet_smoke.py` | dependency-light smoke/characterization gate |
 
-1. ~~**Wire the auto-fork switch:** coinbase signal writer + `dynamic_fork_height` called/cached +
-   `/api/fork` readiness view + the `block_height >= fork_height` gate scaffold in `digest`.~~ **DONE** —
-   signal writer in `miner.py`, `dynamic_fork_height` cached on `node.fork_height` in `digest.py`,
-   `/api/fork`, and the height gate in the digester are all in place.
-2. **Gate the remaining consensus upgrades** behind it: the reward-sidechain cutover, then the
-   serialization/txid/sig-pubkey changes — each replay-validated. (LWMA difficulty is already gated; the
-   serialization rework's Stage 0 — the dormant `signature_buffer_v2`/`tx_id_v2` codec — has landed, see
-   [doc/29](29-hf2-serialization-v2.md).)
-3. **Storage read-path cutover** (LMDB primary), then mainnet integer-amount cutover.
-4. **Edge adapters:** Bitcoin JSON-RPC, ETH/ERC shim.
-5. **Agreement hardening** (optional): enable/harden `rollback_consensus`, checkpoints.
-   - **From-genesis sync** ([doc/30](30-genesis-sync-exceptions.md)): a trusted
-     `assume_valid_height` + a mainnet-only, default-inert registry of targeted
-     per-height waivers so a verifying replay can clear the handful of historical
-     manual-intervention blocks (coin rescues / fork-edge edits) instead of halting.
-6. **GPU-miner kernel port** to the blake2b inner hash (`bis.cu`/`bismuth.cl`): the operational gate that
-   must land before the blake2b Heavy3 swap — which is bundled *in* hf2, not a separate fork — can be
-   safely signalled on mainnet.
+## 8. Operational deployment (live)
+
+- **Node:** synced mainnet node, REST API on :5659.
+- **bismuth.cz** and **explorer.bismuth.cz:** nginx + Let's Encrypt; the explorer is a static SPA with a
+  same-origin `/api/` proxy to the node.
+- Fresh nodes bootstrap from **peers** (DB-direct LMDB snapshot, [`43`](43-p2p-snapshot.md)), else
+  genesis + sync.
+
+## 9. What's left
+
+1. **GPU-miner blake2b host path** (`gpuminer/`): the operational gate before hf2 is signalled on mainnet.
+2. **Serialization Stages 3-4** (pubkey-by-reference, true-bytes storage) behind replay validation
+   ([`29`](29-hf2-serialization-v2.md), [`40`](40-storage-truebytes.md)).
+3. **Mainnet integer-amount cutover** (`ledger_integer_amounts`).
+4. **REST-capable mainnet peers** so `api_sync` can replace socket sync.
+5. **Accuser Phase 2** (on-chain slashing) folded into hf2.
+
+Roadmap detail: [`17`](17-roadmap.md); known issues: [`14`](14-known-issues-and-improvements.md).

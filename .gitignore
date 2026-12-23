@@ -26,17 +26,12 @@ static/*.db
 static/*.json
 static/*.bak
 static/*.bak-*
-static/*.sql
-static/blockstore/
 heavy3a.bin
 heavy3a.bin_
 config_custom.txt
 config_custom.toml
 sequencing_last
 # polysign is now vendored in-tree (reintegrated into the core); it is committed, not ignored.
-bismuthcore
-# ignore ledger queries, for the time being.
-ledger_queries.py
 
 # operational scratch from mainnet bring-up / sync diagnostics (not part of the node)
 _start_mainnet.sh
