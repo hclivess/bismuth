@@ -8,7 +8,6 @@ import json
 import os
 import sys
 import time
-from Cryptodome.PublicKey import RSA
 from Cryptodome.Hash import SHA
 from Cryptodome.Signature import PKCS1_v1_5
 from hashlib import sha224, blake2b
@@ -75,8 +74,6 @@ def generate_one_block(blockhash, mempool_txs, node, db_handler):
                 i += 1
                 # hf2: a signalling node mines a coinbase nonce that carries the readiness marker
                 # (fork.FORK2_SIGNAL). It rides in the PoW nonce itself, so PoW still validates.
-                # POST-FORK: instead, commit the VM pre-state root in the coinbase (doc/19) so peers can
-                # reject a divergent block. Either way it's part of the PoW-hashed seed.
                 _signal = "hf2" if getattr(node, "fork_signal", False) else ''   # keep signalling so syncing nodes still detect the fork
                 # Dual PoW (doc/18-D, bundled into hf2): post-fork the inner hash modernises sha224 ->
                 # blake2b, exactly like miner.py and the verifier (mining_heavy3.diffme_heavy3). The
@@ -139,7 +136,7 @@ def generate_one_block(blockhash, mempool_txs, node, db_handler):
                         time.sleep(0.005)
                         block_timestamp = '%.2f' % time.time()
                     # doc/41: post-fork the coinbase is PoW-authorized (never signed). nonce -> freed
-                    # signature slot, "vmsr"<root>[+signal] commitment -> freed public_key slot, and
+                    # signature slot, the readiness signal (or "") -> freed public_key slot, and
                     # operation+openfield left empty (free-form). Pre-fork: RSA-signed (legacy).
                     if new_pow:
                         block_send.append((str(block_timestamp), str(ADDRESS[:56]), str(ADDRESS[:56]),
@@ -183,7 +180,7 @@ def command(sdef, data, blockhash, node, db_handler):
             connections.send(sdef, 'OK')
         elif data == 'regtest_mine':
             # drive the REAL solo miner (miner.py): it builds a block with the pending mempool txs + the
-            # hf2 coinbase (+ the VM state root post-fork) and mines the dual-algo Heavy3 — the exact
+            # hf2 coinbase and mines the dual-algo Heavy3 — the exact
             # code path used on mainnet. This is how we regnet-test the actual miner, not the regnet-only
             # generator above.
             how_many = int(connections.receive(sdef))

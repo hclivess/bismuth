@@ -1,23 +1,14 @@
-# --- Automatic (signal-activated) hard-fork scheduling (doc/17) ------------------------------------
-# A version-bits / miner-activated scheme. Upgraded miners stamp FORK2_SIGNAL into their coinbase
-# openfield; every node counts it from the SAME chain, so the activation height is computed identically
-# network-wide (deterministic — NOT an off-chain peer survey, which would let nodes disagree and split).
-# When the trailing window of blocks is all-signalled the fork LOCKS IN, and activates at the next round
-# boundary, with a burial margin so a near-tip reorg can't move it. This is INERT: it only READS the
-# chain and schedules; no consensus rule changes here. The rule switch (block_height >= fork_height) is
-# added later, one optimization at a time, replay-validated.
+"""Hard-fork scheduling and activation-height bookkeeping (doc/18).
 
-"""Hard-fork scheduling and activation-height bookkeeping.
+Holds the signal-activated (miner-activated) hf2 scheduler plus the ``Fork`` object with the legacy
+POW_FORK reward-era constants. Upgraded miners stamp ``FORK2_SIGNAL`` into their coinbase (the openfield
+pre-fork; the coinbase ``public_key`` slot post-fork, doc/41); every node counts it from the SAME chain, so
+the activation height is computed identically network-wide (deterministic — no off-chain peer survey).
+When ``FORK2_WINDOW`` consecutive blocks signal, the fork LOCKS IN at the height closing that window and
+activates at the next ``FORK2_BOUNDARY`` multiple strictly above lock-in + ``FORK2_BURY``.
 
-Holds the signal-activated (version-bits / miner-activated) hard-fork logic
-plus the ``Fork`` object that tracks the known fork heights for the active
-network (mainnet/testnet/regnet). It is deliberately inert with respect to
-consensus: the helpers here only READ the chain to count fork signals in
-coinbase openfields and to compute -- deterministically and identically on
-every node -- when a fork locks in and activates. The actual rule changes are
-gated elsewhere by ``block_height >= fork_height`` comparisons that consult
-these heights. ``difficulty`` and other modules import this to know which rule
-era a given block falls under.
+The helpers here only READ the chain. The consensus rules switch elsewhere on the single gate
+``is_post_fork(node.fork_height, height)`` (== ``height >= fork_height``); hf2 is ONE fork on ONE height.
 """
 
 FORK2_SIGNAL = "hf2"      # marker upgraded miners place in their coinbase openfield
@@ -47,6 +38,29 @@ def next_fork_boundary(height, boundary=FORK2_BOUNDARY):
     return ((int(height) // boundary) + 1) * boundary
 
 
+def is_post_fork(fork_height, height):
+    """THE hf2 gate: True iff ``height`` is at/after the known activation height. ``fork_height`` None (not
+    locked in) or ``height`` None (legacy caller) -> False (pre-fork rules). Every consensus/admission site
+    uses this one predicate so the boundary (inclusive at ``fork_height``) can never drift between sites."""
+    return fork_height is not None and height is not None and int(height) >= int(fork_height)
+
+
+def scan_lockin(read_signal, start, end, run=0, window=FORK2_WINDOW):
+    """Forward-scan heights [start, end], continuing a consecutive-signal ``run`` carried in from the
+    blocks below ``start``. Returns ``(lock_in, run)``: ``lock_in`` is the first height whose run reaches
+    ``window`` (None if none), ``run`` the consecutive count at the last height scanned. Resuming from a
+    saved (height, run) pair is therefore exactly equivalent to scanning from genesis."""
+    run = int(run)
+    for h in range(int(start), int(end) + 1):
+        if read_signal(h):
+            run += 1
+            if run >= window:
+                return h, run
+        else:
+            run = 0                                 # a gap resets the consecutive count
+    return None, run
+
+
 def dynamic_fork_height(read_signal, tip,
                         window=FORK2_WINDOW, boundary=FORK2_BOUNDARY, bury=FORK2_BURY,
                         floor=1):
@@ -57,26 +71,55 @@ def dynamic_fork_height(read_signal, tip,
     signalled blocks (scanning FORWARD from ``floor``); the fork then activates at the next ``boundary``
     multiple strictly above ``H + bury``.
 
-    Scanning forward — rather than back-walking the run that happens to touch the tip — makes the result a
-    pure function of confirmed history that is INDEPENDENT of the current tip: a signalling gap that
-    appears AFTER the first completed window cannot move the lock-in, so a node evaluating at tip ``H``
-    and another (or a resync) at tip ``H+500`` compute the IDENTICAL activation height. (The old
-    back-scan keyed off the tip's run start, so a post-activation gap shifted the answer and split the
-    chain.) The caller caches+persists the locked height, so this only runs until lock-in.
-    """
+    Scanning forward makes the result a pure function of confirmed history, INDEPENDENT of the current tip:
+    a signalling gap that appears AFTER the first completed window cannot move the lock-in."""
     if tip is None or tip < window:
         return None
-    run = 0
-    start = max(1, int(floor))
-    for h in range(start, int(tip) + 1):            # forward scan: first window completion is the lock-in
-        if read_signal(h):
-            run += 1
-            if run >= window:
-                lock_in = h                         # earliest height closing a full window (tip-independent)
-                return next_fork_boundary(lock_in + bury, boundary)
-        else:
-            run = 0                                 # a gap resets the consecutive count
-    return None
+    lock_in, _run = scan_lockin(read_signal, max(1, int(floor)), int(tip), 0, window)
+    return None if lock_in is None else next_fork_boundary(lock_in + bury, boundary)
+
+
+# Restart-resume checkpoint for the forward scan (A7). The digester persists (height, block hash, run) a
+# margin below the tip; a restart re-verifies the hash (which chains the whole prefix) and resumes from
+# there instead of rescanning the chain from genesis. A stale checkpoint (reorg below it) just falls back
+# to the full scan, so the margin only affects speed, never the answer.
+SCAN_CHECKPOINT_MARGIN = 1000     # keep the checkpoint this far below the tip (well past normal reorgs)
+SCAN_CHECKPOINT_EVERY = 1000      # refresh it once the tip has moved this far past it
+
+
+def resume_lockin_scan(read_signal, read_hash, tip, state, window=FORK2_WINDOW,
+                       margin=SCAN_CHECKPOINT_MARGIN):
+    """Forward lock-in scan to ``tip`` that RESUMES from a persisted checkpoint ``state``
+    ({"h": height, "hash": block hash at height, "run": signal run at height}) when its hash still matches
+    the chain, else from genesis. Returns ``(lock_in, new_state)``; ``lock_in`` is identical to what a
+    from-genesis ``dynamic_fork_height`` scan finds (None if not locked). ``new_state`` is the checkpoint to
+    persist (``tip - margin`` when no lock-in), or the (still valid) old one."""
+    if tip is None:
+        return None, state
+    tip = int(tip)
+    start, run = 1, 0
+    if isinstance(state, dict):
+        try:
+            c, c_hash, c_run = int(state["h"]), state["hash"], int(state["run"])
+            if 1 <= c <= tip and c_run < window and c_hash and read_hash(c) == c_hash:
+                start, run = c + 1, c_run
+            else:
+                state = None
+        except Exception:
+            state = None
+    else:
+        state = None
+    cp = tip - int(margin)
+    if cp >= start:
+        lock_in, run = scan_lockin(read_signal, start, cp, run, window)
+        if lock_in is not None:
+            return lock_in, state
+        h_cp = read_hash(cp)
+        if h_cp:
+            state = {"h": cp, "hash": h_cp, "run": run}
+        start = cp + 1
+    lock_in, _run = scan_lockin(read_signal, start, tip, run, window)
+    return lock_in, state
 
 
 # --- Persisted lock-in (consensus determinism) -----------------------------------------------------
@@ -103,41 +146,96 @@ def lockin_path(ledger_path):
     return _os.path.join(_os.path.dirname(ledger_path) or ".", "fork_lockin-%s.json" % base)
 
 
+def _read_sidecar(ledger_path):
+    try:
+        with open(lockin_path(ledger_path), "r") as fh:
+            data = _json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_sidecar(ledger_path, data):
+    """Atomic (temp file + fsync + replace) so a crash can never leave a half-written sidecar."""
+    path = lockin_path(ledger_path)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        _json.dump(data, fh)
+        fh.flush()
+        _os.fsync(fh.fileno())
+    _os.replace(tmp, path)
+
+
 def load_locked_height(ledger_path, key):
     """Return the persisted activation height for ``key`` ('hf2'), or None if never locked.
     Tolerant: a missing/corrupt sidecar simply means "not locked yet" (the chain re-derives it)."""
     try:
-        with open(lockin_path(ledger_path), "r") as fh:
-            v = _json.load(fh).get(key)
+        v = _read_sidecar(ledger_path).get(key)
         return int(v) if v is not None else None
     except Exception:
         return None
 
 
-def save_locked_height(ledger_path, key, height):
+def load_lockin_height(ledger_path, key):
+    """The lock-in height (the block that CLOSED the signalling window) recorded with a chain-derived
+    activation height, or None (not locked, or the height came from an operator pin / an older sidecar)."""
+    try:
+        v = _read_sidecar(ledger_path).get(key + "_lockin")
+        return int(v) if v is not None else None
+    except Exception:
+        return None
+
+
+def save_locked_height(ledger_path, key, height, lock_in=None):
     """Persist ``height`` for ``key`` ONCE (first writer wins): never overwrite an already-stored value,
-    so the locked height can't drift across restarts. Best-effort + atomic (temp file + replace)."""
+    so the locked height can't drift across restarts. ``lock_in`` (chain-derived locks only) records the
+    height that closed the window, so a rollback below it can be detected (see ``clear_locked_height``).
+    Best-effort + atomic."""
     if height is None:
         return
-    path = lockin_path(ledger_path)
     try:
-        data = {}
-        try:
-            with open(path, "r") as fh:
-                data = _json.load(fh) or {}
-        except Exception:
-            data = {}
+        data = _read_sidecar(ledger_path)
         if data.get(key) is not None:               # already locked -> immutable, leave it
             return
         data[key] = int(height)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as fh:
-            _json.dump(data, fh)
-            fh.flush()
-            _os.fsync(fh.fileno())
-        _os.replace(tmp, path)                       # atomic swap so a crash can't leave a half-written file
+        if lock_in is not None:
+            data[key + "_lockin"] = int(lock_in)
+        _write_sidecar(ledger_path, data)
     except Exception:
         pass                                         # persistence is best-effort; the chain still re-derives
+
+
+def clear_locked_height(ledger_path, key):
+    """Drop a CHAIN-DERIVED lock (``key`` + its lock-in height). The ONLY sanctioned overwrite of the
+    first-writer-wins value: used when a rollback removed the very block that closed the signalling window,
+    so the lock is no longer supported by the chain and must be re-derived from it (A8)."""
+    try:
+        data = _read_sidecar(ledger_path)
+        data.pop(key, None)
+        data.pop(key + "_lockin", None)
+        _write_sidecar(ledger_path, data)
+    except Exception:
+        pass
+
+
+def load_scan_state(ledger_path, key):
+    """The persisted forward-scan checkpoint for ``key`` ({"h", "hash", "run"}) or None."""
+    v = _read_sidecar(ledger_path).get(key + "_scan")
+    return v if isinstance(v, dict) else None
+
+
+def save_scan_state(ledger_path, key, state):
+    """Persist the forward-scan checkpoint (mutable progress, unlike the lock itself). Best-effort."""
+    if not isinstance(state, dict):
+        return
+    try:
+        data = _read_sidecar(ledger_path)
+        if data.get(key + "_scan") == state:
+            return
+        data[key + "_scan"] = state
+        _write_sidecar(ledger_path, data)
+    except Exception:
+        pass
 
 
 def lockin_at_tip(read_signal, tip, window=FORK2_WINDOW, boundary=FORK2_BOUNDARY, bury=FORK2_BURY):
@@ -164,6 +262,15 @@ def db_fork_signal_reader(db_handler):
     def read(height):
         openfield = store.last_openfield(int(height))
         return has_fork_signal(openfield) if openfield is not None else False
+    return read
+
+
+def db_block_hash_reader(db_handler):
+    """A read_hash(height) backed by the ledger (the scan checkpoint's prefix-integrity check)."""
+    store = block_store.as_ledger(db_handler)
+
+    def read(height):
+        return store.block_hash(int(height))
     return read
 
 

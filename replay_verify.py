@@ -9,9 +9,11 @@ Two modes:
                           NOT change any block hash. This is the safety gate for that migration:
                           run it before and after, and require zero mismatches.
 
-Run on a ledger (LMDB store directory, optional height range):
-    python3 replay_verify.py [static/blockstore-ledger.db] [start] [end]
-Exit code is non-zero if any block hash does not reproduce.
+Run on a ledger (LMDB store directory, optional height range, optional hf2 height):
+    python3 replay_verify.py [static/blockstore-ledger.db] [start] [end] [fork_height]
+The hf2 height defaults to the node's lock-in sidecar for static/ledger.db. Blocks are streamed in windows,
+so a full-chain run never holds the ledger in memory (it is still a full read: don't run it on a busy prod
+node). Exit code is non-zero if any block hash does not reproduce.
 """
 import bismuth_serialize
 import amounts
@@ -33,8 +35,6 @@ def verify_blocks(rows, integer_roundtrip=False, amounts_are_units=False, fork_h
     blocks = []
     by_height = {}
     for r in rows:
-        if r[H] <= 0:           # skip negative-height "mirror" reward rows (not part of block hashes)
-            continue
         if r[H] not in by_height:
             by_height[r[H]] = []
             blocks.append(r[H])
@@ -50,10 +50,7 @@ def verify_blocks(rows, integer_roundtrip=False, amounts_are_units=False, fork_h
             continue
         tx_list = []
         for r in brows:
-            # Reproduce the exact string forms digest hashed. The legacy NUMERIC column affinity
-            # coerces timestamp/amount back to float/int on read, so reformat them to their canonical
-            # '%.2f' / '%.8f' strings; the text fields come back as strings. (This lossy storage is
-            # precisely what phase 2 replaces with integer amounts + explicit text columns.)
+            # reproduce the exact string forms digest hashed: canonical '%.2f' timestamp, '%.8f' amount
             timestamp = "%.2f" % float(r[TS])
             if amounts_are_units:
                 amount = amounts.from_units(r[AMOUNT])
@@ -70,26 +67,39 @@ def verify_blocks(rows, integer_roundtrip=False, amounts_are_units=False, fork_h
     return mismatches
 
 
+WINDOW = 2000   # blocks per read; consecutive windows overlap by one block (the previous-hash anchor)
+
+
 def _main():
     import sys
     import block_store
+    import fork
     import kvstore
     path = sys.argv[1] if len(sys.argv) > 1 else kvstore.store_path("static/ledger.db", "blockstore")
     start = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     end = int(sys.argv[3]) if len(sys.argv) > 3 else None
+    fork_height = int(sys.argv[4]) if len(sys.argv) > 4 else fork.load_locked_height("static/ledger.db", "hf2")
     store = block_store.BlockStore(path, readonly=True)
     end = store.tip() if end is None else end
-    rows = [r for _h, block in store.blocks_in_range(start, end) for r in block]
-    store.close()
-    verifiable = max(0, len({r[H] for r in rows}) - 1)
-    ok = True
+    found = {False: [], True: []}
+    verifiable = 0
+    lo = start
+    try:
+        while lo < end:
+            hi = min(end, lo + WINDOW)
+            rows = [r for _h, block in store.blocks_in_range(lo, hi) for r in block]
+            verifiable += max(0, len({r[H] for r in rows}) - 1)
+            for mode in found:
+                found[mode] += verify_blocks(rows, integer_roundtrip=mode, fork_height=fork_height)
+            lo = hi
+    finally:
+        store.close()
+    print(f"hf2 fork height: {fork_height}")
     for label, mode in (("as-stored", False), ("integer-roundtrip", True)):
-        m = verify_blocks(rows, integer_roundtrip=mode)
-        print(f"{label}: {len(m)} mismatch(es) over {verifiable} verifiable blocks")
-        for x in m[:10]:
+        print(f"{label}: {len(found[mode])} mismatch(es) over {verifiable} verifiable blocks")
+        for x in found[mode][:10]:
             print("  ", x)
-        ok = ok and not m
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if not (found[False] or found[True]) else 1)
 
 
 if __name__ == "__main__":

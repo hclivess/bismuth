@@ -324,6 +324,12 @@ class BlockStore:
             _fold(acc, r, sign)
             if post_fork:
                 put(self.txid, self._txid_key(txid_of(r, fork_height)), _hk(height))
+        if post_fork and delete:
+            for r in rows:       # a registration made at this height goes with it (the caller deletes on rollback)
+                if not is_coinbase_row(r):
+                    v = txn.get(self.pkref, _abytes(r[ADDR]))
+                    if v is not None and _uh(bytes(v)[:8]) >= int(height):
+                        txn.delete(self.pkref, _abytes(r[ADDR]))
         if post_fork and not delete:
             for r in rows:
                 if is_coinbase_row(r):
@@ -403,7 +409,8 @@ class BlockStore:
                 self._bump(txn, b"txcount", -len(rows))
                 removed[:0] = [typed_row(r) for r in rows]
             self._apply_balances(txn, acc)
-            if heights:
+            if heights and fork_height is None:
+                # fork height unknown to the caller: the per-row deletes above skipped txid/pkref, so sweep them
                 stale = [k for k, v in txn.iterate(self.pkref) if _uh(bytes(v)[:8]) > to_height]
                 for k in stale:
                     txn.delete(self.pkref, k)
@@ -791,23 +798,6 @@ class BlockStore:
 
     def close(self):
         self.store.close()
-
-
-class TxidView:
-    """``node.txid_index`` — the post-fork content-txid index inside the ledger."""
-
-    def __init__(self, store):
-        self.store = store
-
-    def height_of(self, txid):
-        return self.store.txid_height(txid)
-
-    def contains(self, txid, max_height=None):
-        h = self.store.txid_height(txid)
-        return h is not None and (max_height is None or h <= int(max_height))
-
-    def count(self):
-        return self.store.txid_count()
 
 
 class PubkeyView:

@@ -6,9 +6,9 @@ instance, so ``self.app_log``/``self.config`` and cross-domain ``self.api_*`` ca
 """
 import base64
 import amounts
+import api_common
 import connections
 import essentials
-import block_store
 
 
 def _store(db_handler, node=None):
@@ -20,24 +20,11 @@ def _store(db_handler, node=None):
 
 
 def _find_by_txid(store, transaction_id, node=None, recipients=None):
-    """The first ledger row whose signature starts with ``transaction_id`` (the legacy txid), or — post-fork —
-    whose content txid equals it. ``recipients`` restricts the match to those recipient addresses."""
-    def ok(r):
-        return recipients is None or r[block_store.RECIP] in recipients
-    for r in store.rows_by_sig_prefix(transaction_id):
-        if ok(r):
-            return r
+    """The ledger row for ``transaction_id`` — post-fork its content txid, else any signature prefix (the
+    legacy txid). ``recipients`` restricts the match to those recipient addresses. One shared resolver
+    (api_common.find_tx_row) behind every transport's by-id lookup."""
     fork_height = getattr(node, "fork_height", None) if node is not None else None
-    if fork_height is not None:
-        try:
-            h = store.txid_height(transaction_id)
-        except Exception:
-            h = None
-        if h is not None:
-            for r in store.get_block(h) or ():
-                if block_store.txid_of(r, fork_height) == transaction_id and ok(r):
-                    return r
-    return None
+    return api_common.find_tx_row(store, transaction_id, fork_height, recipients=recipients)
 
 
 def _tx_dict(store, raw, id_key, id_value):
@@ -96,8 +83,7 @@ class TxApiMixin:
             transaction = _tx_dict(store, raw, 'txid', transaction_id)
             print('api_gettransaction', format, transaction)
             connections.send(socket_handler, transaction)
-        except Exception as e:
-            # self.app_log.warning(e)
+        except Exception:
             raise
 
     def api_gettransactionbysignature(self, socket_handler, db_handler, peers):
@@ -125,8 +111,7 @@ class TxApiMixin:
             transaction = _tx_dict(store, raw, 'signature', signature)
             print('api_gettransactionbysignature', format, transaction)
             connections.send(socket_handler, transaction)
-        except Exception as e:
-            # self.app_log.warning(e)
+        except Exception:
             raise
 
     def api_gettransaction_for_recipients(self, socket_handler, db_handler, peers):
@@ -163,6 +148,5 @@ class TxApiMixin:
                 transaction = _tx_dict(store, raw, 'txid', transaction_id)
                 print('api_gettransaction_for_recipients', format, transaction)
                 connections.send(socket_handler, transaction)
-            except Exception as e:
-                # self.app_log.warning(e)
+            except Exception:
                 raise

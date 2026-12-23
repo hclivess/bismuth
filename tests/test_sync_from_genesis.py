@@ -117,6 +117,7 @@ def _tip(port):
 def _start(datadir, sock_port, rest_port, extra_env):
     os.makedirs(datadir, exist_ok=True)
     env = os.environ.copy()
+    env["BISMUTH_LOG_FILE"] = os.path.join(datadir, "node_app.log")   # never the running node's node.log
     env["BISMUTH_REGNET_PORT"] = str(sock_port)
     env["BISMUTH_REST_API_PORT"] = str(rest_port)
     env["BISMUTH_REGNET_DB"] = os.path.join(datadir, "regmode.db")

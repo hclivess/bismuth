@@ -35,11 +35,9 @@ from connections import send, receive
 # Consensus / digestion helpers — explicit imports (previously `from digest import *`, which
 # silently relied on digest.py's own imports leaking through. That left `regnet` undefined at
 # startup, because digest.py imports regnet only locally. See doc/14-known-issues-and-improvements.)
-import hashlib
 import os
 import sys
 import time
-from decimal import Decimal
 
 import amounts
 import bismuth_serialize
@@ -58,12 +56,7 @@ from libs import node, logger, keys, client
 from fork import Fork
 from db_hashes import db_hashes
 
-# todo: migrate this to polysign\signer_crw.py
 from Cryptodome.Hash import SHA
-from Cryptodome.PublicKey import RSA
-from Cryptodome.Signature import PKCS1_v1_5
-import base64
-# /todo
 
 fork = Fork()
 
@@ -130,6 +123,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
         # in those branches would raise UnboundLocalError and kill the handler thread. Initialize it here;
         # None never equals consensus_max, so an out-of-order rollback request is safely ignored.
         consensus_blockheight = None
+        received_block_height = None   # set by "blockheight"; a "blocksfnd" sent first is answered as unknown
 
         while not node.peers.is_banned(peer_ip) and node.peers.version_allowed(peer_ip, node.version_allow) and client_instance.connected:
             try:
@@ -741,89 +735,14 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     else:
                         node.logger.app_log.info(f"{peer_ip} not whitelisted for addlistlimjson command")
 
-                elif data == "addlistlimmir":
+                elif data in ("addlistlimmir", "addlistlimmirjson"):
+                    # legacy wallets still ask for reward-mirror rows; the ledger keeps none
                     if node.peers.is_allowed(peer_ip, data):
-                        address_tx_list = receive(self.request)
-                        address_tx_list_limit = receive(self.request)
-
-                        # print(address_tx_list_limit)
-                        result = []   # the ledger keeps no reward mirror rows
-                        send(self.request, result)
+                        receive(self.request)   # address
+                        receive(self.request)   # limit
+                        send(self.request, [])
                     else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for addlistlimmir command")
-
-                elif data == "addlistlimmirjson":
-                    if node.peers.is_allowed(peer_ip, data):
-                        address_tx_list = receive(self.request)
-                        address_tx_list_limit = receive(self.request)
-
-                        # print(address_tx_list_limit)
-                        result = []   # the ledger keeps no reward mirror rows
-
-                        response_list = []
-                        for transaction in result:
-                            response = {"block_height": transaction[0],
-                                        "timestamp": transaction[1],
-                                        "address": transaction[2],
-                                        "recipient": transaction[3],
-                                        "amount": amounts.display_amount(transaction[4]),
-                                        "signature": transaction[5],
-                                        "public_key": transaction[6],
-                                        "block_hash": transaction[7],
-                                        "fee": amounts.display_amount(transaction[8]),
-                                        "reward": amounts.display_amount(transaction[9]),
-                                        "operation": transaction[10],
-                                        "openfield": transaction[11]}
-
-                            response_list.append(response)
-
-                        send(self.request, response_list)
-                    else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for addlistlimmir command")
-
-                elif data == "aliasget":  # all for a single address, no protection against overlapping
-                    if node.peers.is_allowed(peer_ip, data):
-                        alias_address = receive(self.request)
-                        result = db_handler_instance.aliasget(alias_address)
-
-                        send(self.request, result)
-                    else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for aliasget command")
-
-                elif data == "aliasesget":  # only gets the first one, for multiple addresses
-                    if node.peers.is_allowed(peer_ip, data):
-                        aliases_request = receive(self.request)
-                        results = db_handler_instance.aliasesget(aliases_request)
-                        send(self.request, results)
-                    else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for aliasesget command")
-
-                # Not mandatory, but may help to reindex with minimal sql queries
-
-                elif data == "tokensget":
-                    # TODO: to be handled by token modules, with no sql here in node.
-                    if node.peers.is_allowed(peer_ip, data):
-
-                        tokens_address = receive(self.request)
-                        ti = node.token_index
-                        tokens_list = [] if ti is None else [
-                            (token, str(ti.token_balance(token, tokens_address)))
-                            for (token,) in ti.tokens_user(tokens_address)]
-
-                        send(self.request, tokens_list)
-                    else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for tokensget command")
-
-                elif data == "addfromalias":
-                    if node.peers.is_allowed(peer_ip, data):
-
-                        alias_address = receive(self.request)
-                        address_fetch = db_handler_instance.addfromalias(alias_address)
-                        node.logger.app_log.warning(f"Fetched the following alias address: {address_fetch}")
-                        send(self.request, address_fetch)
-
-                    else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for addfromalias command")
+                        node.logger.app_log.info(f"{peer_ip} not whitelisted for {data} command")
 
                 elif data == "pubkeyget":
                     if node.peers.is_allowed(peer_ip, data):
@@ -849,60 +768,6 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                             send(self.request, "Alias registered")
                     else:
                         node.logger.app_log.info(f"{peer_ip} not whitelisted for aliascheck command")
-
-                elif data == "txsend":
-                    """
-                    This is most unsafe and should never be used.
-                    - node gets the privkey
-                    - dup code for assembling and signing the TX
-                    TODO: DEPRECATED
-                    """
-                    if node.peers.is_allowed(peer_ip, data):
-                        node.logger.app_log.warning("txsend is unsafe and deprecated, please don't use.")
-                        tx_remote = receive(self.request)
-
-                        # receive data necessary for remote tx construction
-                        remote_tx_timestamp = tx_remote[0]
-                        remote_tx_privkey = tx_remote[1]
-                        remote_tx_recipient = tx_remote[2]
-                        remote_tx_amount = tx_remote[3]
-                        remote_tx_operation = tx_remote[4]
-                        remote_tx_openfield = tx_remote[5]
-                        # receive data necessary for remote tx construction
-
-                        # derive remaining data
-                        tx_remote_key = RSA.importKey(remote_tx_privkey)
-                        remote_tx_pubkey = tx_remote_key.publickey().exportKey().decode("utf-8")
-
-                        remote_tx_pubkey_b64encoded = base64.b64encode(remote_tx_pubkey.encode('utf-8')).decode("utf-8")
-
-                        remote_tx_address = hashlib.sha224(remote_tx_pubkey.encode("utf-8")).hexdigest()
-                        # derive remaining data
-
-                        # construct tx
-                        remote_tx = (str(remote_tx_timestamp), str(remote_tx_address), str(remote_tx_recipient),
-                                     '%.8f' % quantize_eight(remote_tx_amount), str(remote_tx_operation),
-                                     str(remote_tx_openfield))  # this is signed
-
-                        remote_hash = SHA.new(str(remote_tx).encode("utf-8"))
-                        remote_signer = PKCS1_v1_5.new(tx_remote_key)
-                        remote_signature = remote_signer.sign(remote_hash)
-                        remote_signature_enc = base64.b64encode(remote_signature).decode("utf-8")
-                        # construct tx
-
-                        # insert to mempool, where everything will be verified
-                        mempool_data = ((str(remote_tx_timestamp), str(remote_tx_address), str(remote_tx_recipient),
-                                         '%.8f' % quantize_eight(remote_tx_amount), str(remote_signature_enc),
-                                         str(remote_tx_pubkey_b64encoded), str(remote_tx_operation),
-                                         str(remote_tx_openfield)))
-
-                        node.logger.app_log.info(mp.MEMPOOL.merge(mempool_data, peer_ip, db_handler_instance, True, True))
-
-                        send(self.request, str(remote_signature_enc))
-                        # wipe variables
-                        (tx_remote, remote_tx_privkey, tx_remote_key) = (None, None, None)
-                    else:
-                        node.logger.app_log.info(f"{peer_ip} not whitelisted for txsend command")
 
                 # less important methods
                 elif data == "addvalidate":
@@ -1082,14 +947,16 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     if data == '*':
                         raise ValueError("Broken pipe")
 
-                    # Modern plugins (doc/27): a class-based plugin may own this wire command (e.g. the
-                    # tokens_aliases plugin's tokensget/aliasget/aliasesget/addfromalias). Pre-fork the core
-                    # elif handlers above match first; post-fork, with those removed, this is where the
-                    # plugin serves them — no token/alias command code left in the core loop.
+                    # Modern plugins (doc/27): a class-based plugin owns this wire command (e.g. the
+                    # tokens_aliases plugin's tokensget/aliasget/aliasesget/addfromalias), behind the same
+                    # per-command allow-list as the core commands.
                     plugin_cmd = node.plugin_manager.peer_command_handler(data)
                     if plugin_cmd is not None:
                         extra = True
-                        plugin_cmd(data, self.request)
+                        if node.peers.is_allowed(peer_ip, data):
+                            plugin_cmd(data, self.request)
+                        else:
+                            node.logger.app_log.info(f"{peer_ip} not whitelisted for {data} command")
 
                     # This is the entry point for all extra commands from plugins (legacy filter hook)
                     for prefix, callback in extra_commands.items():
@@ -1177,18 +1044,18 @@ def verify(db_handler):
                                                   db_amount, db_operation, db_openfield,
                                                   db_signature_enc, db_public_key_b64encoded,
                                                   registry=getattr(node, "pk_registry", None))
-            except Exception as e:
+            except Exception:
                 sha_hash = SHA.new(db_transaction)
                 try:
                     if sha_hash.hexdigest() != db_hashes[db_block_height + "-" + db_timestamp]:
                         node.logger.app_log.warning("Signature validation problem: {} {}".format(db_block_height, db_transaction))
                         invalid = invalid + 1
-                except Exception as e:
+                except Exception:
                     node.logger.app_log.warning("Signature validation problem: {} {}".format(db_block_height, db_transaction))
                     invalid = invalid + 1
 
         if invalid == 0:
-            node.logger.app_log.warning("All transacitons in the local ledger are valid")
+            node.logger.app_log.warning("All transactions in the local ledger are valid")
 
     except Exception as e:
         node.logger.app_log.warning("Error: {}".format(e))
@@ -1347,10 +1214,12 @@ if __name__ == "__main__":
     node.rpc_ethereum_port = config.rpc_ethereum_port
     node.token_index = None                            # the LMDB token/alias index; set by the tokens_aliases
     #                                                    plugin at startup (doc/27)
-    node.txid_index = None                             # views over the ledger's txid / pubkey sub-dbs, set below
-    node.pk_registry = None
+    node.pk_registry = None                            # view over the ledger's pubkey registry, set below
 
-    node.logger.app_log = log.log("node.log", node.debug_level, node.terminal_output, node.log_color)
+    # BISMUTH_LOG_FILE lets a second node started from the same directory (the test fixtures) keep its log
+    # apart from the running node's node.log
+    node.logger.app_log = log.log(os.environ.get("BISMUTH_LOG_FILE", "node.log"), node.debug_level,
+                                  node.terminal_output, node.log_color)
     node.logger.app_log.warning("Configuration settings loaded")
     node.logger.app_log.warning(f"Python version: {node.py_version}")
 
@@ -1372,9 +1241,9 @@ if __name__ == "__main__":
         load_keys(node)
 
         # needed for docker logs
-        node.logger.app_log.warning(f"Checking Heavy3 file, can take up to 5 minutes...")
+        node.logger.app_log.warning("Checking Heavy3 file, can take up to 5 minutes...")
         mining_heavy3.mining_open(node.heavy3_path)
-        node.logger.app_log.warning(f"Heavy3 file Ok!")
+        node.logger.app_log.warning("Heavy3 file Ok!")
 
         node.logger.app_log.warning(f"Status: Starting node version {VERSION}")
         node.startup_time = time.time()
@@ -1392,7 +1261,6 @@ if __name__ == "__main__":
             # BEFORE the P2P listener / connection manager, so no block can be digested without it.
             open_ledger(node)
             import block_store
-            node.txid_index = block_store.TxidView(node.ledger)
             node.pk_registry = block_store.PubkeyView(node.ledger)
             db_handler_initial = dbhandler.DbHandler.for_node(node)
 

@@ -1,9 +1,10 @@
 """
 miner.py — a real solo miner for Bismuth (mainnet + regnet).
 
-It assembles a full block — the pending mempool transactions plus a signed coinbase whose openfield
-carries the hf2 fork-readiness signal and, post-fork, the committed VM state root — then mines the
-Heavy3 proof-of-work and digests it. The PoW is DUAL-ALGO: today's sha224-anneal, or the modernised
+It assembles a full block — the pending mempool transactions plus a coinbase carrying the optional hf2
+fork-readiness signal (pre-fork: an RSA-signed coinbase with signal+nonce in the openfield; post-fork,
+doc/41: a PoW-authorized coinbase with the nonce in the signature slot and the signal, or "", in the
+public_key slot) — then mines the Heavy3 proof-of-work and digests it. The PoW is DUAL-ALGO: today's sha224-anneal, or the modernised
 blake2b-anneal once hf2 activates (the PoW swap is BUNDLED into the single hf2 fork, doc/18-D); the
 switch is `block_height >= node.fork_height` (see fork.py / mining_heavy3.diffme_heavy3).
 
@@ -47,12 +48,15 @@ def _new_pow(node):
     return fh is not None and (node.last_block + 1) >= fh
 
 
-def _required_diff(node, db_handler):
-    """The difficulty the mined nonce must satisfy — matched to what check_block validates."""
+def _required_diff(node, db_handler, diff=None):
+    """The difficulty the mined nonce must satisfy — matched to what check_block validates.
+    ``diff`` is an already-computed difficulty(node, db_handler)[0], to avoid recomputing it."""
     if node.is_regnet:
         return regnet.REGNET_DIFF - 8                 # mirrors mining_heavy3.check_block's regnet branch
-    from difficulty import difficulty
-    return int(difficulty(node, db_handler)[0])
+    if diff is None:
+        from difficulty import difficulty
+        diff = difficulty(node, db_handler)[0]
+    return int(diff)
 
 
 def mine_nonce(node, db_handler):
@@ -63,20 +67,21 @@ def mine_nonce(node, db_handler):
         return None
     address = node.keys.address
     new_pow = _new_pow(node)
-    # Same winning condition the in-tree generator + the chain use: the difficulty's hex-prefix of the
-    # block hash must appear as a substring of the annealed hash. (check_block re-derives difficulty from
-    # diffme_heavy3, but mining to this proven condition produces blocks it accepts.)
+    # Cheap pre-filter: the difficulty's hex-prefix of the block hash must appear as a substring of the
+    # annealed hash. That proves only ~(diff - 8) bits, so a hit is then CONFIRMED with the exact consensus
+    # measure check_block applies (mining_heavy3.diffme_heavy3 >= the required difficulty) before it wins.
     if node.is_regnet:
         diff = regnet.REGNET_DIFF
     else:
         from difficulty import difficulty
         diff = difficulty(node, db_handler)[0]
+    required = _required_diff(node, db_handler, diff)
     diff_hex = max(1, int(math.floor((diff / 8) - 1)))
     target = blockhash[0:diff_hex]
     anneal = mining.anneal3 if node.heavy else mining.anneal3_regnet
     # doc/41: post-fork the PoW grinds a BARE nonce — the coinbase openfield is now free miner data and the
-    # state-root commitment rides in the public_key slot, so neither is part of the PoW pre-image. Pre-fork
-    # the mined value is the openfield = prefix(signal[+root]) + nonce, exactly as before.
+    # fork signal rides in the public_key slot, so neither is part of the PoW pre-image. Pre-fork the mined
+    # value is the openfield = prefix(signal) + nonce, exactly as before.
     prefix = "" if new_pow else _coinbase_prefix(node)
     attempts = 0
     while not node.IS_STOPPING:
@@ -85,7 +90,8 @@ def mine_nonce(node, db_handler):
             mined = prefix + ('%0x' % getrandbits(64))               # post-fork: bare nonce; pre-fork: prefix+nonce
             data = (address + mined + blockhash).encode("utf-8")
             raw = blake2b(data, digest_size=28).digest() if new_pow else sha224(data).digest()
-            if target in str(anneal(mining.MMAP, int.from_bytes(raw, 'big'))):
+            if target in str(anneal(mining.MMAP, int.from_bytes(raw, 'big'))) and \
+                    mining.diffme_heavy3(address, mined, blockhash, new_pow=new_pow) >= required:
                 return blockhash, mined
         if node.last_block_hash != blockhash:     # tip advanced while mining -> abandon, caller re-mines
             return None
@@ -108,9 +114,9 @@ def _build_block(node, mined):
     _post_fork = _fh is not None and (node.last_block + 1) >= _fh
     if _post_fork:
         # doc/41: the coinbase is PoW-authorized (never signed). The freed signature slot carries the PoW
-        # NONCE and the freed public_key slot the "vmsr"<root>[+signal] commitment; operation+openfield are
-        # left empty (free-form miner data, no longer holding consensus payloads). _coinbase_prefix builds
-        # the same signal[+state-root] string as before — it now rides in the public_key slot, not openfield.
+        # NONCE and the freed public_key slot the optional "hf2" fork signal (or ""); operation+openfield
+        # are left empty (free-form miner data, no longer holding consensus payloads). _coinbase_prefix builds
+        # the same signal string as before — it now rides in the public_key slot, not the openfield.
         block_send.append((str(ts), str(addr[:56]), str(addr[:56]), '%.8f' % 0.0,
                            str(mined), str(_coinbase_prefix(node)), "", ""))   # the coinbase (doc/41)
     else:

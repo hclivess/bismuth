@@ -132,8 +132,10 @@ def setup_net_type(node):
                     f"Status: hf2 activation height {_pin} taken from the operator pin and persisted")
     except SystemExit:
         raise
-    except Exception:
-        node.fork_height = None
+    except Exception as e:
+        # an unreadable pin (or a failed persist) must not silently mean "pre-fork rules" on a post-fork chain
+        node.logger.app_log.error(f"FATAL: cannot establish the hf2 activation height: {e!r}")
+        sys.exit(1)
 
 
 def open_ledger(node):

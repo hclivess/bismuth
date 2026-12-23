@@ -20,8 +20,9 @@ import wallet_helpers
 # Max base64 lengths for a tx's signature / public-key fields (anti-DoS bounds applied at mempool admission
 # and tx parsing). Originally 684 / 1068 — sized for RSA (512-byte sig, PEM pubkey). Raised to fit the
 # largest post-quantum signer, ML-DSA-87 (doc/20): sig 4627 B -> ~6172 b64, pubkey 2592 B -> ~3456 b64.
-# Inert for every pre-existing scheme (RSA/ECDSA/ED25519/secp256r1/multisig fields are all well under the
-# old caps, so a higher bound never changes how they parse); it only lets the larger ML-DSA fields through.
+# NOT a malleability guard: the cap bounds size only. Signature uniqueness comes from the canonical-encoding
+# check (sigbytes.is_canonical_wire_signature — mempool at all heights, blocks post-fork) plus, post-fork,
+# the content-txid dedup. Post-fork an over-cap field is rejected; pre-fork blocks keep the frozen truncation.
 MAX_TX_SIGNATURE_LEN = 8192
 MAX_TX_PUBKEY_LEN = 4096
 
@@ -29,7 +30,7 @@ MAX_TX_PUBKEY_LEN = 4096
 # wire slots are free, unauthenticated miner data — and the mining-header slots are hashed into the consensus
 # block hash under a u8 length prefix (bismuth_serialize._v2_tx_bytes). Bound them at validation so a
 # malformed/oversized coinbase is rejected cleanly rather than (a) overflowing that u8 prefix (nonce /
-# state-root commitment) or (b) ballooning the fee-free operation/openfield into an unbounded block-size DoS
+# fork-signal commitment) or (b) ballooning the fee-free operation/openfield into an unbounded block-size DoS
 # (a valid block's coinbase free-fields are not covered by the PoW, so anyone can re-pad and rebroadcast it).
 # Honest coinbases are tiny — nonce ~16 B, commitment ~70 B, operation/openfield empty — so these never bite
 # a legitimate block; they only cap abuse. u8-safe slot cap = 255; free-form fields kept generous but bounded.
@@ -88,7 +89,8 @@ def format_raw_tx(raw: list, fork_height=None) -> dict:
     # computed over — NOT the stored representation, which is integer units in the post-fork block store
     # (amounts.ledger_value normalises both storage modes back to the signed Decimal). Pre-fork rows (or
     # callers without a fork_height) keep the legacy signature[:56] slice, byte-for-byte unchanged.
-    if fork_height is not None and raw[0] is not None and int(raw[0]) >= int(fork_height):
+    import fork as _fork      # lazy: fork imports block_store; keep essentials' import graph unchanged
+    if _fork.is_post_fork(fork_height, raw[0]):
         # Stage 2 (doc/29): the canonical post-fork txid is over the BINARY pre-image (integer units +
         # centisecond timestamp), not the legacy '%.8f'/'%.2f' string buffer. tx_id_v2_s normalises the
         # canonical decimal strings to ints, so it is storage-mode agnostic and matches what consensus signs.
@@ -272,7 +274,10 @@ def immature_coinbase(address, validate_height, store, maturity, app_log=None):
 def fee_calculate(openfield: str, operation: str = '', block: int = 0,
                   base_fee=None) -> Decimal:
     # base_fee: the post-fork DYNAMIC base fee (fee_dynamics); None -> the static BASE_FEE (pre-fork, and
-    # any caller that doesn't supply it).
+    # any caller that doesn't supply it). ``block`` is IGNORED (kept only so legacy positional callers such
+    # as balances.py keep working); the fee depends on the fields and base_fee alone. Consensus: the
+    # openfield is charged per CHARACTER and `operation` is free (only "token:issue" adds a surcharge) at
+    # every height — doc/18/doc/41 specify no operation byte fee, so none is charged.
     base = BASE_FEE if base_fee is None else Decimal(base_fee)
     fee = base + (Decimal(len(openfield)) / DECIMAL_HUNDRED_THOUSAND)
 
@@ -290,5 +295,8 @@ def fee_calculate(openfield: str, operation: str = '', block: int = 0,
 
 
 def is_sequence(arg) -> bool:
-    # TODO: hard to read compound condition.
-    return not hasattr(arg, "strip") and hasattr(arg, "__getitem__") or hasattr(arg, "__iter__")
+    """True for list/tuple-like containers; False for str/bytes and mappings. (The old
+    ``not strip and getitem or iter`` precedence bug returned True for str and dict.)"""
+    if isinstance(arg, (str, bytes, bytearray, dict)) or hasattr(arg, "strip") or hasattr(arg, "keys"):
+        return False
+    return hasattr(arg, "__getitem__") and hasattr(arg, "__iter__")

@@ -112,8 +112,8 @@ class BismuthPlugin:
         teardown()        at unload/shutdown — close stores.
 
     Query surface (optional):
-        peer_commands()   {command_str: handler(data, socket)} — extra wire-protocol commands.
-        rest_routes()     {(method, (seg, ...)): handler(query_dict) -> json} — extra REST endpoints.
+        peer_commands()   {command_str: handler(data, socket)} — extra wire-protocol commands, behind the
+                          node's per-command allow-list.
 
     Every method has a safe default, so a minimal plugin overrides only what it uses. NONE of these may touch
     consensus: ``on_block`` runs AFTER a block is committed and only updates the plugin's own store.
@@ -145,9 +145,4 @@ class BismuthPlugin:
         """Extra wire-protocol commands: ``{command_str: handler(data, socket)}``. The handler owns the
         socket (``connections.receive`` / ``send``), exactly like a legacy ``filter_extra_commands_prefixes``
         callback."""
-        return {}
-
-    def rest_routes(self) -> dict:
-        """Extra REST endpoints: ``{(method, (segment, ...)): handler(query_dict) -> json-able}``. A trailing
-        ``"*"`` segment is a wildcard capturing the rest of the path (e.g. ``("token", "*")`` -> /api/token/x)."""
         return {}

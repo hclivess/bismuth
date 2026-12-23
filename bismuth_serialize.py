@@ -15,9 +15,8 @@ from decimal import Decimal
 
 __version__ = "0.0.1"
 
-# Canonical per-transaction field order (8 fields), as stored and as fed into the block hash.
-TX_FIELDS = ("timestamp", "address", "recipient", "amount",
-             "signature", "public_key", "operation", "openfield")
+# Per-transaction field order (8 fields), as stored and as fed into the block hash:
+# (timestamp, address, recipient, amount, signature, public_key, operation, openfield).
 
 
 def signature_buffer(timestamp, address, recipient, amount, operation, openfield) -> bytes:
@@ -42,8 +41,9 @@ def tx_id(timestamp, address, recipient, amount, operation, openfield) -> str:
 
 
 def signed_message(txid_hex: str) -> bytes:
-    """Post-hf2 the signature signs the txid itself (Ethereum-shape: sign a 32-byte content hash). This
-    returns the 32 raw bytes of the hex txid that a single-sig secp256k1 signer signs / is recovered over."""
+    """Post-hf2 a single-sig secp256k1 signature signs the txid itself (Ethereum-shape: sign a 32-byte
+    content hash); every other scheme keeps signing the legacy ``signature_buffer``. This returns the 32 raw
+    bytes of the hex txid that a single-sig secp256k1 signer signs / is recovered over."""
     return bytes.fromhex(txid_hex)
 
 
@@ -69,8 +69,6 @@ V2_VERSION = 0x02         # so a v2 and a legacy pre-image can never alias even 
                           # v0x02 (doc/41): operation/openfield are omit-when-empty (FLAGS byte) and the
                           # coinbase carries its mining header in the freed sig/pubkey slots. v0x01 never
                           # activated on mainnet (staged), so bumping the layout here is not live-consensus.
-V2_OPENFIELD_MAX = 100000  # legacy/mempool anti-DoS bound for NON-coinbase txs; the post-fork coinbase
-                           # openfield is uncapped free-form miner data (doc/41). u32 length prefix.
 
 # doc/41 free-form (operation, openfield) flag bits — shared by the signing and block-hash pre-images.
 V2_F_OPERATION = 0x01
@@ -111,8 +109,9 @@ def _v2_opof(operation, openfield) -> bytes:
 
 
 def signature_buffer_v2(timestamp_cs, address, recipient, amount_units, operation, openfield) -> bytes:
-    """Post-hf2 canonical BINARY transaction pre-image (doc/29 §2.A): the exact bytes a post-fork
-    signature signs and ``tx_id_v2`` hashes. ``timestamp_cs`` = integer centiseconds (preserves the
+    """Post-hf2 canonical BINARY transaction pre-image (doc/29 §2.A): the exact bytes ``tx_id_v2`` hashes
+    into the content txid. Only a single-sig secp256k1 signature signs that txid post-fork; RSA / ED25519 /
+    ML-DSA / multisig keep signing the legacy ``signature_buffer``. ``timestamp_cs`` = integer centiseconds (preserves the
     legacy '%.2f' precision), ``amount_units`` = integer atomic units (1 BIS = 1e8). Deterministic,
     little-endian, length-prefixed; signature/public_key excluded. Layout (doc/41):
     MAGIC u8 | VERSION u8 | ts_cs u64 | amount u64 | addr(lp u8) | recip(lp u8) | FLAGS u8 | [op(lp u32)] | [of(lp u32)]
@@ -150,9 +149,10 @@ def _v2_tx_bytes(tx, is_coinbase=False) -> bytes:
 
     hf2 §2.C / doc/41 COINBASE: the last tx (``is_coinbase``) is PoW-authorized, never signed, so its
     signature + public_key wire slots are repurposed as the MINING HEADER and committed here — slot[4] =
-    PoW nonce, slot[5] = mining commitment ("vmsr"<root>[+"hf2" vote], doc/19+doc/41). Both are
-    u8-length-prefixed and HASHED, so neither the nonce nor the state-root commitment can be ground/forged.
-    This frees operation+openfield to be free-form, optional, uncapped miner data (omit-when-empty via
+    PoW nonce, slot[5] = mining commitment (the optional "hf2" fork-readiness vote, doc/41). Both are
+    u8-length-prefixed and committed to the block hash, so a relayer cannot alter them without changing the
+    hash. (The PoW itself binds only the miner address, nonce and previous hash — NOT the commitment or the
+    free fields — so they are integrity-protected by the hash, not "unforgeable" by the PoW.) This frees operation+openfield to be free-form, optional, uncapped miner data (omit-when-empty via
     _v2_opof). (Pre-fork uses the frozen legacy block_hash, so this only affects post-fork.)"""
     head = (_v2_ts_cs(tx[0]).to_bytes(8, "little")
             + _v2_units(tx[3]).to_bytes(8, "little")
@@ -182,7 +182,8 @@ def block_hash_v2(transaction_list_converted, previous_hash: str) -> str:
     than the legacy repr (explicit lengths -> two implementations can't diverge on quoting/escaping).
     previous_hash: a 64-hex post-fork parent is taken as raw bytes; the FIRST post-fork block's parent is
     the last pre-fork 56-hex sha224 hash -> encoded as UTF-8 (one-time boundary case).
-    The LAST tx is the coinbase (§2.C): its signature + public_key are omitted from the pre-image."""
+    The LAST tx is the coinbase (doc/41): its signature + public_key slots carry the mining header (nonce,
+    commitment) and ARE hashed, u8-length-prefixed (see _v2_tx_bytes)."""
     n = len(transaction_list_converted)
     pre = n.to_bytes(4, "little")
     for i, tx in enumerate(transaction_list_converted):
@@ -199,6 +200,8 @@ def block_hash_v2(transaction_list_converted, previous_hash: str) -> str:
 
 
 # --- fork-aware dispatchers: legacy below fork_height (byte-identical), v2 at/after (doc/29 §4) ---------
+# The inline gate below is exactly fork.is_post_fork(fork_height, height); spelled out here so this frozen
+# module stays dependency-free (fork imports the block store).
 def block_hash_at(height, fork_height, transaction_list_converted, previous_hash: str) -> str:
     """Select the block-hash encoding by the DESTINATION block height. fork_height None or height below it
     -> the frozen legacy sha224 form (pre-fork byte-identity); at/after -> block_hash_v2."""

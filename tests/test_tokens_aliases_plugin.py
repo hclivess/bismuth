@@ -98,13 +98,9 @@ def test_on_block_projects_token_lifecycle(tmp_path):
     assert ti.token_balance("tokx", "A") == 600000
     assert ti.token_balance("tokx", "B") == 400000
 
-    # the plugin's OWN REST routes serve the explorer endpoints
-    routes = p.rest_routes()
-    tokens = routes[("GET", ("tokens",))](["tokens"], {})
-    assert tokens["tokens"][0]["token"] == "tokx"
-    detail = routes[("GET", ("token", "*"))](["token", "tokx"], {})
+    detail = ti.token_detail("tokx", 200, 0)
     assert detail["supply"] == 1000000
-    assert routes[("GET", ("token", "*"))](["token", "nope"], {}) is None   # -> 404 at the router
+    assert ti.token_detail("nope", 200, 0) is None
 
     # peer commands are registered
     assert set(p.peer_commands()) == {"tokensget", "aliasget", "aliasesget", "addfromalias"}
@@ -246,4 +242,26 @@ def test_alias_self_transfer_is_noop(tmp_path):
     assert ti.alias_owner("alice") == "ALICE"
     p.on_block(4, [_row(4, "ALICE", "ALICE", "s2", "alias:transfer", "ALICE:alice")])   # self-transfer
     assert ti.alias_owner("alice") == "ALICE"         # unchanged
+    p.teardown()
+
+
+def test_backfill_advances_anchors_and_heals_a_store_ahead_of_the_ledger(tmp_path):
+    ctx = _ctx(tmp_path)
+    _commit(ctx, {
+        5: [_row(5, "A", "A", "s_issue", "token:issue", "tokx:1000000")],
+        8: [_row(8, "A", "B", "s_t1", "token:transfer", "tokx:400000")],
+        12: [],
+    })
+    p = _load_plugin()
+    p.setup(ctx)
+    p.backfill()
+    ti = p.services()["token_index"]
+    # anchors reach the scanned tip, not just the last op height: a restart does not rescan blocks 9..12
+    assert ti.token_anchor() == 12 and ti.alias_anchor() == 12
+    # the ledger loses blocks 8..12 but the plugin store's rollback never landed (crash between commits)
+    ctx.ledger.rollback(7)
+    p.backfill()
+    assert ti.token_balance("tokx", "A") == 1000000   # the orphaned transfer at 8 is undone
+    assert ti.token_balance("tokx", "B") == 0
+    assert ti.indexed_height() == 7
     p.teardown()

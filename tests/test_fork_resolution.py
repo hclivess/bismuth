@@ -302,6 +302,7 @@ class _Logger:
 class _Plugins:
     def execute_filter_hook(self, name, d): return d
     def execute_action_hook(self, name, d): pass
+    def dispatch_rollback(self, height): pass
 
 
 class _Peers:
@@ -567,3 +568,22 @@ def test_skips_when_a_digest_is_in_progress(harness):
         assert r["state"] == fr.UNKNOWN and not p.hits    # no probes while our tip is in flux
     finally:
         node.db_lock.release()
+
+
+def test_no_rollback_when_our_tip_moved_during_the_measurement(harness, monkeypatch):
+    """The measurement runs without db_lock: if another peer thread extends our chain while the branch is
+    fetched, the measured tip is stale — rolling back to the ancestor would drop blocks the held branch never
+    beat. Under the lock the tip is re-read and the reorg is skipped."""
+    node, db, p, ours, theirs = harness(our_n=100, their_n=101, common_to=97)
+    orig = fr.fetch_branch
+
+    def fetch_then_we_advance(*a, **k):
+        out = orig(*a, **k)
+        for h in (101, 102, 103):                      # a digest on another thread lands meanwhile
+            db.chain[h] = ("x%d" % h, [])
+        return out
+    monkeypatch.setattr(fr, "fetch_branch", fetch_then_we_advance)
+    r = _call(node, db, p, ours[100][0], 101)
+    assert r["rolled"] is False and "moved" in r["reason"]
+    assert [c for c in db.calls if c[0] == "rollback_under"] == []
+    assert max(db.chain) == 103 and db.chain[98][0] == ours[98][0]

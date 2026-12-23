@@ -6,9 +6,9 @@
 rejects duplicates, validates the proof of work against the required
 difficulty, sorts and validates the block's transactions, computes balances and
 fees, applies the mining reward, commits the block atomically to the LMDB ledger
-(one transaction: rows, difficulty and every index), removes spent transactions from the mempool and runs the
-post-block hooks (e.g. alias/token/staking indexers). Errors trigger rollback
-and cleanup. This module decides what is and isn't a valid block, so any change
+(one transaction: rows, difficulty and every index), and only AFTER the commit removes the included
+transactions from the mempool and runs the post-block plugin hooks (e.g. the tokens/aliases indexer), so
+neither can observe a block that is later rejected. Errors trigger rollback and cleanup. This module decides what is and isn't a valid block, so any change
 here is consensus-affecting.
 """
 
@@ -22,16 +22,19 @@ from typing import List, Any, Tuple
 import amounts
 import bismuth_serialize
 import essentials
+import fee_dynamics
+import fork as fork_mod
 import mempool as mp
 import mining_heavy3
 import validation_exceptions
 from difficulty import difficulty
 from essentials import checkpoint_set, immature_coinbase
-from fork import Fork
+from fork import Fork, is_post_fork
+from polysign.signerfactory import SignerFactory
 
 # Block/tx data model (value objects + consensus quantizers) lives in digest_tx; this module keeps
 # the BlockProcessor engine and the digest_block orchestration.
-from digest_tx import quantize_two, quantize_eight, Transaction, MinerTransaction, Block
+from digest_tx import quantize_two, quantize_eight, Transaction, MinerTransaction, Block, wire_fields_strict_utf8
 
 fork = Fork()
 
@@ -60,41 +63,39 @@ class BlockProcessor:
                     raise ValueError("Rolling back chain due to old fork data")
 
     def check_duplicate_signatures(self, block: list, block_instance: Block) -> None:
-        """Reject a block that replays a transaction already in the CONFIRMED chain."""
+        """Reject a block that replays a transaction already in the CONFIRMED chain (or twice in itself)."""
         # Replay protection reads the CONFIRMED chain only — heights [0, block_height_new - 1].
         confirmed_tip = block_instance.block_height_new - 1
         signature_list = []
         txid_list = []
         store = self.db_handler.store
-
+        node = self.node
         # Post-fork every tx also has a content txid (doc/29): dedup keys on it too (audit M-3/M-4 — two
         # entries can share a txid while carrying different signatures). Pre-fork txs are signature-deduped.
-        node = self.node
-        post_fork = (getattr(node, "fork_height", None) is not None
-                     and block_instance.block_height_new >= node.fork_height)
+        post_fork = is_post_fork(getattr(node, "fork_height", None), block_instance.block_height_new)
+        # Post-fork, dedup runs over the CANONICAL converted tuples (the exact strings that are signed, stored
+        # and txid-indexed by commit_block -> block_store.txid_of), never the raw wire fields: a raw float
+        # timestamp such as 1700000000.865 rounds differently through str() than through the consensus
+        # quantize_two(Decimal(float)), which made the dedup txid disagree with the indexed one (A3).
+        # Pre-fork keeps the raw wire fields, byte-for-byte as before.
+        entries = block_instance.transaction_list_converted if post_fork else block
 
         n_tx = block_instance.tx_count
-        for idx, entry in enumerate(block):
+        for idx, entry in enumerate(entries):
             entry_signature = entry[4]
-            # hf2 §2.C: the coinbase (last tx) is sig-less post-fork. It is authorized by PoW + the reward
-            # formula, and PoW (over the parent hash) makes it per-block unique, so it cannot be replayed —
-            # skip the empty-signature reject AND the signature-replay checks for it. (Keep its empty slot in
-            # signature_list so the in-block tx-count check stays correct; only the coinbase may be empty,
-            # because a NON-coinbase empty signature is still rejected below.)
-            is_coinbase = post_fork and (idx == n_tx - 1)
+            txid = None
+            if post_fork:
+                txid = bismuth_serialize.tx_id_at(
+                    block_instance.block_height_new, node.fork_height,
+                    str(entry[0]), str(entry[1]), str(entry[2]), str(entry[3]), str(entry[6]), str(entry[7]))
+                txid_list.append(txid)
 
-            # doc/41: the post-fork coinbase's signature slot now carries the PoW NONCE (not a signature)
-            # and its public_key slot the state-root commitment. It is authorized by PoW + the reward
-            # formula, so it is NEVER signature-verified or replay-checked — whether that slot is empty
-            # (pre-doc/41 compact form) or holds the nonce. Handle it first; a NON-coinbase empty signature
-            # is still rejected below. (Keep the coinbase slot in signature_list for the tx-count check.)
-            if is_coinbase:
+            # doc/41: the post-fork coinbase (last tx) carries the PoW nonce in its signature slot and the
+            # fork-signal commitment in its public_key slot. It is authorized by PoW + the reward formula,
+            # never signature-verified or replay-checked. Keep its slot in signature_list so the in-block
+            # tx-count check stays correct; a NON-coinbase empty signature is still rejected below.
+            if post_fork and idx == n_tx - 1:
                 signature_list.append(entry_signature)
-                if post_fork:
-                    txid_list.append(bismuth_serialize.tx_id_at(
-                        block_instance.block_height_new, node.fork_height,
-                        str(entry[0]), str(entry[1]), str(entry[2]), str(entry[3]),
-                        str(entry[6]), str(entry[7])))
                 continue
 
             if not entry_signature:
@@ -105,10 +106,6 @@ class BlockProcessor:
             sig_seen = store.signature_exists(entry_signature, confirmed_tip)
 
             if post_fork:
-                txid = bismuth_serialize.tx_id_at(
-                    block_instance.block_height_new, node.fork_height,
-                    str(entry[0]), str(entry[1]), str(entry[2]), str(entry[3]), str(entry[6]), str(entry[7]))
-                txid_list.append(txid)
                 _th = store.txid_height(txid)
                 if _th is not None and _th <= confirmed_tip:
                     raise ValueError(f"Transaction {txid[:12]} already in ledger (txid)")
@@ -147,6 +144,14 @@ class BlockProcessor:
 
             if potential_miner_tx:
                 miner_tx = potential_miner_tx
+
+            # A4(d): every converted field must strictly encode as UTF-8. These are the exact strings
+            # commit_block stores (msgpack / the LMDB index keys encode them strictly), so a block carrying
+            # e.g. a lone surrogate ("\ud800") passes the signature (repr-escaped pre-image) and the block
+            # hash, then crashes the commit. Such a block can never have been committed at ANY height, so
+            # rejecting it here, before the hash/PoW/hooks, changes no accept/reject outcome of history.
+            if not wire_fields_strict_utf8(tx.to_tuple()):
+                raise ValueError(f"transaction {tx_index} carries a field that is not valid UTF-8")
 
             # Validate transaction (pass the height it's being validated into, for the hf2 signature gate).
             # doc/30 from-genesis sync: below assume_valid_height skip the expensive sig re-verify; and a
@@ -196,9 +201,10 @@ class BlockProcessor:
         """Process transactions and validate balances."""
         fees_block = []
         balances = {}  # Cache for multiple tx from same address
+        _post_fork = is_post_fork(getattr(self.node, "fork_height", None), block_instance.block_height_new)
 
         # Calculate oldest possible transaction time
-        if block_instance.block_height_new >= 1450000:
+        if block_instance.block_height_new >= fork.POW_FORK:
             oldest_possible_tx = miner_tx.q_block_timestamp - 60 * 60 * 2
         else:
             oldest_possible_tx = miner_tx.q_block_timestamp - 60 * 60 * 24
@@ -223,16 +229,16 @@ class BlockProcessor:
             db_signature = str(transaction[4])[:essentials.MAX_TX_SIGNATURE_LEN]
             db_public_key_b64encoded = str(transaction[5])[:essentials.MAX_TX_PUBKEY_LEN]
             # hf2: operation/openfield are uncapped post-fork (doc/41, generalized). Pre-fork they stay within
-            # the legacy 30 / 100000 bounds. db_* feed the fee calc and the stored row, not the post-fork
-            # consensus hash (which is built from the raw tuple).
-            _post_fork = (getattr(self.node, "fork_height", None) is not None
-                          and block_instance.block_height_new >= self.node.fork_height)
+            # the legacy 30 / 100000 bounds. Post-fork, over-length address/recipient/signature/public_key are
+            # REJECTED in Transaction.from_raw_transaction, so these slices are no-ops there and the stored row
+            # equals the converted tuple the block hash and txid are built from.
             db_operation = str(transaction[6]) if _post_fork else str(transaction[6])[:30]
             db_openfield = str(transaction[7]) if _post_fork else str(transaction[7])[:100000]
 
             # Calculate block debits and fees for address
             block_debit_address, block_fees_address = self._calculate_address_totals(
-                block, db_address, db_operation, db_openfield
+                block_instance.transaction_list_converted if _post_fork else block,
+                db_address, db_operation, db_openfield, post_fork=_post_fork
             )
 
             # Process mining transaction
@@ -250,7 +256,7 @@ class BlockProcessor:
             else:
                 # Regular transaction
                 reward = 0
-                fee = essentials.fee_calculate(db_openfield, db_operation, self.node.last_block,
+                fee = essentials.fee_calculate(db_openfield, db_operation,
                                                base_fee=getattr(self.node, "base_fee", None))
                 fees_block.append(quantize_eight(fee))
 
@@ -273,25 +279,27 @@ class BlockProcessor:
                 str(db_operation), str(db_openfield)
             ))
 
-            # Remove from mempool if present
-            self._remove_from_mempool(db_signature)
-
         return fees_block
 
-    def _calculate_address_totals(self, block: list, address: str, operation: str, openfield: str) -> Tuple[
-        Decimal, Decimal]:
-        """Calculate total debits and fees for an address in the block."""
+    def _calculate_address_totals(self, block: list, address: str, operation: str, openfield: str,
+                                  post_fork: bool = False) -> Tuple[Decimal, Decimal]:
+        """Calculate total debits and fees for an address in the block.
+
+        Pre-fork ``block`` is the RAW wire list and the comparison is byte-for-byte the historical one.
+        Post-fork (A1) ``block`` is the CANONICAL converted tuple list — the same address strings that were
+        signature-verified and are stored — so a wire address that differs from its stored form can never
+        escape the debit sum (over-length fields are also rejected outright post-fork)."""
         block_debit_address = Decimal(0)
         block_fees_address = Decimal(0)
+        last = len(block) - 1
 
-        for x in block:
+        for i, x in enumerate(block):
             if x[1] == address:
                 block_debit_address = quantize_eight(block_debit_address + Decimal(x[3]))
 
-                # Exclude mining tx from fees
-                if x != block[-1]:
-                    fee = essentials.fee_calculate(x[7], x[6], self.node.last_block,
-                                                   base_fee=getattr(self.node, "base_fee", None))
+                # Exclude mining tx from fees (post-fork by position; pre-fork the legacy value comparison)
+                if (i != last) if post_fork else (x != block[-1]):
+                    fee = essentials.fee_calculate(x[7], x[6], base_fee=getattr(self.node, "base_fee", None))
                     block_fees_address = quantize_eight(block_fees_address + Decimal(fee))
 
         return block_debit_address, block_fees_address
@@ -313,11 +321,10 @@ class BlockProcessor:
         # doc/42: post-fork a coinbase reward is unspendable until COINBASE_MATURITY blocks deep — carve the
         # immature reward slice out of the spendable balance (account-model maturity). Pre-fork: no carve-out
         # (immature = 0), so this is byte-identical below the fork.
-        _fh_mat = getattr(node, "fork_height", None)
         _immature = (immature_coinbase(address, _ovr_h, self.db_handler.store,
                                        essentials.coinbase_maturity(getattr(node, "is_regnet", False)),
                                        node.logger.app_log)
-                     if (_fh_mat is not None and _ovr_h >= _fh_mat) else Decimal(0))
+                     if is_post_fork(getattr(node, "fork_height", None), _ovr_h) else Decimal(0))
         _spendable = quantize_eight(balance_pre - _immature)
         # Spendable balance remaining after this address's cumulative block debit. BOTH the overspend check
         # (below) and the fee-affordability check must measure against _spendable, so immature coinbase reward
@@ -345,21 +352,37 @@ class BlockProcessor:
             validation_exceptions.note(node, _ovr_h, validation_exceptions.OVERSPEND,
                                        f"{address} fee shortfall (balance {balance}, fees {fees})")
 
-    def _remove_from_mempool(self, signature: str) -> None:
-        """Remove processed transaction from mempool."""
-        try:
-            mp.MEMPOOL.delete_transaction(signature)
-            self.node.logger.app_log.info(
-                f"Chain: Removed processed transaction {signature[:56]} from the mempool while digesting"
-            )
-        except:
-            pass  # Transaction not in local mempool
+    def check_sender_types(self, block_instance: Block) -> None:
+        """post-fork-only SENDER types (native multisig doc/23 §2; ML-DSA / secp256r1 doc/20) are base-layer
+        address types a pre-fork node does not understand. The per-tx signature itself is verified in
+        Transaction.validate (SignerFactory route); this is the hf2 TIMING gate — before activation an
+        upgraded node MUST NOT accept a spend FROM one of these that a pre-fork node rejects (chain-split
+        safety). Receiving INTO such an address is always fine. _t[2] is the sender (12-field stored row).
+        Runs before commit and before any hook. The mempool applies the same gate at admission."""
+        if is_post_fork(getattr(self.node, "fork_height", None), block_instance.block_height_new):
+            return
+        for _t in self.block_transactions:
+            if SignerFactory.address_is_post_fork_sender_type(str(_t[2])):
+                raise ValueError(
+                    f"post-fork-only sender type {str(_t[2])[:12]} at block {block_instance.block_height_new} "
+                    f"requires hf2 activation (fork_height {getattr(self.node, 'fork_height', None)})")
+
+    def remove_from_mempool(self) -> None:
+        """Drop this (committed) block's transactions from the mempool. Called only AFTER commit_block."""
+        pool = mp.MEMPOOL
+        if pool is None:
+            return
+        for row in self.block_transactions:
+            try:
+                pool.delete_transaction(row[5])
+            except Exception:
+                pass  # not in the local mempool
 
     def verify_proof_of_work(self, block_instance: Block, miner_tx: MinerTransaction,
                              tx: Transaction, diff: tuple) -> Any:
         """Verify the proof of work for the block."""
-        _ufh = getattr(self.node, "fork_height", None)
-        new_pow = _ufh is not None and block_instance.block_height_new >= _ufh   # blake2b Heavy3 from hf2 (doc/18-D, bundled)
+        # blake2b Heavy3 from hf2 (doc/18-D, bundled)
+        new_pow = is_post_fork(getattr(self.node, "fork_height", None), block_instance.block_height_new)
         # doc/41: post-fork the PoW nonce lives in the coinbase signature slot (nonce_v2); pre-fork it
         # rides in the openfield (nonce). Same gate as new_pow, so they switch together.
         nonce = miner_tx.nonce_v2 if new_pow else miner_tx.nonce
@@ -427,6 +450,7 @@ def digest_block(node, data, sdef, peer_ip, db_handler):
             node.logger.app_log.info(f"Chain: Waiting for mempool to unlock {peer_ip}")
 
         node.logger.app_log.warning(f"Chain: Digesting started from {peer_ip}")
+        started = time.time()
 
         # Log block size
         block_size = Decimal(sys.getsizeof(str(data))) / Decimal(1000000)
@@ -461,99 +485,146 @@ def digest_block(node, data, sdef, peer_ip, db_handler):
             handle_processing_error(node, db_handler, sdef, peer_ip, e)
 
         finally:
-            cleanup_after_processing(node, db_handler, peer_ip)
+            cleanup_after_processing(node, db_handler, peer_ip, started)
 
     else:
         node.logger.app_log.warning(f"Chain: Skipping processing from {peer_ip}, someone delivered data faster")
         node.plugin_manager.execute_action_hook('digestblock', {'failed': "skipped", 'ip': peer_ip})
 
 
+_UNSET = object()
+
+
+def update_fork_height(node, db_handler) -> None:
+    """Derive / maintain the hf2 activation height (ONE fork: every hf2 rule gates on node.fork_height).
+
+    Runs at the top of every block, BEFORE it is validated, against CONFIRMED history only (node.last_block):
+    the rules a block is judged under derive from the chain below it, so a node restarting past activation
+    with a lost sidecar re-derives the height before judging (or mining against) anything.
+
+    * Not locked: the node's first digest runs the forward scan, RESUMING from the checkpoint persisted in
+      the lock-in sidecar (A7 — a hash-verified (height, run) pair a margin below the tip), so a restart no
+      longer rescans the whole chain; afterwards each block is the O(window) trailing check, and the
+      checkpoint is refreshed every SCAN_CHECKPOINT_EVERY blocks. The result is identical to a from-genesis
+      scan (the checkpoint's block hash chains its entire prefix; a stale one falls back to the full scan).
+    * Locked from the chain: the lock-in height (the block that closed the window) is persisted with it. If
+      a rollback removed that block (tip < lock-in, A8) the lock is no longer supported by the chain, so it
+      is dropped and re-derived from the current chain — the same pure function a fresh node computes. A
+      height that came from an operator pin (no recorded lock-in) is authoritative and never dropped.
+    """
+    tip = node.last_block
+    ledger_path = getattr(node, "ledger_path", None)
+    fh = getattr(node, "fork_height", None)
+    if fh is not None:
+        lock_in = getattr(node, "_fork_lockin", _UNSET)
+        if lock_in is _UNSET:
+            lock_in = fork_mod.load_lockin_height(ledger_path, "hf2") if ledger_path else None
+            node._fork_lockin = lock_in
+        if lock_in is None or tip is None or int(tip) >= int(lock_in):
+            return
+        node.logger.app_log.warning(
+            f"Status: chain rolled back to {tip}, below the hf2 lock-in block {lock_in} — the lock "
+            f"(activation {fh}) is no longer supported by the chain; re-deriving it")
+        if ledger_path:
+            fork_mod.clear_locked_height(ledger_path, "hf2")
+        node.fork_height = None
+        node._fork_lockin = None
+        node._fork_caught_up = False
+
+    rd = fork_mod.db_fork_signal_reader(db_handler)
+    w = getattr(node, "fork_window", fork_mod.FORK2_WINDOW)
+    b = getattr(node, "fork_boundary", fork_mod.FORK2_BOUNDARY)
+    u = getattr(node, "fork_bury", fork_mod.FORK2_BURY)
+    lock_in = None
+    state = getattr(node, "_fork_scan_state", _UNSET)
+    if state is _UNSET:
+        state = fork_mod.load_scan_state(ledger_path, "hf2") if ledger_path else None
+    full = not getattr(node, "_fork_caught_up", False)
+    if not full and fork_mod.lockin_at_tip(rd, tip, w, b, u) is not None:
+        lock_in = int(tip)
+    elif full or (tip is not None and int(tip) - (int(state["h"]) if state else 0)
+                  >= fork_mod.SCAN_CHECKPOINT_MARGIN + fork_mod.SCAN_CHECKPOINT_EVERY):
+        lock_in, new_state = fork_mod.resume_lockin_scan(rd, fork_mod.db_block_hash_reader(db_handler),
+                                                         tip, state, w)
+        if new_state != state and ledger_path:
+            fork_mod.save_scan_state(ledger_path, "hf2", new_state)
+        state = new_state
+    node._fork_scan_state = state
+    node._fork_caught_up = True
+    if lock_in is not None:
+        fh = fork_mod.next_fork_boundary(lock_in + u, b)
+        node.fork_height = fh
+        node._fork_lockin = lock_in
+        if ledger_path:
+            fork_mod.save_locked_height(ledger_path, "hf2", fh, lock_in=lock_in)
+        node.logger.app_log.warning(f"Status: hf2 activation height locked at {fh} (lock-in block {lock_in})")
+
+
+def sync_mempool_fork_view(node, db_handler) -> None:
+    """Mirror the digester's hf2 view into the mempool and, when the rules for the NEXT block flip (the
+    chain reaches fork_height - 1, or a lock is dropped by a deep rollback), re-admit the whole pool under
+    the new rules (A4c). Txs admitted under pre-fork rules (e.g. secp256k1 signed over the legacy buffer)
+    would otherwise sit in the pool and wedge every post-fork block template. Cheap: one comparison per
+    block; the revalidation itself runs at most at the fork crossing."""
+    pool = mp.MEMPOOL
+    if pool is None:
+        return
+    try:
+        pool.fork_height = getattr(node, "fork_height", None)
+        pool.pk_registry = getattr(node, "pk_registry", None)   # doc/40 pubkey-by-reference
+        view = is_post_fork(pool.fork_height, (node.last_block or 0) + 1)
+        prev = getattr(node, "_mempool_post_fork_view", False)
+        node._mempool_post_fork_view = view
+        if view != prev:
+            node.logger.app_log.warning(f"Mempool: hf2 rules flipped (post_fork={view}) — revalidating the pool")
+            pool.revalidate(ledger=db_handler)
+    except Exception as e:
+        node.logger.app_log.warning(f"Mempool: fork-view sync failed: {type(e).__name__}: {e}")
+
+
 def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
     """Process the block data and return the last block hash."""
-    block_count = len(data)
-
     for block in data:
         if node.IS_STOPPING:
             node.logger.app_log.warning("Process_blocks aborted, node is stopping")
             return node.last_block_hash
 
-        # hf2 activation height (ONE fork: serialization/rewards/LWMA/fees AND the blake2b PoW all gate
-        # on it): derive ONCE from the on-chain signal, then cache + persist so the gated switches flip
-        # deterministically network-wide. Runs BEFORE this block is validated, against CONFIRMED history
-        # only (node.last_block): the rules an incoming block is judged under must derive from the chain
-        # BELOW it. This ordering makes a lost sidecar self-healing — a node restarting on a chain
-        # already past activation re-derives the height here before judging (or mining against)
-        # anything, instead of wrongly validating the first post-restart block in the pre-fork era and
-        # only then noticing. The activation height itself is unchanged by the ordering: it is a pure
-        # function of which height closes the first all-signalled window in confirmed history. Hot-path
-        # cost: on the node's FIRST digest we run one full forward scan (catches a resync/restart that
-        # lands PAST a completed window); every block after that is the O(window) trailing check
-        # (fork.lockin_at_tip) — cheap when unsignalled. The persisted sidecar (loaded at startup)
-        # remains the authority across restarts when present.
         try:
-            import fork as _fork
-            if getattr(node, "fork_height", None) is None:
-                _h = node.last_block
-                _first_scan = not getattr(node, "_fork_caught_up", False)
-                _rd = _fork.db_fork_signal_reader(db_handler)
-                _w = getattr(node, "fork_window", _fork.FORK2_WINDOW)
-                _b = getattr(node, "fork_boundary", _fork.FORK2_BOUNDARY)
-                _u = getattr(node, "fork_bury", _fork.FORK2_BURY)
-                _fh = (_fork.dynamic_fork_height(_rd, _h, _w, _b, _u) if _first_scan
-                       else _fork.lockin_at_tip(_rd, _h, _w, _b, _u))
-                if _fh is not None:
-                    node.fork_height = _fh
-                    _fork.save_locked_height(node.ledger_path, "hf2", _fh)
-                    node.logger.app_log.warning(f"Status: hf2 activation height locked at {_fh}")
-            node._fork_caught_up = True   # the one-time full forward scan is done; go incremental
+            update_fork_height(node, db_handler)
         except Exception as e:
-            # rare (a real bug, not the no-signal case which returns None) — but a SILENT failure here
-            # means the fork never activates and the VM/LWMA gates stay inert with no explanation.
+            # rare (a real bug, not the no-signal case) — but a SILENT failure here would mean the fork
+            # never activates with no explanation.
             node.logger.app_log.warning(f"fork-height detection failed: {type(e).__name__}: {e}")
-        # Keep the mempool's fork view in sync so it admits post-fork-signed txs (recoverable, no pubkey)
-        # and rejects pre-fork-signed ones aimed at a post-fork block. The digester stays the authority.
-        try:
-            if mp.MEMPOOL is not None:
-                mp.MEMPOOL.fork_height = node.fork_height
-                mp.MEMPOOL.pk_registry = getattr(node, "pk_registry", None)   # doc/40 pubkey-by-reference
-        except Exception:
-            pass
+        # Keep the mempool's fork view in sync so it admits post-fork-signed txs and rejects pre-fork-signed
+        # ones aimed at a post-fork block. The digester stays the authority.
+        sync_mempool_fork_view(node, db_handler)
 
         # Create block instance
         block_instance = Block(node)
         block_instance.tx_count = len(block)
-        block_instance.block_count = block_count
 
         # Check fork reward
         processor.check_fork_reward(block_instance)
 
-        # post-fork DYNAMIC base fee (fee_dynamics, doc/17): computed ONCE per block from recent demand;
-        # the per-tx fee checks in sort_and_validate read node.base_fee. Pre-fork it's the static BASE_FEE,
-        # so historical fees are unchanged. Deterministic (a pure function of the recent chain).
-        _bff = getattr(node, "fork_height", None)
-        node.fee_post_fork = _bff is not None and (node.last_block + 1) >= _bff
+        # post-fork DYNAMIC base fee (fee_dynamics, doc/18 §F): computed ONCE per block from recent demand;
+        # the per-tx fee checks read node.base_fee. Pre-fork it's the static BASE_FEE, so historical fees
+        # are unchanged. Deterministic (a pure function of the recent chain).
+        node.fee_post_fork = is_post_fork(getattr(node, "fork_height", None), node.last_block + 1)
         if node.fee_post_fork:
-            import fee_dynamics
-            # congestion = block WEIGHT (tx count + openfield bytes // W_UNIT), so large RingCT/VM txs price
-            # in their real footprint, not just count. Read from the ledger. The base_fee is CONSENSUS (it sets the per-tx required fee and the coinbase
-            # reward), so it MUST be identical on every node. FAIL CLOSED: the store is mandatory post-fork
-            # (opened unconditionally in node.py) and the weight window must be fully present, else this node
-            # HALTS instead of silently falling back to a divergent static fee / a short-window average — the
-            # consensus split this guards against.
-            _bs = db_handler.store
-            # strict=True: raise on any missing height in the window rather than skipping it (a skipped height
-            # would make this node average over fewer blocks than its peers -> a different fee -> a fork).
-            _weights = _bs.recent_block_weights(node.last_block, fee_dynamics.WINDOW, fee_dynamics.W_UNIT,
-                                                strict=True)
+            # congestion = block WEIGHT (tx count + openfield bytes // W_UNIT), read from the ledger. The
+            # base_fee is CONSENSUS (it sets the per-tx required fee and the coinbase reward), so it MUST be
+            # identical on every node. FAIL CLOSED: strict=True raises on any missing height in the window
+            # rather than averaging over fewer blocks than peers (a different fee -> a fork).
+            _weights = db_handler.store.recent_block_weights(node.last_block, fee_dynamics.WINDOW,
+                                                             fee_dynamics.W_UNIT, strict=True)
             node.base_fee = fee_dynamics.base_fee(essentials.BASE_FEE, _weights,
                                                   target=fee_dynamics.TARGET_WEIGHT)
         else:
             node.base_fee = essentials.BASE_FEE
 
         # Mirror the consensus fee inputs to the mempool so ADMISSION computes the same fee this block's
-        # apply will require (closes the validate/apply fee desync that otherwise wedges block production —
-        # a tx admitted at the static fee but rejected at the dynamic fee stays stuck in the mempool). The
-        # demand-scaled base_fee can lag admission by at most one block; the VM surcharge flag is exact.
+        # apply will require (a tx admitted at the static fee but rejected at the dynamic fee would stay
+        # stuck in the mempool). The demand-scaled base_fee can lag admission by at most one block.
         try:
             if mp.MEMPOOL is not None:
                 mp.MEMPOOL.base_fee = node.base_fee
@@ -599,9 +670,8 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
         # on; inert for a synced node (never re-digests these historical heights), fires only on catch-up.
         validation_exceptions.verify_checkpoint(node, block_instance.block_height_new, block_instance.block_hash)
 
-        # Check if we already have this block
-        if block_already_exists(db_handler, block_instance.block_hash, peer_ip):
-            continue
+        # Reject a block we already have (raises "already have it")
+        block_already_exists(db_handler, block_instance.block_hash, peer_ip)
 
         # Verify proof of work
         # Get last transaction for PoW verification
@@ -627,33 +697,25 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
         # Process transaction balances
         processor.process_transaction_balances(block, block_instance, miner_tx)
 
-        # Update node state
-        node.last_block = block_instance.block_height_new
-        node.last_block_hash = block_instance.block_hash
-
-        # Execute plugin hooks
-        execute_block_hooks(node, block_instance, miner_tx, diff_save, peer_ip, processor.block_transactions)
-
-        # post-fork-only SENDER types (native multisig doc/23 §2; ML-DSA / secp256r1 doc/20): base-layer
-        # address types a pre-fork node does not understand. The per-tx signature itself is verified in
-        # Transaction.validate (SignerFactory route); here we add the hf2 TIMING gate — before activation an
-        # upgraded node MUST NOT accept a spend FROM one of these that a pre-fork node rejects (chain-split
-        # safety), so reject any block carrying such a SENDER at/below the fork height. Receiving INTO one of
-        # these addresses is always fine (just an address). _t[2] is the sender (12-field converted row).
-        _mfh = getattr(node, "fork_height", None)
-        # active at height >= fork_height, identical to the VM gate (which uses >= node.fork_height). Using '<'
-        # (not '<=') so these activate at the SAME block as the VM gate, not one block later.
-        if _mfh is None or block_instance.block_height_new < _mfh:
-            from polysign.signerfactory import SignerFactory as _SF
-            for _t in processor.block_transactions:
-                if _SF.address_is_post_fork_sender_type(str(_t[2])):
-                    raise ValueError(
-                        f"post-fork-only sender type {str(_t[2])[:12]} at block "
-                        f"{block_instance.block_height_new} requires hf2 activation (fork_height {_mfh})")
+        # Last validation check: the hf2 sender-type timing gate (before commit and before any hook — A6).
+        processor.check_sender_types(block_instance)
 
         # Commit: rows, difficulty and every ledger index in ONE LMDB transaction.
         db_handler.commit_block(block_instance.block_height_new, block_instance.block_hash,
                                 processor.block_transactions, diff_save)
+
+        # Update node state (only once the block is durably committed)
+        node.last_block = block_instance.block_height_new
+        node.last_block_hash = block_instance.block_hash
+
+        # Post-commit side effects ONLY (A6): mempool removal and plugin hooks never see a rejected block.
+        # A plugin failure must not abort digestion of an already-committed block, so it is logged.
+        processor.remove_from_mempool()
+        try:
+            execute_block_hooks(node, block_instance, miner_tx, diff_save, peer_ip, processor.block_transactions)
+        except Exception as e:
+            node.logger.app_log.warning(
+                f"Plugin block hooks failed at {block_instance.block_height_new}: {type(e).__name__}: {e}")
 
         # Log success
         node.logger.app_log.warning(
@@ -665,6 +727,10 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
         # Clear transactions and unban peer
         processor.block_transactions.clear()
         node.peers.unban(peer_ip)
+
+        # The next block's rules may differ (fork crossing): re-sync the mempool view now, not at the next
+        # digest, so the pool is revalidated before the next block template is built.
+        sync_mempool_fork_view(node, db_handler)
 
         # Recalculate difficulty and trigger hook
         diff = difficulty(node, db_handler)
@@ -685,7 +751,7 @@ def log_difficulty_info(node, diff: tuple) -> None:
 
 
 def block_already_exists(db_handler, block_hash: str, peer_ip: str) -> bool:
-    """Check if a block with the given hash already exists."""
+    """Raise if a block with the given hash already exists; else return False."""
     existing = db_handler.store.height_by_hash(block_hash)
     if existing is not None:
         raise ValueError(
@@ -748,16 +814,15 @@ def handle_processing_error(node, db_handler, sdef, peer_ip, error):
     raise ValueError("Chain: digestion aborted")
 
 
-def cleanup_after_processing(node, db_handler, peer_ip):
+def cleanup_after_processing(node, db_handler, peer_ip, started=None):
     """Clean up after block processing."""
     node.hdd_block = node.last_block
     node.hdd_hash = node.last_block_hash
     node.db_lock.release()
     node.logger.app_log.warning("Database lock released")
 
-    # Execute cleanup hook
-    block_instance = Block(node)  # Create temporary instance for timing
-    delta_t = time.time() - float(block_instance.start_time_block)
+    # Execute cleanup hook (deltat = wall time of this digest call)
+    delta_t = time.time() - float(started) if started is not None else 0.0
 
     node.plugin_manager.execute_action_hook('digestblock', {
         'failed': '',

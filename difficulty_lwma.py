@@ -1,5 +1,5 @@
 """
-LWMA difficulty retarget — the proposed hf2 replacement for difficulty.py (doc/18 §C).
+LWMA difficulty retarget — the hf2 replacement for the legacy PID controller (doc/18 §C).
 
 WHY: the current controller estimates hashrate indirectly, adds a derivative kick
 (``-KD_GAIN*(block_time-block_time_prev)``) that spikes on a burst of fast blocks, and **caps up-moves
@@ -21,8 +21,8 @@ local precision — never float. ``math.log2`` is libm, whose last-bit result ca
 bit-identical value. The function returns a ``Decimal`` (the consensus caller passes it through
 ``quantize_ten``); call ``float(...)`` if a float is wanted.
 
-Pure + unit-tested (tests/test_difficulty_lwma.py); NOT wired into consensus — it activates only behind
-the fork gate (``block_height >= fork_height``), so adding it changes nothing today.
+Pure + unit-tested (tests/test_difficulty_lwma.py). WIRED into consensus by ``difficulty.difficulty`` behind
+the single hf2 gate (``fork.is_post_fork(fork_height, tip + 1)``); inert until hf2 activates.
 """
 from decimal import Decimal, localcontext
 

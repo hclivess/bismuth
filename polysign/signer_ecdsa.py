@@ -59,7 +59,7 @@ class SignerECDSA(Signer):
     def from_full_info(self, private_key: Union[bytes, str], public_key: Union[bytes, str]=b'', address: str='',
                        subtype: SignerSubType = SignerSubType.MAINNET_REGULAR, verify: bool=True):
         """Not implemented for this signer (raises ``ValueError``)."""
-        raise ValueError("SignerRsa.from_full_info not impl.")
+        raise ValueError("SignerECDSA.from_full_info not impl.")
 
     def from_seed(self, seed: str='', subtype: SignerSubType=SignerSubType.MAINNET_REGULAR):
         """Creates key from seed - for ecdsa, seed = pk - 32 bytes random buffer"""
@@ -69,8 +69,8 @@ class SignerECDSA(Signer):
             # Too long seed, trim (could use better scheme for more entropy)
             seed = seed[:64]
         elif seed == '':
-            # No seed, use urandom
-            seed = urandom(32)
+            # No seed, use urandom (as hex, like every other seed path)
+            seed = urandom(32).hex()
         elif len(seed) < 64:
             # Too short seed, use as PRNG seed
             random.seed(seed)

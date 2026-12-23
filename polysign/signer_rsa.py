@@ -165,7 +165,8 @@ class SignerRSA(Signer):
         signer = PKCS1_v1_5.new(self._key)
         return signer.sign(h)
 
-    def sign_buffer_for_bis(self, buffer: bytes) -> str:
-        """Sign a buffer, sends under the format expected by bismuth network format"""
+    def sign_buffer_for_bis(self, buffer: bytes) -> bytes:
+        """Sign a buffer, sends under the format expected by bismuth network format.
+        NB: returns the base64 as BYTES (callers .decode() it), unlike the other signers' str."""
         # For RSA, sig is b64 encoded
         return b64encode(self.sign_buffer_raw(buffer))

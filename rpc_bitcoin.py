@@ -4,7 +4,7 @@ Bismuth backing onto the live node so standard tooling (exchanges, explorers, wa
 integrate without bespoke code. Behind the ``rpc_bitcoin`` flag (default off, port 8332 like bitcoind).
 
 SCOPE — this is a *maximal faithful adapter*, not a full bitcoind, and the ceiling is architectural, not
-effort (see doc/17 §gap-analysis). Bismuth is an account model with blake2b PoW and an RV32I VM; it has
+effort (see doc/17 §gap-analysis). Bismuth is an account model with blake2b PoW and no contract VM; it has
 no UTXO set, no Merkle tree, no Script, no PSBT, and no server-side keystore. So the whole UTXO family
 (gettxout/listunspent/scantxoutset/fund/lock*), the proof family (gettxoutproof), Script/PSBT, and almost
 the entire Wallet category are *impossible* and intentionally absent — calling them returns a clear
@@ -17,25 +17,28 @@ and with a documented caveat where they diverge:
   * raw-tx read + the gated write path (getrawtransaction/sendrawtransaction)        -> ledger txid indexes + mempool.merge
   * address-scoped balance/tx reads (getbalance/getbalances/getreceivedbyaddress/gettransaction)
   * util/control (estimatesmartfee/validateaddress/uptime/help)
+  * testmempoolaccept: a real, READ-ONLY mempool admission dry run (api_common.probe_transactions)
 
 CAVEATS that matter for integrators: 'difficulty' is Bismuth's leading-bit metric, NOT a difficulty-1
 multiple; blocks have no bits/merkleroot/chainwork/vsize; the mempool is keyed by SIGNATURE not a separate
-txid; fees are a deterministic FLOOR, not a market; and sendrawtransaction takes a Bismuth-format signed
+txid pre-fork (post-hf2 the content txid); fees are a deterministic FLOOR, not a market; and sendrawtransaction takes a Bismuth-format signed
 8-field tuple (a JSON array), NOT Bitcoin raw hex (different tx model, no UTXO to spend).
 
 Every read goes to the node's ONE LMDB ledger (``node.ledger``, a ``block_store.BlockStore``): heights,
 hashes, the content-txid index and the signature-prefix index are all O(log n) seeks — never a scan of the
-chain. Deps: stdlib + dbhandler/essentials/mempool (same as rest_api.py).
+chain. Write paths enforce the same access/sync guards as the socket protocol (api_common). Deps: stdlib +
+api_common/dbhandler/essentials/mempool (same as rest_api.py).
 """
 import json
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
+import amounts
+import api_common
 import dbhandler
 import essentials
 import mempool as mp
-import bismuth_serialize
 
 __version__ = "0.2.0"
 
@@ -54,8 +57,8 @@ _UNSUPPORTED = {
     "gettxoutsetinfo": "no UTXO set (account model)",
     "scantxoutset": "no UTXO set (account model)",
     "listunspent": "no UTXO set (account model)",
-    "gettxoutproof": "Bismuth blocks carry no per-tx Merkle branch today (txids are content hashes; inclusion proofs arrive with the roadmapped state trie, doc/19)",
-    "verifytxoutproof": "no per-tx Merkle branch today (state trie is roadmapped, doc/19)",
+    "gettxoutproof": "Bismuth blocks carry no per-tx Merkle branch today (txids are content hashes; no inclusion-proof structure yet)",
+    "verifytxoutproof": "no per-tx Merkle branch today (no inclusion-proof structure yet)",
     "decodescript": "no Bitcoin Script",
     "decoderawtransaction": "Bismuth txs are not Bitcoin raw hex",
     "createrawtransaction": "Bismuth txs are not Bitcoin raw hex (build+sign client-side, then sendrawtransaction)",
@@ -95,55 +98,27 @@ def _make_handler(node):
         except Exception:
             return None
 
-    def _post_fork():
-        # A pending tx (no block height yet) lands in block last_block+1 — decide its id scheme by that.
-        fhv = fh()
-        if fhv is None:
-            return False
-        return (int(getattr(node, "last_block", 0) or 0) + 1) >= int(fhv)
-
     def _mempool_txid(row):
-        # POST-HF2 the canonical id is the content-hash txid (blake2b of the frozen 6-field pre-image,
-        # exactly what consensus signs); pre-fork it's the legacy signature[:56] slice. row = 8-field wire
-        # tuple [ts,sender,recipient,amount,signature,public_key,operation,openfield]. Mirrors
-        # rest_api._submit_transaction's echo (tx_id_v2_s normalises ts/amount internally).
-        if _post_fork():
-            return bismuth_serialize.tx_id_v2_s(row[0], row[1], row[2], row[3], row[6], row[7])
-        return row[4][:56]
+        # canonical id of a pending 8-field wire tuple (post-hf2 content txid, else signature[:56])
+        return api_common.mempool_txid(node, row)
 
     def _tx_by_id(db, txid):
-        """Resolve a tx by its canonical id: POST-HF2 the content txid (the ledger's txid index -> its block),
-        else the legacy signature[:56] id or any signature prefix (the signature-prefix index)."""
-        _fh = fh()
+        """Resolve a tx by its canonical id (post-hf2 content txid via the txid index, else a >=4-char
+        signature prefix) to its formatted dict, or None."""
         t = txid[2:] if isinstance(txid, str) and txid.startswith("0x") else txid
-        if not isinstance(t, str) or not t:
-            return None
-        bs = _ledger()
-        if _fh is not None:
-            try:
-                h = bs.txid_height(t)
-            except Exception:
-                h = None
-            if h is not None:
-                for r in bs.get_block(h) or ():
-                    tx = essentials.format_raw_tx(r, _fh)
-                    if tx.get("txid") == t:
-                        return tx
-        if len(t) >= 4:
-            rows = bs.rows_by_sig_prefix(t, limit=1)
-            if rows:
-                return essentials.format_raw_tx(rows[0], _fh)
-        return None
+        row = api_common.find_tx_row(_ledger(), t, fh(), min_prefix=4)
+        return essentials.format_raw_tx(row, fh()) if row is not None else None
 
     def _base_fee():
         bf = getattr(node, "base_fee", None)
-        return float(bf) if bf is not None else float(getattr(essentials, "BASE_FEE", 0.01))
+        return float(bf) if bf is not None else float(essentials.BASE_FEE)
 
     def _chain_name():
         return "main" if node.is_mainnet else ("test" if node.is_testnet else "regtest")
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = api_common.HANDLER_TIMEOUT   # per-socket-op idle timeout (slowloris guard)
 
         def log_message(self, *a):
             pass  # quiet
@@ -151,8 +126,19 @@ def _make_handler(node):
         def _db(self):
             return dbhandler.DbHandler.for_node(node)
 
+        def _peer_ip(self):
+            return self.client_address[0] if self.client_address else "127.0.0.1"
+
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                length = -1
+            # body cap: submitblock carries a whole mined block, so the block-sized transport cap applies
+            if length < 0 or length > api_common.MAX_BLOCK_BODY:
+                self.close_connection = True
+                return self._send({"result": None, "error": {"code": -32600, "message": "request body too large"},
+                                   "id": None})
             try:
                 req = json.loads(self.rfile.read(length) or b"{}")
             except ValueError:
@@ -327,25 +313,24 @@ def _make_handler(node):
             d = getattr(node, "difficulty", None)
             return float(d[5]) if d and len(d) > 5 else 0.0
 
+        def _guard(self, check):
+            try:
+                check(node, self._peer_ip())
+            except api_common.SubmitRefused as e:
+                raise _RpcError(-1, str(e))
+
         def rpc_submitblock(self, db, p):
             # submitblock(hexdata) in bitcoind; here p[0] is a Bismuth mined block (a list of tx arrays incl.
-            # the signed coinbase) — exactly the socket 'block' payload. Routed through the same digest path
-            # as rest_api._submit_block, with the same guards. Gated by rest_api_write (the node-wide write flag).
+            # the coinbase) — exactly the socket 'block' payload. Routed through the same digest path as
+            # rest_api._submit_block, with the same guards (api_common.check_block_submit). Gated by
+            # rest_api_write (the node-wide write flag).
             if not getattr(node, "rest_api_write", False):
                 raise _RpcError(-1, "block submission disabled (set rest_api_write=True)")
             segments = p[0]
             if not (isinstance(segments, list) and segments):
                 raise _RpcError(-22, "block decode failed: provide the mined block as a list of tx arrays")
-            peer_ip = self.client_address[0] if self.client_address else "127.0.0.1"
-            if not node.peers.is_allowed(peer_ip, "block"):
-                raise _RpcError(-1, "%s not allowed for block submission" % peer_ip)
-            if node.is_mainnet:
-                if len(node.peers.connection_pool) < 5 and not node.peers.is_whitelisted(peer_ip):
-                    raise _RpcError(-1, "insufficient connections to the network")
-                if node.db_lock.locked():
-                    raise _RpcError(-1, "node is digesting; retry shortly")
-                if node.last_block < node.peers.consensus_max - 3:
-                    raise _RpcError(-1, "node not synced; block would orphan")
+            peer_ip = self._peer_ip()
+            self._guard(api_common.check_block_submit)
             from digest import digest_block
             try:
                 digest_block(node, segments, None, peer_ip, db)
@@ -407,7 +392,8 @@ def _make_handler(node):
                                      "[timestamp,sender,recipient,amount,signature,public_key,operation,openfield]")
             if mp.MEMPOOL is None:
                 raise _RpcError(-1, "mempool not ready")
-            peer_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            peer_ip = self._peer_ip()
+            self._guard(api_common.check_tx_submit)    # same 'mpinsert' access gate as the socket path
             txs = [[str(f) for f in tx]]
             result = mp.MEMPOOL.merge(txs, peer_ip, db, True, True)
             joined = " ".join(str(x) for x in (result or []))
@@ -416,15 +402,28 @@ def _make_handler(node):
             return _mempool_txid(tx)   # POST-HF2 content txid; pre-fork the signature slice
 
         def rpc_testmempoolaccept(self, db, p):
-            # Light, READ-ONLY admissibility probe: signature + balance shape, without inserting.
+            # READ-ONLY admission dry run: the REAL mempool.merge validation (format, time window, signature,
+            # duplicate, balance incl. pending debits, fee) against a throwaway copy of the pool — nothing is
+            # inserted. Txs are probed in order as a package (later ones see earlier ones' debits).
+            if not p:
+                raise _RpcError(-8, "expected an array of Bismuth 8-field signed tx arrays")
             txs = p[0] if (isinstance(p[0], list) and p[0] and isinstance(p[0][0], list)) else [p[0]]
-            out = []
+            if mp.MEMPOOL is None:
+                raise _RpcError(-1, "mempool not ready")
+            out, probe = [], []
             for tx in txs:
-                ok, reason = True, ""
-                if not (isinstance(tx, list) and len(tx) == 8):
-                    ok, reason = False, "not a Bismuth 8-field signed tx array"
-                out.append({"txid": (_mempool_txid(tx) if ok else None), "allowed": ok,
-                            "reject-reason": reason})
+                if not (isinstance(tx, list) and len(tx) == 8
+                        and all(isinstance(f, (str, int, float)) for f in tx)):
+                    out.append({"txid": None, "allowed": False,
+                                "reject-reason": "not a Bismuth 8-field signed tx array"})
+                else:
+                    out.append(None)
+                    probe.append(tx)
+            verdicts = iter(api_common.probe_transactions(node, probe, self._peer_ip(), db) if probe else [])
+            for i, tx in enumerate(txs):
+                if out[i] is None:
+                    ok, reason = next(verdicts)
+                    out[i] = {"txid": _mempool_txid([str(f) for f in tx]), "allowed": ok, "reject-reason": reason}
             return out
 
         # ---- util ----
@@ -454,13 +453,14 @@ def _make_handler(node):
             return str(self._mempool_credit(p[0]))
 
         def _mempool_credit(self, address):
+            # exact (integer units -> 8-dp string), no float drift
             if mp.MEMPOOL is None:
-                return 0.0
+                return amounts.from_units(0)
             rows = [r for r in mp.MEMPOOL.by_address(address, valid_only=False) if r[2] == address]
             try:
-                return float(sum(float(r[3]) for r in rows))
+                return amounts.from_units(sum(amounts.to_units(r[3]) for r in rows))
             except Exception:
-                return 0.0
+                return amounts.from_units(0)
 
         # ---- control ----
         def rpc_uptime(self, db, p):
@@ -486,7 +486,8 @@ class BitcoinRPCServer:
         # bind localhost only: read-mostly but UNAUTHENTICATED (and the two write paths are additionally
         # gated by rest_api_write), so expose deliberately via a reverse proxy (like the REST API behind
         # nginx), never straight to the internet (DoS / info-exposure).
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", self.port), _make_handler(self.node))
+        self._httpd = api_common.make_server(self.node, ("127.0.0.1", self.port), _make_handler(self.node),
+                                             prefix="rpc_bitcoin")
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
         self.node.logger.app_log.warning("Status: Bitcoin-compatible JSON-RPC on port %s" % self.port)

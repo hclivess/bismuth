@@ -280,3 +280,26 @@ def test_postfork_address_ref_dedup(tmp_path):
         assert len(rec["a"]) == 2
     finally:
         s.close()
+
+
+def test_postfork_rollback_drops_only_its_own_registrations(tmp_path):
+    """A rollback removes the txid + pubkey-registry entries the dropped blocks created (no full-index sweep)
+    and keeps a registration first seen BELOW the rollback point, even when a dropped block reused it."""
+    s = BlockStore(str(tmp_path / "bs"), map_size=SMALL)
+    try:
+        a, b, c = _rsa_addr(0x1), _rsa_addr(0x2), _rsa_addr(0x3)
+        sig = base64.b64encode(b"\x07" * 64).decode()
+        blocks = {}
+        for h, sender in ((50, a), (51, a), (52, b)):
+            bh = "%064x" % h
+            blocks[h] = [_row_real(h, 0, bh, sender, c, sig)]
+            s.commit_block(h, bh, blocks[h], fork_height=40)
+        txids = {h: block_store.txid_of(blocks[h][0], 40) for h in blocks}
+        assert s.pkref_first_seen(a) == 50 and s.pkref_first_seen(b) == 52
+        s.rollback(50, fork_height=40)
+        assert s.pkref_first_seen(a) == 50                    # registered at 50, which survives
+        assert s.pkref_first_seen(b) is None                  # registered at 52, rolled back
+        assert s.txid_height(txids[50]) == 50
+        assert s.txid_height(txids[51]) is None and s.txid_height(txids[52]) is None
+    finally:
+        s.close()

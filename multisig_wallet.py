@@ -11,10 +11,11 @@ This is purely wallet-side: the chain only ever sees the redeem (in ``public_key
 (in ``signature``); how each owner key was generated is invisible to consensus.
 """
 from base64 import b64encode
-from typing import List, Sequence
+from typing import Sequence
 
 import coincurve as cc
 
+import amounts
 import bismuth_serialize
 from polysign.signer import SignerSubType
 from polysign.signer_multisig import SignerMultisig
@@ -87,7 +88,7 @@ class MultisigAccount:
         s = b64encode(SignerMultisig.serialize_sigs(list(partials))).decode()
         if len(s) > SignerMultisig.SIG_FIELD_MAX:
             raise ValueError("assembled multisig signature %d > %d-char tx field; lower the threshold "
-                             "(DER sigs are ~71 bytes, so M up to ~6 fits)"
+                             "(DER sigs are ~71 bytes each)"
                              % (len(s), SignerMultisig.SIG_FIELD_MAX))
         return s
 
@@ -98,7 +99,7 @@ class MultisigAccount:
         malleable — see SignerMultisig.verify_bis_signature), so if more than M owners are supplied we keep
         the M lowest-indexed components and drop the rest. Self-verifies through the real SignerFactory
         before returning the 8-field tx tuple."""
-        amount_s = "%.8f" % float(amount)
+        amount_s = amounts.from_units(amounts.to_units(amount))   # exact 8-dp, ROUND_HALF_EVEN like the node
         buffer = bismuth_serialize.signature_buffer(str(timestamp), self.address, str(recipient),
                                                     amount_s, str(operation), str(openfield))
         partials = [self.partial_sign(buffer, o) for o in signing_owners]

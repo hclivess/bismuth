@@ -26,7 +26,8 @@ Endpoints:
     GET  /api/block/height/{n}                 - block at a height
     GET  /api/block/hash/{hash}                - block by hash
     GET  /api/balance/{address}                - address balance
-    GET  /api/transaction/{txid}               - transaction by id (signature prefix)
+    GET  /api/transaction/{txid}               - transaction by id (post-hf2 content txid, or the
+                                                 legacy signature-prefix id)
     GET  /api/address/{address}/transactions   - recent txs for an address (?limit=N, max 500)
     GET  /api/mempool                          - pending transactions
     GET  /api/peers                            - known peers
@@ -42,14 +43,12 @@ import socket
 import ssl
 import threading
 import time
-import urllib.error
-import urllib.request
 from decimal import Decimal
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 import amounts
-import bismuth_serialize
+import api_common
 import block_store
 import dbhandler
 import essentials
@@ -63,7 +62,7 @@ MEMPOOL_FIELDS = ("timestamp", "address", "recipient", "amount",
                   "signature", "public_key", "operation", "openfield")
 
 PROXY_TIMEOUT = 10            # seconds to wait on the upstream node when relaying
-PROXY_MAX_BYTES = 8_000_000   # cap on a relayed response body (a RingCT spend block is large but bounded)
+PROXY_MAX_BYTES = 8_000_000   # cap on a relayed response body (generous for any /api JSON page)
 # Bismuth REST is conventionally :5659 (mainnet) / :5658 socket; 80/443 cover plain explorers. Restricting
 # the relay to these (+ the node's own REST port) stops the proxy being used as an arbitrary-port scanner /
 # response oracle (audit M-1) while keeping the real use case — browsing a peer node's :5659 /api — working.
@@ -242,7 +241,7 @@ def _coinbase_signals(height, rows, fork_height):
     """Does the coinbase (the block's last row) at ``height`` carry the hf2 readiness signal? doc/41: the
     signal moved coinbase slots at activation. BELOW fork_height it rides in the openfield (legacy; the
     nonce/root hex there can't false-match 'hf2'); AT/AFTER fork_height the coinbase openfield is free miner
-    data and the signal rides in the public_key commitment ("hf2"+"vmsr"<root>) — so match per-era to avoid
+    data and the signal rides in the freed public_key slot (the "hf2" readiness marker) — so match per-era to avoid
     both misses (post-fork) and false hits. Pre-activation (fork_height None) every block is pre-fork ->
     openfield only."""
     import fork
@@ -325,6 +324,7 @@ def _make_handler(node):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = api_common.HANDLER_TIMEOUT   # per-socket-op idle timeout: drops slowloris / dead clients
 
         def log_message(self, *args):  # silence the default stderr access log
             return
@@ -405,6 +405,9 @@ def _make_handler(node):
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.flush()
+            # copyfd writes the raw fd, which must be BLOCKING (the handler timeout puts it in O_NONBLOCK);
+            # a kernel send timeout still bounds a client that stops reading.
+            api_common.blocking_send_timeout(self.connection)
             snapshot_p2p.stream_db_snapshot(node, self.wfile)
             self.close_connection = True
             return
@@ -466,7 +469,7 @@ def _make_handler(node):
                 if route[:1] == ["balance"] and len(route) == 2:
                     return self._write(200, self._balance(db, route[1]))
                 if route[:1] == ["transaction"] and len(route) >= 2:
-                    # a txid is a base64 signature prefix and may contain "/", so rejoin the tail
+                    # a legacy id is a base64 signature prefix and may contain "/", so rejoin the tail
                     return self._write(200, self._transaction(db, "/".join(route[1:]), query))
                 if route[:1] == ["address"] and len(route) == 3 and route[2] == "transactions":
                     return self._write(200, self._address_txs(db, route[1], query))
@@ -512,6 +515,7 @@ def _make_handler(node):
             parsed = urlparse(self.path)
             parts = [p for p in parsed.path.split("/") if p]
             self._compress_override = (parse_qs(parsed.query).get("compress") or [None])[0]
+            self._body_read = False
             db = None
             try:
                 if parts[:1] != ["api"]:
@@ -520,13 +524,15 @@ def _make_handler(node):
                 if route in (["transaction"], ["sendtx"], ["mempool"]):
                     if not getattr(node, "rest_api_write", False):
                         raise _Forbidden("transaction submission is disabled; start the node with rest_api_write=True")
-                    payload = self._read_body_json()
+                    self._guard(api_common.check_tx_submit)        # access gate BEFORE reading the body
+                    payload = self._read_body_json(api_common.MAX_TX_BODY)
                     db = self._db()
                     return self._write(200, self._submit_transaction(db, payload))
                 if route == ["block"]:
                     if not getattr(node, "rest_api_write", False):
                         raise _Forbidden("block submission is disabled; start the node with rest_api_write=True")
-                    payload = self._read_body_json()
+                    self._guard(api_common.check_block_submit)     # access + sync guards BEFORE the body
+                    payload = self._read_body_json(api_common.MAX_BLOCK_BODY)
                     db = self._db()
                     return self._write(200, self._submit_block(db, payload))
                 raise _NotFound("unknown endpoint")
@@ -539,25 +545,42 @@ def _make_handler(node):
             except Exception as e:
                 self._write(500, {"error": "server_error", "detail": str(e)})
             finally:
+                if not self._body_read:
+                    # refused before the body was consumed: the unread bytes would be parsed as the next
+                    # keep-alive request, so close the connection instead
+                    self.close_connection = True
                 if db is not None:
                     try:
                         db.close()
                     except Exception:
                         pass
 
-        def _read_body_json(self):
+        def _peer_ip(self):
+            return self.client_address[0] if self.client_address else "127.0.0.1"
+
+        def _guard(self, check):
+            """Run an api_common write guard for this client, mapping a refusal to 403 (access) / 400."""
+            try:
+                check(node, self._peer_ip())
+            except api_common.SubmitRefused as e:
+                if e.forbidden:
+                    raise _Forbidden(str(e))
+                raise _BadRequest(str(e))
+
+        def _read_body_json(self, max_bytes):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 raise _BadRequest("bad Content-Length")
             # hf2: operation/openfield are uncapped post-fork, so this is a TRANSPORT-level DoS guard (bound
-            # the in-memory body read/JSON parse), NOT a consensus field cap — the socket path is unbounded
-            # and the per-byte openfield fee is the real economic backpressure. Generous enough for large
-            # free-form KV payloads.
-            if n <= 0 or n > 64_000_000:
-                raise _BadRequest("missing or oversized request body")
+            # the in-memory body read/JSON parse), NOT a consensus field cap — the per-byte openfield fee is
+            # the real economic backpressure. A tx gets api_common.MAX_TX_BODY, a mined block MAX_BLOCK_BODY.
+            if n <= 0 or n > max_bytes:
+                raise _BadRequest("missing or oversized request body (max %d bytes)" % max_bytes)
+            raw = self.rfile.read(n)
+            self._body_read = len(raw) == n
             try:
-                return json.loads(self.rfile.read(n) or b"{}")
+                return json.loads(raw or b"{}")
             except Exception as e:
                 raise _BadRequest("bad json: %s" % e)
 
@@ -578,19 +601,14 @@ def _make_handler(node):
                     raise _BadRequest("transaction fields must be scalar (wire form)")
             if mp.MEMPOOL is None:
                 raise Exception("mempool not ready")
-            peer_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            peer_ip = self._peer_ip()
+            self._guard(api_common.check_tx_submit)    # same 'mpinsert' access gate as the socket path
             # stringify to the canonical wire form merge expects, then merge (size_bypass + wait, like mpinsert)
             txs = [[str(f) for f in tx] for tx in txs]
             result = mp.MEMPOOL.merge(txs, peer_ip, db, True, True)
-            # Echo each tx's canonical id: post-hf2 (the next block is at/after fork_height) it's the
-            # content-hash txid; otherwise the legacy signature[:56] slice.
-            fh = getattr(node, "fork_height", None)
-            post_fork = fh is not None and (int(getattr(node, "last_block", 0)) + 1) >= int(fh)
-            # Stage 2 (doc/29): post-fork the canonical id is the BINARY-pre-image content txid; tx_id_v2_s
-            # normalises the wire ts/amount to canonical centiseconds/units (also fixes audit L-3 — the echo
-            # no longer hashes the raw, possibly non-'%.8f', wire amount).
-            txids = [bismuth_serialize.tx_id_v2_s(tx[0], tx[1], tx[2], tx[3], tx[6], tx[7]) if post_fork
-                     else tx[4][:56] for tx in txs]
+            # Echo each tx's canonical id: post-hf2 (the next block is at/after fork_height) the binary
+            # pre-image content txid (normalised wire ts/amount, audit L-3), else the signature[:56] slice.
+            txids = [api_common.mempool_txid(node, tx) for tx in txs]
             return {"submitted": len(txs), "txids": txids, "result": result}
 
         def _submit_block(self, db, payload):
@@ -602,19 +620,10 @@ def _make_handler(node):
             segments = payload.get("block") if isinstance(payload, dict) else payload
             if not (isinstance(segments, list) and segments):
                 raise _BadRequest("provide 'block': the mined block (a list of one block = a list of "
-                                  "tx arrays incl. the signed coinbase), exactly as the socket 'block' command")
-            peer_ip = self.client_address[0] if self.client_address else "127.0.0.1"
-            if not node.peers.is_allowed(peer_ip, "block"):
-                raise _Forbidden("%s is not allowed for block submission (see the 'allowed'/whitelist config)" % peer_ip)
-            # mirror node.py's socket 'block' mainnet guards exactly
-            if node.is_mainnet:
-                if len(node.peers.connection_pool) < 5 and not node.peers.is_whitelisted(peer_ip):
-                    raise _BadRequest("insufficient connections to the network")
-                if node.db_lock.locked():
-                    raise _BadRequest("node is digesting; retry shortly")
-                if node.last_block < node.peers.consensus_max - 3:
-                    raise _BadRequest("node not synced (at %s, need >= %s); block would orphan"
-                                      % (node.last_block, node.peers.consensus_max - 3))
+                                  "tx arrays incl. the coinbase), exactly as the socket 'block' command")
+            peer_ip = self._peer_ip()
+            # node.py's socket 'block' guards (re-checked here: node state may have moved during the read)
+            self._guard(api_common.check_block_submit)
             try:
                 # sdef is vestigial in the digest path (peers.warning ignores it); pass None.
                 digest_block(node, segments, None, peer_ip, db)
@@ -657,7 +666,8 @@ def _make_handler(node):
                         "/api/headers/range/{start}/{end}": "compact block headers (height/hash/timestamp/txs) for "
                                                             "Bitcoin-style headers-first quick sync",
                         "/api/balance/{address}": "confirmed balance of an address",
-                        "/api/transaction/{txid}": "transaction by id (signature prefix)",
+                        "/api/transaction/{txid}": "transaction by id (post-hf2 content txid, or the "
+                                                   "legacy signature-prefix id)",
                         "/api/address/{address}/transactions": "recent txs for an address (?limit=N, max 500)",
                         "/api/mempool": "pending (unconfirmed) transactions",
                         "/api/peers": "known peers",
@@ -687,7 +697,7 @@ def _make_handler(node):
                                                  "{\"transaction\": [ts, address, recipient, amount, "
                                                  "signature, public_key, operation, openfield]} — the "
                                                  "post-hardfork submission path, no socket needed",
-                        "/api/proxy?target={url}": "same-origin relay to another node's read-only /api, so "
+                        "/api/proxy?target={url}": "same-origin relay to another node's /api (GET only), so "
                                                    "an HTTPS-hosted explorer can browse an HTTP node without "
                                                    "the browser's mixed-content block (read-only, GET-only, "
                                                    "/api paths to public hosts; disable with rest_api_proxy=False)",
@@ -716,9 +726,9 @@ def _make_handler(node):
 
         @staticmethod
         def _proxy_guard_host(host):
-            """SSRF guard. Resolve `host` ONCE, require EVERY resolved address to be public (refuse
-            loopback / private / link-local incl. the 169.254.169.254 cloud-metadata IP / multicast /
-            reserved / unspecified), and RETURN one validated public IP to connect to. Pinning that IP for
+            """SSRF guard. Resolve `host` ONCE, require EVERY resolved address to be globally routable
+            (refuse loopback / private / CGNAT / link-local incl. the 169.254.169.254 cloud-metadata IP /
+            multicast / reserved / unspecified / NAT64-wrapped internal IPv4), and RETURN one validated public IP to connect to. Pinning that IP for
             the actual fetch closes the DNS-rebind TOCTOU (audit H-3): the guard's lookup and the connection
             can no longer resolve to different addresses, because there is exactly one lookup."""
             try:
@@ -732,8 +742,9 @@ def _make_handler(node):
                     ip = ipaddress.ip_address(addr)
                 except ValueError:
                     raise _Forbidden("proxy target resolves to a non-IP address")
-                if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
-                        or ip.is_reserved or ip.is_unspecified):
+                # require a GLOBAL unicast address (blocks CGNAT 100.64/10 too), looking through NAT64 /
+                # IPv4-mapped / 6to4 forms at the embedded IPv4 target (api_common.ip_is_public)
+                if not api_common.ip_is_public(ip):
                     raise _Forbidden("proxy target resolves to a non-public address (%s)" % ip)
                 if chosen is None:
                     chosen = addr
@@ -1219,24 +1230,13 @@ def _make_handler(node):
             return {"address": address, "balance": str(quantize_eight(balance))}
 
         def _transaction(self, db, txid, query=None):
+            # a post-hf2 content txid resolves O(1) through the ledger's txid index; anything else is the
+            # legacy id (a signature prefix) -> signature-prefix index seek (api_common.find_tx_row)
             fh = getattr(node, "fork_height", None)
-            store = self._ledger()
-            # Shape-dispatch (doc/18 §A.1 §6): a 64-char lowercase-hex id is a post-hf2 content-hash txid,
-            # resolved O(1) through the ledger's txid index (txid -> height), then matched within that block.
-            # Anything else is the legacy signature[:56] slice -> signature-prefix index seek.
-            if len(txid) == 64 and all(c in "0123456789abcdef" for c in txid):
-                if fh is None:
-                    raise _NotFound("no transaction matching {}".format(txid))
-                h = store.txid_height(txid)
-                for row in (store.get_block(h) or []) if h is not None else []:
-                    tx = essentials.format_raw_tx(row, fh)
-                    if tx.get("txid") == txid:
-                        return tx
+            row = api_common.find_tx_row(self._ledger(), txid, fh)
+            if row is None:
                 raise _NotFound("no transaction matching {}".format(txid))
-            rows = store.rows_by_sig_prefix(txid, limit=1)
-            if not rows:
-                raise _NotFound("no transaction matching {}".format(txid))
-            return essentials.format_raw_tx(rows[0], fh)
+            return essentials.format_raw_tx(row, fh)
 
         def _address_txs(self, db, address, query):
             if not essentials.address_validate(address):
@@ -1261,7 +1261,7 @@ def _make_handler(node):
 
 
 class BismuthRESTServer(threading.Thread):
-    """Daemon thread hosting the read-only REST API."""
+    """Daemon thread hosting the REST API (reads always; writes when rest_api_write is set)."""
 
     def __init__(self, node, host="0.0.0.0", port=5659):
         threading.Thread.__init__(self, name="RESTAPIThread")
@@ -1273,8 +1273,8 @@ class BismuthRESTServer(threading.Thread):
 
     def run(self):
         try:
-            self.httpd = ThreadingHTTPServer((self.host, self.port), _make_handler(self.node))
-            self.httpd.daemon_threads = True
+            # bounded concurrency (total + per client IP) so a connection flood can't exhaust threads
+            self.httpd = api_common.make_server(self.node, (self.host, self.port), _make_handler(self.node))
             self.node.logger.app_log.warning(f"REST API listening on {self.host}:{self.port}")
             self._warm_supply_cache()
             self.httpd.serve_forever()

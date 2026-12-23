@@ -84,7 +84,7 @@ def start_node(fresh=False):
         except OSError:
             pass
     _log_fh = open(LOGFILE, "a")
-    env = dict(os.environ)
+    env = dict(os.environ, BISMUTH_LOG_FILE="node_regnet_test.log")   # never the running node's node.log
     if fresh:
         env.pop("BISMUTH_REGNET_KEEP", None)
     else:
@@ -172,7 +172,7 @@ def main():
     if st.get("fork_height") != H:
         fail("activation height did not replay across restart: %r" % st)
     # the CACHE must be warm straight from the sidecar (node.py startup load), before any digest
-    if api("/api/vm/contracts").get("fork_height") != H:
+    if api("/api/fork").get("fork_height") != H:
         fail("node.fork_height cache not loaded from the sidecar at startup")
     say("P2 OK: H=%d replayed from the sidecar (cache warm at boot), tip preserved at %d" % (H, tip))
 
@@ -226,7 +226,7 @@ def main():
     log_before = read_log()
     start_node()
     client = LiteClient(os.path.join(ROOT, "wallet.der"), port=PORT)
-    pre = api("/api/vm/contracts").get("fork_height")
+    pre = api("/api/fork").get("fork_height")
     if pre is not None:
         fail("cache unexpectedly warm after sidecar-less restart: %r" % pre)
     tip0 = client.block_height()
@@ -234,7 +234,7 @@ def main():
     client.mine_real(2)                               # era-correct: catch-up ran during first digest
     if client.block_height() < tip0 + 2:
         fail("chain did not advance after sidecar-less restart")
-    if api("/api/vm/contracts").get("fork_height") != H:
+    if api("/api/fork").get("fork_height") != H:
         fail("digester did not re-derive H=%d from the chain alone" % H)
     with open(SIDECAR) as fh:
         sidecar = json.load(fh)

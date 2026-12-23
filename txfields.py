@@ -7,8 +7,9 @@ pk dedup; block_hash -> block-header domain; operation/openfield left as-is for 
 DESIGN NOTE — why this is simple (probed against the live consensus path, doc/40):
 The hf2 consensus serialization ALREADY normalizes the amount string form: ``block_hash_v2`` and
 ``tx_id_v2_s`` funnel every amount through ``_v2_units`` (integer atomic units), so ``'0'`` and
-``'0.00000000'`` produce the IDENTICAL block hash and txid (verified). Likewise the post-fork signature
-signs the content txid (amount-form-independent). So the storage layer does NOT need to preserve the
+``'0.00000000'`` produce the IDENTICAL block hash and txid (verified). The post-fork single-sig secp256k1
+signature signs that content txid (amount-form-independent); other schemes sign the legacy buffer, which
+is rebuilt from the canonical '%.8f' string either way. So the storage layer does NOT need to preserve the
 legacy text byte-form of a money field — it only needs CONSENSUS EQUIVALENCE. We therefore store the
 integer units (varint) and reconstruct the canonical string on read. ``'0'`` reconstructs as
 ``'0.00000000'`` (decimal mode) — a deliberate, consensus-safe normalization, NOT a bug. This is the

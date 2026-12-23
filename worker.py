@@ -11,18 +11,16 @@ validation is delegated to ``digest``; this module is the networking/sync
 driver around it.
 """
 
-from node import blocknf, digest_block
-import sys
 import threading
-from libs import node, logger, keys, client
 import time
-import dbhandler
+
 import socks
-from connections import send, receive
-from decimal import Decimal
-from quantizer import quantize_two, quantize_eight, quantize_ten
+
+import dbhandler
 import mempool as mp
-from difficulty import *
+from chain_ops import blocknf
+from connections import send, receive
+from digest import digest_block
 from libs import client
 
 # Bound each outbound dial so a dead/filtered peer cannot hang this worker in connect() for the OS TCP
@@ -43,13 +41,11 @@ def sendsync(sdef, peer_ip, status, node):
     :param status: Status synchronization was completed in/as
 
     Log the synchronization status
-    Save peer IP to peers list if applicable
     Wait for database to unlock
     Send `sendsync` command via socket `sdef`
 
     returns None
     """
-    # TODO: ERROR, does **not** save anything. code or comment wrong.
     node.logger.app_log.info(f"Outbound: Synchronization with {peer_ip} finished after: {status}, sending new sync request")
     time.sleep(node.pause)
     while node.db_lock.locked():
@@ -60,8 +56,6 @@ def sendsync(sdef, peer_ip, status, node):
 
 
 def worker(host, port, node):
-    logger = node.logger
-
     this_client = f"{host}:{port}"
 
     if node.IS_STOPPING:
@@ -377,7 +371,7 @@ def worker(host, port, node):
             # remove from consensus 2
 
             node.logger.app_log.info(f"Connection to {this_client} terminated due to {e}")
-            node.logger.app_log.info(f"---thread {threading.currentThread()} ended---")
+            node.logger.app_log.info(f"---thread {threading.current_thread()} ended---")
 
             # properly end the connection
             s.close()

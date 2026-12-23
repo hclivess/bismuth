@@ -61,7 +61,7 @@ class Codec:
             return Codec._msgpack.unpackb(buf, raw=False, strict_map_key=False)
 
         backend = "msgpack"
-    except ImportError:  # pragma: no cover - fallback path mirrors the stores
+    except ImportError:  # pragma: no cover - JSON fallback when msgpack is missing
         import json as _json
 
         @staticmethod
@@ -172,7 +172,7 @@ class KVStore:
 class _LmdbTxn(KVTxn):
     """THIN passthrough over a live ``lmdb.Transaction``. No per-op allocation or copying — get/put/
     delete forward directly to the raw txn; the only object created is the cursor for range/iterate
-    (lazily, only when a scan is requested), which mirrors what the hand-written stores already do."""
+    (lazily, only when a scan is requested)."""
 
     __slots__ = ("_t",)
 

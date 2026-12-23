@@ -34,12 +34,35 @@ class SignerED25519(Signer):
         self._type = SignerType.ED25519
 
     def from_private_key(self, private_key: Union[bytes, str], subtype: SignerSubType=SignerSubType.MAINNET_REGULAR):
-        """Accepts both bytes[32] or str (hex format)"""
+        """Accepts the 32-byte seed or the 64-byte expanded key (seed || pubkey, what ``_private_key``
+        holds), as bytes or hex str.
+
+        Strict, like SignerECDSA: a private key is NOT a passphrase. The old code routed any hex string
+        shorter than 64 chars (e.g. a seed with leading zero bytes) through from_seed()'s Mersenne-Twister
+        stretch, silently replacing the real key with an unrelated one. Now non-hex input raises, a short
+        seed is left-zero-padded to 32 bytes, and a 64-byte key whose pubkey half doesn't match its seed
+        raises. Passphrase stretching stays available only via the explicit from_seed() entry point."""
         if subtype != SignerSubType.MAINNET_REGULAR:
             self._subtype = subtype
-        if type(private_key) == str:
-            return self.from_seed(private_key, subtype=self._subtype)
-        return self.from_seed(private_key.hex(), subtype=self._subtype)
+        if isinstance(private_key, str):
+            hexkey = private_key.strip().lower()
+            if hexkey.startswith('0x'):
+                hexkey = hexkey[2:]
+            try:
+                raw = bytes.fromhex(hexkey)
+            except ValueError:
+                raise ValueError("SignerED25519.from_private_key: private key is not valid hex")
+        else:
+            raw = bytes(private_key)
+        if len(raw) == 64:
+            seed, pub = raw[:32], raw[32:]
+        elif 1 <= len(raw) <= 32:
+            seed, pub = raw.rjust(32, b'\x00'), None
+        else:
+            raise ValueError("SignerED25519.from_private_key: expected a 32-byte seed or 64-byte key")
+        self.from_seed(seed.hex(), subtype=self._subtype)
+        if pub is not None and pub.hex() != self._public_key:
+            raise ValueError("SignerED25519.from_private_key: public half does not match the seed")
 
     def from_full_info(self, private_key: Union[bytes, str], public_key: Union[bytes, str]=b'', address: str='',
                        subtype: SignerSubType = SignerSubType.MAINNET_REGULAR, verify: bool=True):
@@ -54,8 +77,8 @@ class SignerED25519(Signer):
             # Too long seed, trim (could use better scheme for more entropy)
             seed = seed[:64]
         elif seed == '':
-            # No seed, use urandom
-            seed = urandom(32)
+            # No seed, use urandom (as hex, like every other seed path)
+            seed = urandom(32).hex()
         elif len(seed) < 64:
             # Too short seed, use as PRNG seed
             random.seed(seed)
@@ -77,7 +100,8 @@ class SignerED25519(Signer):
             self._private_key = hexa
             self._public_key = public_key
         except Exception as e:
-            print("Exception {} reading ED25519 private key".format(e))
+            # Fail loud: a bad seed/key otherwise leaves self._key=None and the signer silently broken.
+            raise ValueError("SignerED25519.from_seed: invalid ED25519 seed: {}".format(e))
         # print("identifier", self.identifier().hex())
         self._address = self.address()
 
@@ -127,8 +151,7 @@ class SignerED25519(Signer):
             # print("verif", signature, public_key, len(public_key))
             verifying_key = ed25519.VerifyingKey(public_key)
             verifying_key.verify(signature, buffer)
-        except Exception as e:
-            print(e)
+        except Exception:
             raise ValueError(f"Invalid ED25519 signature from {address}")
         # Reconstruct address from pubkey to make sure it matches
         address_rebuild = cls.public_key_to_address(public_key)

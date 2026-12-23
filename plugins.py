@@ -46,7 +46,6 @@ class PluginManager:
         self.class_plugins = []        # BismuthPlugin instances discovered in loaded modules
         self.services = {}             # name -> object a plugin exposes (e.g. 'token_index' -> its store)
         self._peer_commands = {}       # command_str -> handler(data, socket)
-        self._rest_routes = {}         # (method, (segment, ...)) -> handler(route_list, query)
         self._started = False
         if init:
             self.init()
@@ -117,8 +116,6 @@ class PluginManager:
                 plugin.backfill()
                 for cmd, handler in (plugin.peer_commands() or {}).items():
                     self._peer_commands[cmd] = handler
-                for route_key, handler in (plugin.rest_routes() or {}).items():
-                    self._rest_routes[route_key] = handler
             except Exception as e:
                 self.app_log.warning("Modern plugin '{}' start failed: {}".format(pname, e))
 
@@ -149,25 +146,6 @@ class PluginManager:
         a plugin command matches by exact name (the command is the first token)."""
         cmd = data.split(" ")[0] if isinstance(data, str) else data
         return self._peer_commands.get(cmd)
-
-    @staticmethod
-    def _route_matches(pattern, route):
-        if pattern and pattern[-1] == "*":
-            prefix = pattern[:-1]
-            return len(route) > len(prefix) and tuple(route[:len(prefix)]) == prefix
-        return tuple(route) == tuple(pattern)
-
-    def rest_handle(self, method, route, query):
-        """Dispatch a REST request to a plugin route. Returns (handled: bool, result). ``result`` None with
-        handled=True means the plugin owns the route but found nothing (the caller maps that to 404)."""
-        for (m, pattern), handler in self._rest_routes.items():
-            if m == method and self._route_matches(pattern, list(route)):
-                try:
-                    return True, handler(list(route), query)
-                except Exception as e:
-                    self.app_log.warning("Plugin REST {} {} failed: {}".format(method, route, e))
-                    return True, None
-        return False, None
 
     def teardown(self):
         for plugin in self.class_plugins:

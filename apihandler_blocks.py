@@ -253,7 +253,6 @@ class BlockApiMixin:
         :param peers:
         :return:
         """
-        info = []
         # get the last known block
         since_height = connections.receive(socket_handler)
         where_conditions = connections.receive(socket_handler)

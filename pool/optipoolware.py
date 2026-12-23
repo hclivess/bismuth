@@ -4,20 +4,15 @@
 # for license see LICENSE file
 # .
 
-import connections, time, options, log, socks, hashlib, random, re, essentials, base64, sys, os, math
+import connections, time, options, log, socks, re, essentials, sys, os, math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer   # miner<->pool is HTTP now
 from urllib.parse import urlparse
-from Cryptodome import Random
-from Cryptodome.Hash import SHA
-from Cryptodome.Signature import PKCS1_v1_5
 from Cryptodome.PublicKey import RSA
 import threading
-import statistics
 import json
 
 import logging
 import mining_heavy3 as mining
-import bismuth_serialize
 import pool_store
 
 config = options.Get()
@@ -68,13 +63,12 @@ alt_add = str(_pool_cfg.get("alt_add", "92563981cc1e70d160c176edf368ea4bbc1d8d5b
 # let the node resolve it by address. Default OFF + fail-closed: carry inline whenever unsure.
 pubkey_by_reference = bool(_pool_cfg.get("pubkey_by_reference", False))
 
-# --- hf2 fork awareness (doc/18-D / doc/22 / doc/39) ----------------------------------------------
+# --- hf2 fork awareness (doc/18-D / doc/39 / doc/41) ----------------------------------------------
 # Mirror the node's miner._new_pow + _coinbase_prefix WITHOUT a node object, by reading the node's REST
-# fork view (/api/fork) + the post-fork VM pre-state root (/api/vm/contracts). Until the fork activates
-# these stay (False, "") so the pool behaves EXACTLY as pre-hf2 — zero change on mainnet today.
-# fork_signal is the node's own config flag. NEEDS LIVE VALIDATION across the activation boundary (the
-# blake2b switch mirrors the tested node code, but the VM-state-root commitment + the exact boundary
-# can only be confirmed against a live post-activation node — see pool/README.md / doc/39).
+# fork view (/api/fork). Until the fork activates new_pow stays False so the pool behaves EXACTLY as
+# pre-hf2. cb_prefix is the optional "hf2" fork-readiness signal (the node's own fork_signal config flag):
+# pre-fork it is folded into the coinbase openfield/nonce; post-fork it rides in the coinbase public_key
+# slot (or ""). Nothing else is committed there.
 import fork
 import urllib.request
 
@@ -97,7 +91,9 @@ def _node_post(path, body, timeout=15):
 
 
 new_pow = False        # blake2b Heavy3 active for the block being mined?
-cb_prefix = ""         # coinbase-openfield prefix: fork.FORK2_SIGNAL ("hf2")
+cb_prefix = ""         # optional fork signal: fork.FORK2_SIGNAL ("hf2") or ""
+new_hash = None        # current work: the node's tip hash (set by worker(); shares must match it)
+new_diff = None        # current network difficulty (set by worker())
 
 
 def _refresh_fork_state(tip_height):
@@ -111,8 +107,6 @@ def _refresh_fork_state(tip_height):
         new_pow, cb_prefix = np, prefix
     except Exception:
         new_pow, cb_prefix = False, ""
-
-bin_format_dict = dict((x, format(ord(x), '8b').replace(' ', '0')) for x in '0123456789abcdef')
 
 def percentage(percent, whole):
     return int((percent * whole) / 100)
@@ -237,19 +231,16 @@ def payout(payout_threshold,myfee,othfee):
             transaction = (str(timestamp), str(address), str(recipient), '%.8f' % float(claim - fee), str(keep), str(openfield))  # this is signed
             # print transaction
 
-            # signed over the frozen 6-field buffer (byte-identical to str(transaction).encode())
-            h = SHA.new(bismuth_serialize.signature_buffer(*transaction))
-            signer = PKCS1_v1_5.new(key)
-            signature = signer.sign(h)
-            signature_enc = base64.b64encode(signature)
-            app_log.info("Encoded signature: {}".format(signature_enc.decode("utf-8")))
-
-            verifier = PKCS1_v1_5.new(key)
-            if verifier.verify(h, signature) == True:
+            # signed over the frozen 6-field buffer via the shared wallet signer (RSA PKCS#1 v1.5 / SHA-1,
+            # byte-identical to the old inline signing); sign_rsa re-verifies and returns False on failure.
+            signed = essentials.sign_rsa(*transaction, key, public_key_hashed)
+            if signed:
+                signature_txt = signed[4]
+                app_log.info("Encoded signature: {}".format(signature_txt))
                 app_log.info("Signature valid, submitting payout transaction")
                 # legacy label only; post-hf2 the canonical txid is blake2b(content), so prefer the
                 # node's returned txid (POST /api/transaction -> {"txids": [...]}) over this slice.
-                mytxid = signature_enc[:56].decode("utf-8")
+                mytxid = signature_txt[:56]
                 # hf2 pubkey-by-reference (doc/40): omit the pool's RSA pubkey when the node confirms it is
                 # registered (a prior confirmed payout). Fail-closed: any uncertainty -> carry inline.
                 pub_field = str(public_key_hashed.decode("utf-8"))
@@ -259,7 +250,7 @@ def payout(payout_threshold,myfee,othfee):
                             pub_field = ""        # registered -> the node resolves the key by address
                     except Exception:
                         pass                      # node unreachable / no registry -> inline (safe default)
-                tx_submit = (str(timestamp), str(address), str(recipient), '%.8f' % float(claim - fee), str(signature_enc.decode("utf-8")), pub_field, str(keep), str(openfield)) #float kept for compatibility
+                tx_submit = (str(timestamp), str(address), str(recipient), '%.8f' % float(claim - fee), signature_txt, pub_field, str(keep), str(openfield)) #float kept for compatibility
 
                 # submit the payout over REST (was the socket mpinsert command)
                 try:
@@ -281,12 +272,6 @@ def payout(payout_threshold,myfee,othfee):
     # archive the paid shares + clear the nonce guard (one transaction)
     store.close_round()
 
-
-def bin_convert(string):
-    return ''.join(bin_format_dict[x] for x in string)
-
-def bin_convert_orig(string):
-    return ''.join(format(ord(x), '8b').replace(' ', '0') for x in string)
 
 def s_test(testString):
 
@@ -360,12 +345,12 @@ _signing_key = RSA.importKey(private_key_readable)
 
 def _build_work():
     """The work package handed to a miner (was the socket 'getwork' reply). new_pow switches sha224->blake2b.
-    cb_prefix is the signal[+state-root] commitment: PRE-fork the miner folds it into the openfield/nonce it
-    grinds; POST-fork (doc/41) the miner grinds a BARE nonce and the POOL places cb_prefix in the coinbase
-    public_key slot (it is NOT part of the PoW). NOTE: the external miner clients (optihash/clminer/gpuminer)
-    must honor this bare-nonce post-fork rule — coordinated with their doc/41 update."""
+    cb_prefix is the optional fork signal: PRE-fork the miner folds it into the openfield/nonce it grinds;
+    POST-fork (doc/41) the miner grinds a BARE nonce and the POOL places cb_prefix in the coinbase public_key
+    slot (it is NOT part of the PoW) — so post-fork the work carries cb_prefix="" and any miner client that
+    prepends cb_prefix to its nonce (optihash/clminer/gpuminer) automatically produces a bare nonce."""
     return {"blockhash": new_hash, "diff": mdiff, "pool_address": address,
-            "netdiff": new_diff, "cb_prefix": cb_prefix, "new_pow": new_pow}
+            "netdiff": new_diff, "cb_prefix": "" if new_pow else cb_prefix, "new_pow": new_pow}
 
 
 def process_share(miner_address, sh):
@@ -388,13 +373,18 @@ def process_share(miner_address, sh):
     if not n_test(nonce):
         app_log.warning("Bad nonce format from miner")
         return {"accepted": False, "reason": "bad nonce format"}
+    # The share must be for the CURRENT work. An arbitrary miner-chosen blockhash would let stale shares
+    # be credited, and an empty/short one is cheap to "solve" (or, pre-fix, hung diffme_heavy3 forever).
+    if not new_hash or mine_hash != new_hash:
+        app_log.warning("Stale or foreign blockhash from miner: {}".format(mine_hash[:64]))
+        return {"accepted": False, "reason": "stale or wrong blockhash"}
     app_log.warning("Solution from {}: nonce={} claimed_diff={}".format(miner_address, nonce, sh.get("sdiff")))
 
     diff = new_diff
     db_block_hash = mine_hash
     # Validate with the SAME algo the node consensus uses: diffme_heavy3 hashes address+nonce+blockhash.
     # Pre-fork the submitted nonce includes the miner's cb_prefix (it IS the coinbase openfield); post-fork
-    # (doc/41) it is a BARE nonce — the cb_prefix is the state-root commitment the pool puts in the public_key
+    # (doc/41) it is a BARE nonce — cb_prefix is the optional fork signal the pool puts in the public_key
     # slot, NOT part of the PoW. Either way the node re-runs this exact hash over the stored nonce.
     real_diff = mining.diffme_heavy3(address, nonce, db_block_hash, new_pow=new_pow)
 
@@ -410,23 +400,22 @@ def process_share(miner_address, sh):
                 '%.8f' % float(d["amount"]), str(d["signature"]), str(d["public_key"]),
                 str(d["operation"]), str(d["openfield"])))
         # claim reward. doc/41: post-fork (new_pow) the coinbase is PoW-authorized (never signed) — the bare
-        # PoW nonce goes in the freed signature slot, the "vmsr"<root>[+signal] commitment (cb_prefix) in the
+        # PoW nonce goes in the freed signature slot, the optional "hf2" signal (cb_prefix, or "") in the
         # freed public_key slot, and operation+openfield are left empty (free-form). Pre-fork: RSA-signed.
         if new_pow:
             block_send.append((str(block_timestamp), str(address[:56]), str(address[:56]), '%.8f' % float(0),
-                               str(nonce), str(cb_prefix), "", ""))  # doc/41 coinbase (nonce|commitment)
+                               str(nonce), str(cb_prefix), "", ""))  # doc/41 coinbase (nonce|signal)
             if not any(isinstance(el, list) for el in block_send):
                 block_send = [block_send]
         else:
-            # frozen 6-field signing buffer via the single consensus authority (byte-identical to the
-            # old inline str((...)).encode())
-            h = SHA.new(bismuth_serialize.signature_buffer(
-                str(block_timestamp), str(address[:56]), str(address[:56]), '%.8f' % float(0), "0", str(nonce)))
-            signer = PKCS1_v1_5.new(_signing_key)
-            signature_enc = base64.b64encode(signer.sign(h))
-            block_send.append((str(block_timestamp), str(address[:56]), str(address[:56]), '%.8f' % float(0),
-                               str(signature_enc.decode("utf-8")), str(public_key_hashed.decode("utf-8")),
-                               "0", str(nonce)))  # mining reward tx
+            # frozen 6-field signing buffer via the shared wallet signer (byte-identical RSA PKCS#1 v1.5 /
+            # SHA-1 to the old inline signing); it returns the full 8-field coinbase tx, or False.
+            coinbase = essentials.sign_rsa(str(block_timestamp), str(address[:56]), str(address[:56]), 0, "0",
+                                           str(nonce), _signing_key, public_key_hashed)
+            if not coinbase:
+                app_log.error("Could not sign the coinbase; block not submitted")
+                return {"accepted": False, "reason": "coinbase signing failed"}
+            block_send.append(tuple(coinbase))  # mining reward tx
             if not any(isinstance(el, list) for el in block_send):
                 block_send = [block_send]   # make it a list of lists
 
@@ -537,7 +526,7 @@ if __name__ == "__main__":
 
         try:
             pool_port = int(sys.argv[1])
-        except Exception as e:
+        except Exception:
             pool_port = 8525
 
         HOST, PORT = "0.0.0.0", pool_port

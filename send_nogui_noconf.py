@@ -1,166 +1,213 @@
 """
-Send a transaction from console, with no password nor confirmation asked.
-To be used for unattended, automated processes.
+Send a transaction from the console with no confirmation prompt (unattended / automated use).
 
-This file takes optional arguments,
+Signs locally with the in-tree wallet helpers (``essentials.sign_rsa`` over the frozen signing buffer — the
+private key never leaves this process) and submits to a running node:
 
-arg1: amount to send
-arg2: recipient address
-arg3: operation
-arg4: OpenField data
-arg5: wallet file
-arg6: request confirmation for every transaction
+  * over REST ``POST /api/transaction`` when the node advertises ``rest_api_write`` (the post-hf2 path), else
+  * over the legacy socket ``mpinsert`` command (in-tree ``connections``).
 
-args3,4,6 are not prompted if ran without args
+Positional arguments (kept compatible with send_csv.py):
+
+    amount recipient [operation] [openfield] [wallet] [confirm]
+
+Options: --fee overrides the fee used for the local balance check (default: the node's live base fee from
+``GET /api/fee`` + the openfield/operation surcharges, falling back to the static base fee), --host,
+--rest-port, --socket-port, --transport {auto,rest,socket}.
+
+Exit status: 0 only when the node answered "Success" (tx accepted into its mempool), 1 otherwise — so
+batch callers (send_csv.py) can count real sends.
 """
 
-import base64
+import argparse
+import json
+import socket
 import sys
 import time
+import urllib.error
+import urllib.request
+from decimal import Decimal, InvalidOperation
 
-import socks
-from Cryptodome.Hash import SHA
-from Cryptodome.Signature import PKCS1_v1_5
-
-from bismuthclient import rpcconnections
-from bisbasic import essentials, options
-from bisbasic.essentials import fee_calculate
+import connections
+import essentials
+import options
 from polysign.signerfactory import SignerFactory
+from wallet_helpers import amount_str
 
 
-def connect():
-    if 'regnet' in config.version:
-        port = 3030
-    elif 'testnet' in config.version:
-        port = 2829
-    else:
-        port = 5658
+def default_ports(config):
+    """(socket_port, rest_port) for the configured network."""
+    if "regnet" in config.version:
+        return 3030, int(getattr(config, "rest_api_port", 3031) or 3031)
+    if "testnet" in config.version:
+        return 2829, int(getattr(config, "rest_api_port", 5659) or 5659)
+    return int(getattr(config, "port", 5658) or 5658), int(getattr(config, "rest_api_port", 5659) or 5659)
 
-    return rpcconnections.Connection(("127.0.0.1", int(port)))
 
-if __name__ == "__main__":
+class Node:
+    """Minimal client: REST when available (and writable for submission), socket otherwise."""
+
+    def __init__(self, host, socket_port, rest_port, transport="auto"):
+        self.host = host
+        self.socket_port = int(socket_port)
+        self.api = "http://%s:%d/api" % (host, int(rest_port))
+        self.transport = transport
+        self.caps = None
+        if transport in ("auto", "rest"):
+            try:
+                self.caps = self._get("/capabilities")
+            except Exception as e:
+                if transport == "rest":
+                    raise RuntimeError("REST API unreachable at %s: %s" % (self.api, e))
+
+    # --- transports ---
+    def _get(self, path):
+        with urllib.request.urlopen(self.api + path, timeout=15) as r:
+            return json.loads(r.read(8_000_000).decode("utf-8"))
+
+    def _post(self, path, body):
+        req = urllib.request.Request(self.api + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read(8_000_000).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                return json.loads(e.read(1_000_000).decode("utf-8"))
+            except Exception:
+                return {"error": "http_%d" % e.code}
+
+    def _socket(self, command, arg):
+        s = socket.create_connection((self.host, self.socket_port), timeout=30)
+        try:
+            connections.send(s, command)
+            connections.send(s, arg)
+            return connections.receive(s)
+        finally:
+            s.close()
+
+    @property
+    def rest_ok(self):
+        return self.caps is not None
+
+    @property
+    def rest_write(self):
+        return bool(self.caps and self.caps.get("rest_api_write"))
+
+    # --- operations ---
+    def balance(self, address) -> Decimal:
+        if self.rest_ok:
+            return Decimal(str(self._get("/balance/%s" % address)["balance"]))
+        return Decimal(str(self._socket("balanceget", address)[0]))
+
+    def base_fee(self):
+        """The node's live base fee (post-fork congestion-responsive), or None if not exposed."""
+        if not self.rest_ok:
+            return None
+        try:
+            return Decimal(str(self._get("/fee")["base_fee"]))
+        except Exception:
+            return None
+
+    def submit(self, tx):
+        """-> (accepted: bool, reply, canonical txid or None)."""
+        if self.transport == "rest" and not self.rest_write:
+            raise RuntimeError("node does not accept REST submission (rest_api_write is off)")
+        if self.rest_write:
+            reply = self._post("/transaction", {"transaction": list(tx)})
+            result = reply.get("result") or []
+            txids = reply.get("txids") or [None]
+            return "Success" in [str(x) for x in result], reply, txids[0]
+        for _ in range(3):
+            try:
+                reply = self._socket("mpinsert", list(tx))
+            except Exception as e:
+                reply = "*"
+                print("A problem occurred: %s, retrying" % e)
+            if reply != "*":  # '*' = connection cut
+                return "Success" in [str(x) for x in (reply or [])], reply, None
+            time.sleep(1)
+        return False, reply, None
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Send a Bismuth transaction without confirmation")
+    parser.add_argument("amount", nargs="?")
+    parser.add_argument("recipient", nargs="?")
+    parser.add_argument("operation", nargs="?", default="")
+    parser.add_argument("openfield", nargs="?", default="")
+    parser.add_argument("wallet", nargs="?")
+    parser.add_argument("confirm", nargs="?", default="")
+    parser.add_argument("--fee", help="fee assumed for the local balance check (default: node's live fee)")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--rest-port", type=int)
+    parser.add_argument("--socket-port", type=int)
+    parser.add_argument("--transport", choices=("auto", "rest", "socket"), default="auto")
+    args = parser.parse_args(argv)
+
     config = options.Get()
     config.read()
+    socket_port, rest_port = default_ports(config)
 
-    try:
-        wallet_file = sys.argv[5]
-    except:
-        wallet_file = input("Path to wallet: ")
-
-    try:
-        request_confirmation = sys.argv[6]
-    except:
-        request_confirmation = False
-
-    key, public_key_readable, private_key_readable, encrypted, unlocked, public_key_b64encoded, address, keyfile = essentials.keys_load_new(wallet_file)
-
+    wallet_file = args.wallet or input("Path to wallet: ")
+    key, _pub_readable, private_key_readable, encrypted, _unlocked, public_key_b64encoded, address, _kf = \
+        essentials.keys_load_new(wallet_file)
     if encrypted:
         key, private_key_readable = essentials.keys_unlock(private_key_readable)
+    print("Using address: %s" % address)
 
-    print(f'Number of arguments: {len(sys.argv)} arguments.')
-    print(f'Argument list: {"".join(sys.argv)}')
-    print(f'Using address: {address}')
-
-    # get balance
-
-    s = connect()
-    s._send ("balanceget")
-    s._send (address)  # change address here to view other people's transactions
-    stats_account = s._receive()
-    balance = stats_account[0]
-
-    print("Transaction address: %s" % address)
+    node = Node(args.host, args.socket_port or socket_port, args.rest_port or rest_port, args.transport)
+    balance = node.balance(address)
     print("Transaction address balance: %s" % balance)
 
-    try:
-        amount_input = sys.argv[1]
-    except IndexError:
-        amount_input = input("Amount: ")
-
-    try:
-        recipient_input = sys.argv[2]
-    except IndexError:
-        recipient_input = input("Recipient: ")
-
-    if not SignerFactory.address_is_valid(recipient_input):
+    amount_input = args.amount if args.amount is not None else input("Amount: ")
+    recipient = args.recipient if args.recipient is not None else input("Recipient: ")
+    if not SignerFactory.address_is_valid(recipient):
         print("Wrong address format")
-        sys.exit(1)
-
+        return 1
     try:
-        operation_input = sys.argv[3]
-    except IndexError:
-        operation_input = ""
+        amount = amount_str(amount_input)
+    except (InvalidOperation, ValueError, TypeError):
+        print("Invalid amount: %s" % amount_input)
+        return 1
+    if Decimal(amount) < 0:
+        print("Cannot use negative amounts")
+        return 1
+    operation, openfield = str(args.operation or ""), str(args.openfield or "")
 
-    try:
-        openfield_input = sys.argv[4]
-    except IndexError:
-        openfield_input = ""
-
-    fee = fee_calculate(openfield_input)
-    print("Fee: %s" % fee)
-
-    if request_confirmation:
-        confirm = input("Confirm (y/n): ")
-
-        if confirm != 'y':
-            print("Transaction cancelled, user confirmation failed")
-            exit(1)
-
-    try:
-        float(amount_input)
-        is_float = 1
-    except ValueError:
-        is_float = 0
-        sys.exit(1)
-
-    timestamp = '%.2f' % (time.time() - 5) #remote proofing
-    # TODO: use transaction object, no dup code for buffer assembling
-    transaction = (str(timestamp), str(address), str(recipient_input), '%.8f' % float(amount_input), str(operation_input), str(openfield_input))  # this is signed
-    # TODO: use polysign here
-    h = SHA.new(str(transaction).encode("utf-8"))
-    signer = PKCS1_v1_5.new(key)
-    signature = signer.sign(h)
-    signature_enc = base64.b64encode(signature)
-    txid = signature_enc[:56]
-    # doc/29 §6 bug 2: post-hf2 the canonical id is the content-hash txid (blake2b of the 6-field
-    # pre-image), not the signature prefix. RSA signing itself is unchanged post-fork, so print BOTH ids
-    # labelled by era (no node round-trip needed): use the content txid against an hf2-active node.
-    import bismuth_serialize        # Stage 2 (doc/29): post-fork canonical id is the binary-pre-image txid
-    content_txid = bismuth_serialize.tx_id_v2_s(str(timestamp), str(address), str(recipient_input),
-                                                '%.8f' % float(amount_input), str(operation_input),
-                                                str(openfield_input))
-
-    print(f"Encoded Signature: {signature_enc.decode('utf-8')}")
-    print(f"Transaction ID (pre-hf2, signature prefix): {txid.decode('utf-8')}")
-    print(f"Transaction ID (post-hf2, content hash): {content_txid}")
-
-    verifier = PKCS1_v1_5.new(key)
-
-    if verifier.verify(h, signature):
-        if float(amount_input) < 0:
-            print("Signature OK, but cannot use negative amounts")
-
-        elif float(amount_input) + float(fee) > float(balance):
-            print("Mempool: Sending more than owned")
-
-        else:
-            tx_submit = (str (timestamp), str (address), str (recipient_input), '%.8f' % float (amount_input), str (signature_enc.decode ("utf-8")), str (public_key_b64encoded.decode("utf-8")), str (operation_input), str (openfield_input))
-            while True:
-                try:
-                    s._send("mpinsert")
-                    s._send (tx_submit)
-                    reply = s._receive()
-                    print ("Client: {}".format (reply))
-                    if reply != "*":  # response can be empty due to different timeout setting
-                        break
-                    else:
-                        print("Connection cut, retrying")
-
-                except Exception as e:
-                    print(f"A problem occurred: {e}, retrying")
-                    s = connect()
-                    pass
+    if args.fee is not None:
+        fee = Decimal(str(args.fee))
     else:
-        print("Invalid signature")
+        fee = essentials.fee_calculate(openfield, operation, base_fee=node.base_fee())
+    print("Fee: %s" % fee)
+    if Decimal(amount) + fee > balance:
+        print("Sending more than owned")
+        return 1
 
-    s.close()
+    if args.confirm:
+        if input("Confirm (y/n): ") != "y":
+            print("Transaction cancelled, user confirmation failed")
+            return 1
+
+    timestamp = "%.2f" % (time.time() - 5)  # clock-skew margin
+    tx = essentials.sign_rsa(timestamp, address, recipient, amount, operation, openfield, key,
+                             public_key_b64encoded)
+    if not tx:
+        print("Signing failed (locked wallet or invalid key)")
+        return 1
+    print("Encoded Signature: %s" % tx[4])
+
+    accepted, reply, txid = node.submit(tx)
+    print("Node: %s" % (reply,))
+    if txid:
+        print("Transaction ID: %s" % txid)
+    else:
+        import bismuth_serialize   # socket path: print both era ids (no node round-trip for the canonical one)
+        print("Transaction ID (pre-hf2, signature prefix): %s" % tx[4][:56])
+        print("Transaction ID (post-hf2, content hash): %s"
+              % bismuth_serialize.tx_id_v2_s(tx[0], tx[1], tx[2], tx[3], tx[6], tx[7]))
+    return 0 if accepted else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

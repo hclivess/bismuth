@@ -22,17 +22,19 @@ dbhandler/essentials/mempool (same as rpc_bitcoin.py).
 """
 import json
 import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
+import amounts
+import api_common
+import block_store
 import dbhandler
 import essentials
 import mempool as mp
-import bismuth_serialize
 
 __version__ = "0.2.0"
 _CHAIN_ID = 0xB15  # "BIS"
 _WEI = 10 ** 18
+_WEI_PER_UNIT = _WEI // amounts.SATOSHIS_PER_BIS   # 1 atomic unit (1e-8 BIS) = 1e10 wei — exact integer scaling
 
 # Optional keccak256 for web3_sha3 (Ethereum's Keccak, NOT NIST sha3). Resolved best-effort at import.
 try:
@@ -50,6 +52,17 @@ except Exception:
 
 def _hex(n):
     return hex(int(n))
+
+
+def _wei(amount) -> int:
+    """A BIS amount (decimal string / Decimal / float / int BIS, e.g. a wire or mempool value) -> integer wei,
+    exactly: rounded to 8 dp (ROUND_HALF_EVEN, like the node), then scaled as integer atomic units."""
+    return amounts.to_units(amount) * _WEI_PER_UNIT
+
+
+def _ledger_wei(raw) -> int:
+    """A stored ledger amount column (integer units OR legacy decimal, per the storage mode) -> exact wei."""
+    return block_store.units(raw) * _WEI_PER_UNIT
 
 
 # Methods with no backing — answered with an honest reason. Everything contract-shaped is unsupported
@@ -116,56 +129,31 @@ def _make_handler(node):
         except Exception:
             return None
 
-    def _post_fork():
-        fhv = fh()
-        if fhv is None:
-            return False
-        return (int(getattr(node, "last_block", 0) or 0) + 1) >= int(fhv)
-
     def _mempool_txid(row):
-        # POST-HF2 content-hash txid; pre-fork the legacy signature[:56]. row = 8-field wire tuple.
-        if _post_fork():
-            return bismuth_serialize.tx_id_v2_s(row[0], row[1], row[2], row[3], row[6], row[7])
-        return row[4][:56]
+        # canonical id of a pending 8-field wire tuple (post-hf2 content txid, else signature[:56])
+        return api_common.mempool_txid(node, row)
 
     def _resolve_tx_row(db, txid):
-        """12-field ledger row for a tx id: POST-HF2 the content txid (the ledger's txid index -> its block),
-        else the legacy signature[:56] id or any signature prefix (the signature-prefix index)."""
-        _fh = fh()
+        """12-field ledger row for a tx id (post-hf2 content txid via the txid index, else a >=4-char
+        signature prefix), or None."""
         t = txid[2:] if isinstance(txid, str) and txid.startswith("0x") else txid
-        if not isinstance(t, str) or not t:
-            return None
-        bs = _ledger()
-        if _fh is not None:
-            try:
-                h = bs.txid_height(t)
-            except Exception:
-                h = None
-            if h is not None:
-                for r in bs.get_block(h) or ():
-                    if essentials.format_raw_tx(r, _fh).get("txid") == t:
-                        return r
-        if len(t) >= 4:
-            rows = bs.rows_by_sig_prefix(t, limit=1)
-            if rows:
-                return rows[0]
-        return None
+        return api_common.find_tx_row(_ledger(), t, fh(), min_prefix=4)
 
     def _tx_obj(row):
         # row: 12-field ledger row -> minimal eth-style tx object (hex value, Bismuth from/to addresses).
         _fh = fh()
         tx = essentials.format_raw_tx(row, _fh)
         return {"hash": tx.get("txid"), "blockNumber": _hex(row[0]), "blockHash": row[7],
-                "from": row[2], "to": row[3], "value": _hex(int(float(row[4]) * _WEI)),
+                "from": row[2], "to": row[3], "value": _hex(_ledger_wei(row[4])),
                 "gas": "0x0", "gasPrice": "0x0", "input": "0x", "nonce": "0x0"}
 
     def _base_fee_wei():
         bf = getattr(node, "base_fee", None)
-        bis = float(bf) if bf is not None else float(getattr(essentials, "BASE_FEE", 0.01))
-        return int(bis * _WEI)
+        return _wei(bf if bf is not None else essentials.BASE_FEE)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = api_common.HANDLER_TIMEOUT   # per-socket-op idle timeout (slowloris guard)
 
         def log_message(self, *a):
             pass
@@ -174,7 +162,14 @@ def _make_handler(node):
             return dbhandler.DbHandler.for_node(node)
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                length = -1
+            if length < 0 or length > api_common.MAX_TX_BODY:
+                self.close_connection = True
+                return self._send({"jsonrpc": "2.0", "id": None,
+                                   "error": {"code": -32600, "message": "request body too large"}})
             try:
                 req = json.loads(self.rfile.read(length) or b"{}")
             except ValueError:
@@ -281,8 +276,8 @@ def _make_handler(node):
         # ---- balances ----
         def m_eth_getBalance(self, db, p):
             # p[0] is a Bismuth address (NOT an 0x-eth address). Wei-scaled so eth clients render whole BIS.
-            bal = db.store.balance(p[0])
-            return _hex(int(float(bal) * _WEI))
+            bal = db.store.balance(p[0])   # Decimal BIS
+            return _hex(_wei(bal))
 
         def m_eth_getTransactionCount(self, db, p):
             # CAVEAT: Bismuth has no account nonce. This is confirmed(+pending) tx COUNT for the address,
@@ -382,6 +377,7 @@ def _make_handler(node):
             if mp.MEMPOOL is None:
                 raise Exception("mempool not ready")
             peer_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            api_common.check_tx_submit(node, peer_ip)   # same 'mpinsert' access gate as the socket path
             result = mp.MEMPOOL.merge([[str(f) for f in tx]], peer_ip, db, True, True)
             if "Success" not in " ".join(str(x) for x in (result or [])):
                 raise Exception("tx rejected: %s" % result)
@@ -397,7 +393,7 @@ def _make_handler(node):
             if mp.MEMPOOL is not None:
                 for r in (mp.MEMPOOL.wire_transactions() or []):
                     pending.setdefault(r[1], {})[_mempool_txid(r)] = {
-                        "from": r[1], "to": r[2], "value": _hex(int(float(r[3]) * _WEI))}
+                        "from": r[1], "to": r[2], "value": _hex(_wei(r[3]))}
             return {"pending": pending, "queued": {}}
 
         def m_txpool_inspect(self, db, p):
@@ -479,7 +475,8 @@ class EthereumRPCServer:
     def start(self):
         # bind localhost only: unauthenticated read shim (the lone write path is additionally gated by
         # rest_api_write), expose deliberately via a reverse proxy.
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", self.port), _make_handler(self.node))
+        self._httpd = api_common.make_server(self.node, ("127.0.0.1", self.port), _make_handler(self.node),
+                                             prefix="rpc_ethereum")
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
         self.node.logger.app_log.warning("Status: Ethereum-compatible JSON-RPC shim on port %s" % self.port)
 

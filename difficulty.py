@@ -14,9 +14,10 @@ from decimal import Decimal
 import regnet
 import math
 import time
-from fork import *
-from quantizer import quantize_two, quantize_eight, quantize_ten
-from fork import Fork
+from fork import Fork, is_post_fork
+from quantizer import quantize_two, quantize_ten
+
+_FORK = Fork()   # legacy POW_FORK constants (stateless for the fields read here)
 
 # Difficulty controller constants (a PID-style controller targeting a fixed block time).
 TARGET_BLOCK_TIME = Decimal(60.00)   # desired seconds per block
@@ -91,7 +92,7 @@ def recorded(difficulty):
 
 def difficulty(node, db_handler):
     try:
-        fork = Fork()
+        fork = _FORK
         store = _ledger(db_handler)
 
         block_height = store.tip()
@@ -117,14 +118,12 @@ def difficulty(node, db_handler):
 
         difficulty, hashrate, diff_adjustment, block_time = retarget(
             diff_block_previous, timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440)
-        target = TARGET_BLOCK_TIME
 
         # hf2: past the activation height the LWMA retarget replaces the legacy controller's output
         # (symmetric, delicate, deterministically calculable — doc/18). Inert until a fork is signalled
         # and reached (node.fork_height is None otherwise), so every historical block is unchanged;
         # regnet never reaches here (it returns REGNET_DIFF above).
-        fh = getattr(node, "fork_height", None)
-        if fh is not None and (block_height + 1) >= fh:
+        if is_post_fork(getattr(node, "fork_height", None), block_height + 1):
             import difficulty_lwma
             solvetimes = _recent_solvetimes(db_handler, block_height, difficulty_lwma.WINDOW)
             if solvetimes:

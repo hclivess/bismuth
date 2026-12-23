@@ -1,75 +1,82 @@
 """Batch reward payout sender driven by a CSV file.
 
-Reads ``rewards.csv`` (one ``address,amount,extra`` payout per line) and, for
-each row, shells out to :mod:`send_nogui_noconf` to broadcast the payment via a
-running node. Without ``--yes`` it only prints the commands it would run (dry
-run); with ``--yes`` it actually sends. See the usage notes below for the exact
-CSV format and the (intentional lack of) safety guarantees.
+Reads a CSV (default ``rewards.csv``; one ``address,amount[,extra]`` payout per line) and, for each row,
+runs :mod:`send_nogui_noconf` to sign locally and broadcast the payment via a running node. Without
+``--yes`` it only prints what it would send (dry run); with ``--yes`` it actually sends.
+
+Example ``rewards.csv``::
+
+    25125e9bb305fafd51ceb2858d355f77da99550b933ec0923cd156ff,1310.4750655411829,5111
+    8f2d03c817c3d36a864c99a27f6b6179eb1898a631bc007a7e0ffa39,603.0595488461871,2352
+
+The amount actually sent is the CSV amount minus ``--fee`` (default 0.01, the static base fee; post-fork
+the node's base fee is congestion-responsive — see ``GET /api/fee`` — so set it accordingly), so the
+payout plus its fee equals the CSV figure. A row is counted as sent ONLY when send_nogui_noconf exits 0
+(the node answered "Success"); failures are reported and summarised, never counted as sent.
+
+NO SAFETY there beyond that: be sure what you do.
 """
-
-import time
-import sys
-
-"""
-Call send_nogui.py (edit not to require manual confirmation)
-for each address to pay.
-
-rewards.csv is to be in the same dir.
-format is one payout per line, comma separated, address,amount,extra
-
-```25125e9bb305fafd51ceb2858d355f77da99550b933ec0923cd156ff,1310.4750655411829,5111
-8f2d03c817c3d36a864c99a27f6b6179eb1898a631bc007a7e0ffa39,603.0595488461871,2352
-0fc9b60126b8b5be3ab990eea6f184b02c1c0c5352709d023256ca58,459.7303448474547,1793```
-
-Amount really sent will be reduced by the tx fee, 0.01
-
-NO SAFETY there, be sure what you do.
-
-The node has to be running with mempool on disk, not on ram or send_nogui does not work!!!
-"""
-
-
 
 import argparse
-import os
+import subprocess
+import sys
+import time
+from decimal import Decimal, InvalidOperation
 
-__version__ = "0.0.1"
+from wallet_helpers import amount_str
+
+__version__ = "0.1.0"
+
+SEND_PATH = "send_nogui_noconf.py"
+PYTHON_EXECUTABLE = sys.executable or "python3"
 
 
-SEND_PATH = "send_nogui_noconf.py" # path to modified send_no_gui.py in the Bismuth Dir.
-# That node has to be running with mempool on disk, not on ram!!!
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Bismuth batch reward sender")
+    parser.add_argument("-y", "--yes", action="store_true", help="actually send (default: dry run)")
+    parser.add_argument("-w", "--wallet", required=True, help="path to wallet.der")
+    parser.add_argument("-f", "--file", default="rewards.csv", help="payout CSV (address,amount[,extra])")
+    parser.add_argument("--fee", default="0.01", help="fee deducted from each payout (default 0.01)")
+    args = parser.parse_args(argv)
 
-PYTHON_EXECUTABLE = "python3"
-
-parser = argparse.ArgumentParser(description='Bismuth Batch reward sender')
-# parser.add_argument("-v", "--verbose", action="count", default=False, help='Be verbose.')
-parser.add_argument("-y", "--yes", action="count", default=False, help='Do send')
-parser.add_argument("-w", "--wallet", help='Path to wallet, use quotation marks')
-args = parser.parse_args()
-
-if not args.wallet:
-    parser.error("--wallet/-w is required (path to wallet.der)")
-
-total = 0
-nb = 0
-for line in open('rewards.csv' , 'r'):
-    data = line.strip().split(',')
-    print (data)
-    if len(data) > 1:
+    fee = Decimal(args.fee)
+    total, sent, failed = Decimal(0), 0, []
+    with open(args.file, "r") as f:
+        rows = [line.strip().split(",") for line in f if line.strip()]
+    for data in rows:
+        if len(data) < 2:
+            continue
+        address = data[0].strip()
         try:
-            total += float(data[1])
-            data[1] = float(data[1]) - 0.01
-            # send_nogui_noconf.py positional args: amount recipient operation openfield wallet
-            command = f'{PYTHON_EXECUTABLE} {SEND_PATH} {data[1]} {data[0]} "" "" "{args.wallet}"'
-            if args.yes:
-                print(f"Running: {command} tx")
-                os.system(command)
-            else:
-                print(f"Check: {command}, didn't you forget the magic word?")
-                sys.exit(0)
-            nb += 1
-            time.sleep(1)
-        except Exception as e:
-            print (e)
+            gross = Decimal(data[1].strip())
+            amount = amount_str(gross - fee)
+        except (InvalidOperation, ValueError):
+            print("Skipping row with bad amount: %s" % data)
+            failed.append(address)
+            continue
+        if Decimal(amount) <= 0:
+            print("Skipping %s: amount %s does not cover the fee %s" % (address, gross, fee))
+            failed.append(address)
+            continue
+        command = [PYTHON_EXECUTABLE, SEND_PATH, amount, address, "", "", args.wallet, "--fee", str(fee)]
+        if not args.yes:
+            print("Would run: %s (pass --yes to send)" % " ".join(command))
+            continue
+        print("Running: %s" % " ".join(command))
+        rc = subprocess.call(command)
+        if rc == 0:
+            sent += 1
+            total += gross
+        else:
+            print("FAILED (exit %d): %s %s" % (rc, address, amount))
+            failed.append(address)
+        time.sleep(1)
 
-print(f"{nb} Transactions, {total} $BIS total.")
+    print("%d transactions sent, %s $BIS total (gross)." % (sent, total))
+    if failed:
+        print("%d FAILED: %s" % (len(failed), ", ".join(failed)))
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

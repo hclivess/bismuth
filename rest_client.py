@@ -17,13 +17,43 @@ HTTP/parse error returns ``None`` (discovery) or raises a clear error (fetch) so
 back to socket sync rather than stalling.
 """
 import concurrent.futures
-import gzip
 import json
 import urllib.request
+import zlib
 
 DEFAULT_TIMEOUT = 10
 DEFAULT_CHUNK = 100      # blocks per HTTP request
 DEFAULT_WORKERS = 8      # concurrent requests
+# Peer responses are untrusted: cap the raw body AND the gzip-decompressed body (a tiny gzip bomb otherwise
+# inflates to gigabytes). Matches the socket protocol's framing cap (connections.MAX_PAYLOAD).
+MAX_RESPONSE_BYTES = 100 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 100 * 1024 * 1024
+
+
+class ResponseTooLarge(ValueError):
+    pass
+
+
+def _read_body(r, max_bytes=MAX_RESPONSE_BYTES, max_decompressed=MAX_DECOMPRESSED_BYTES):
+    """Read an HTTP response body with hard caps on the wire size and on the gzip-inflated size."""
+    raw = r.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ResponseTooLarge("peer response exceeds %d bytes" % max_bytes)
+    if r.headers.get("Content-Encoding") == "gzip":
+        raw = gunzip_capped(raw, max_decompressed)
+    return raw
+
+
+def gunzip_capped(data, max_len=MAX_DECOMPRESSED_BYTES):
+    """gzip-decompress ``data`` producing at most ``max_len`` bytes; raise if the stream would inflate
+    beyond that (bomb) or is truncated/corrupt."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(data, max_len)
+    if d.unconsumed_tail:
+        raise ResponseTooLarge("decompressed peer response exceeds %d bytes" % max_len)
+    if not d.eof:
+        raise ValueError("truncated gzip response")
+    return out
 
 
 def base_url(host, port):
@@ -34,9 +64,7 @@ def _get_json(url, timeout=DEFAULT_TIMEOUT):
     """GET ``url`` advertising gzip, transparently decompress, and parse JSON."""
     req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
-        if r.headers.get("Content-Encoding") == "gzip":
-            raw = gzip.decompress(raw)
+        raw = _read_body(r)
     return json.loads(raw.decode("utf-8"))
 
 
@@ -126,9 +154,7 @@ def fetch_sync_range(host, port, start, end, timeout=DEFAULT_TIMEOUT):
         req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             ctype = (r.headers.get("Content-Type") or "")
-            raw = r.read()
-            if r.headers.get("Content-Encoding") == "gzip":
-                raw = gzip.decompress(raw)
+            raw = _read_body(r)
         if "octet-stream" in ctype:
             import sync_codec
             return sync_codec.decode_blocks(raw)

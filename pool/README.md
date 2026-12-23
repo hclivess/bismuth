@@ -38,15 +38,17 @@ cd pool/optihash && python3 optihash.py        # reads miner.toml
 ## hf2 readiness
 
 The PoW swap (sha224 → blake2b) is bundled into the single hf2 fork. The pool reads the node's REST
-`/api/fork` each block and, post-activation, validates shares with blake2b and stamps the `hf2` readiness
-signal (+ the VM state root) into the coinbase — mirroring the node's `miner.py` / `mining_heavy3`.
+`/api/fork` each block and, post-activation, validates shares with blake2b and builds the doc/41 coinbase
+(bare PoW nonce in the signature slot, the optional `hf2` signal or `""` in the public_key slot; the work
+package then carries `cb_prefix=""` so miners grind a bare nonce) — mirroring the node's `miner.py` /
+`mining_heavy3`.
 
 - **Signalling** is driven by the node's own `fork_signal` config flag (set it on the pool's node to vote
   the fork in).
 - Until activation the pool behaves **exactly as pre-hf2** (no change today).
 - ⚠️ The blake2b switch mirrors the node's tested code, but the **end-to-end fork transition** (incl. the
-  post-activation VM-state-root commitment and the exact boundary) **needs live validation on a real pool
-  + miners before the fork** — see `doc/39`.
+  post-activation coinbase layout and the exact boundary) **needs live validation on a real pool + miners
+  before the fork** — see `doc/39`.
 
 ## Configuration
 
@@ -82,10 +84,12 @@ The pool↔miner protocol is **HTTP/JSON** (the pool runs a stdlib `http.server`
 
 1. `GET /work` → `{blockhash, diff, pool_address, netdiff, cb_prefix, new_pow}`.
 2. The miner Heavy3-hashes `pool_address + openfield + blockhash` (sha224 pre-fork / blake2b post-fork,
-   `openfield = cb_prefix + nonce`) until a nonce meets the share difficulty, then `POST /share`
-   (the found nonce as JSON).
-3. The pool validates the share against the node's `mining_heavy3` (same algo the node consensus uses); if
-   it meets the **network** difficulty it pulls the mempool from the node, builds + RSA-signs the coinbase,
+   `openfield = cb_prefix + nonce`; post-fork `cb_prefix` is `""`, i.e. a bare nonce) until a nonce meets
+   the share difficulty, then `POST /share` (the found nonce + the work `blockhash` as JSON).
+3. The pool rejects a share whose `blockhash` is not the current work hash (stale/foreign), then validates
+   it against the node's `mining_heavy3` (same algo the node consensus uses); if it meets the **network**
+   difficulty it pulls the mempool from the node, builds the coinbase (RSA-signed pre-fork, PoW-authorized
+   post-fork),
    and submits the block to the node via **`POST /api/block`** (socket broadcast only as a fallback).
 4. Shares are recorded in the pool's LMDB store (`poolstore/`, `pool/pool_store.py`); the autopayout thread pays out hourly per PPLNS, minus fees.
 

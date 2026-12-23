@@ -455,12 +455,12 @@ def blocks_from_rows(rows):
     import amounts
     by_h = {}
     for r in rows:
-        r = amounts.display_row(r)
         try:
             h = int(r[0])
         except (TypeError, ValueError, IndexError):
             continue
         if h <= 0:
             continue
-        by_h.setdefault(h, []).append((r[1], r[2], r[3], r[4], r[5], r[6], r[10], r[11]))
+        # the exact consensus amount, never a float (display_row would fork amounts above 2**53 units)
+        by_h.setdefault(h, []).append((r[1], r[2], r[3], amounts.consensus_amount(r[4]), r[5], r[6], r[10], r[11]))
     return [by_h[h] for h in sorted(by_h)]

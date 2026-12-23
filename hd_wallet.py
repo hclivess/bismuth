@@ -30,6 +30,7 @@ from base64 import b64encode
 
 from coincurve import PrivateKey
 
+import amounts
 from polysign.signer_ecdsa import SignerECDSA
 from polysign.signer import SignerSubType
 
@@ -229,7 +230,7 @@ def sign_transaction(signer, timestamp, address, recipient, amount, operation=""
     encoding fails loudly here rather than being silently rejected by the node."""
     import bismuth_serialize
     from polysign.signerfactory import SignerFactory
-    amount_s = "%.8f" % float(amount)
+    amount_s = amounts.from_units(amounts.to_units(amount))   # exact 8-dp, ROUND_HALF_EVEN like the node
     if post_fork and SignerFactory.is_single_sig_ecdsa(str(address)):
         # Stage 2 (doc/29): sign the BINARY-pre-image content txid (tx_id_v2_s), matching the digester.
         txid = bismuth_serialize.tx_id_v2_s(str(timestamp), str(address), str(recipient),

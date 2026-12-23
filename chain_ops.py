@@ -1,15 +1,13 @@
 """
 Chain-maintenance operations: rollback, the ``blocknf`` ("block not found") fork resolution, genesis
 seeding and snapshot bootstrap of a fresh ledger, and the peer-difficulty divergence detector + guarded
-self-heal. They take ``node``/``db_handler`` explicitly. ``node.py`` re-exports ``blocknf`` so
-``worker.py``'s ``from node import blocknf`` keeps working.
+self-heal. They take ``node``/``db_handler`` explicitly.
 
 The ledger is ONE LMDB environment (``block_store``): a rollback is one atomic transaction that drops the
 blocks and every index entry they created, so there is nothing to reconcile after a crash.
 """
 import os
 import shutil
-import threading
 import time
 
 import essentials
@@ -20,6 +18,7 @@ def _rollback_plugin_stores(node, db_handler, block_height):
     """Roll the plugin-owned stores (token/alias index) back with the ledger: drop heights >= block_height."""
     db_handler.tokens_rollback(node, block_height)
     db_handler.aliases_rollback(node, block_height)
+    node.plugin_manager.dispatch_rollback(block_height)
 
 
 def rollback(node, db_handler, block_height):
@@ -68,9 +67,6 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
 
     my_time = time.time()
     log = node.logger.app_log
-    if not hasattr(node, "fork_lock"):
-        node.fork_lock = threading.Lock()
-
     def _skip(reason, state=fr.UNKNOWN, height=None, bhash=None, cache_key=None, verdict=None):
         if cache_key is not None:
             fr._cache_put(node, cache_key, verdict or state)
@@ -214,6 +210,16 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
         log.warning("Database lock acquired")
         backup_data, adopted, new_tip = None, False, tip
         try:
+            # the measurement ran without db_lock: if another thread digested in the meantime, the measured tip
+            # is stale and rolling back to the ancestor could discard blocks the held branch never beat
+            try:
+                now = db_handler.block_max_ram()
+                moved = (int(now['block_height']), str(now['block_hash'])) != (tip, tip_hash)
+            except Exception:
+                moved = True
+            if moved:
+                return _skip("our tip moved during the measurement — re-measure next time", fr.UNKNOWN, tip,
+                             tip_hash)
             log.warning(f"Fork resolution ({peer_ip}): REORG — rolling back {tip - ancestor} block(s) to the measured "
                         f"ancestor {ancestor} to adopt a held branch of {len(held)} block(s) reaching {their_tip}")
             backup_data = db_handler.backup_higher(ancestor + 1)
@@ -227,7 +233,6 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
                 log.warning(f"Fork resolution ({peer_ip}): peer's branch validated only to {new_tip} (< our {tip}) — "
                             f"restoring our own branch from the backup")
                 if int(node.last_block) > ancestor:
-                    rollback(node, db_handler, ancestor + 1)
                     _roll_to_locked(node, db_handler, ancestor)
                 fr.invalidate(node)
                 _apply_blocks_locked(node, db_handler, fr.blocks_from_rows(backup_data), "127.0.0.1")
@@ -334,7 +339,7 @@ def _blocknf_legacy(node, block_hash_delete, peer_ip, db_handler, hyperblocks=Fa
 
     if not node.db_lock.locked():
         node.db_lock.acquire()
-        node.logger.app_log.warning(f"Database lock acquired")
+        node.logger.app_log.warning("Database lock acquired")
         backup_data = None  # used in "finally" section
         skip = False
         reason = ""
@@ -385,7 +390,7 @@ def _blocknf_legacy(node, block_hash_delete, peer_ip, db_handler, hyperblocks=Fa
         finally:
             node.db_lock.release()
 
-            node.logger.app_log.warning(f"Database lock released")
+            node.logger.app_log.warning("Database lock released")
 
             if skip:
                 rollback = {"timestamp": my_time, "height": db_block_height, "ip": peer_ip,

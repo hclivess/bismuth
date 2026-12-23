@@ -55,7 +55,7 @@ def test_api_getblockrange_classifies_normal_tx(client):
     # api_getblockrange -> blocktojsondiffs splits each block into a `mining_tx` (reward != 0) and the
     # normal `transactions` (reward == 0). In integer-storage mode this hinges on format_raw_tx
     # returning a NUMERIC reward so `reward == 0` holds; a string '0.00000000' would be != 0 and
-    # misclassify the send as a mining tx, dropping it from `transactions`. Locks that path (doc/16).
+    # misclassify the send as a mining tx, dropping it from `transactions`. Locks that path (doc/05).
     client.mine(1)
     start = client.command("blocklastjson")["block_height"]
     marker = "rangeclassify"

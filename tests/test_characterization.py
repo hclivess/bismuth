@@ -161,7 +161,7 @@ def test_rollback_allowed_policy():
     assert rollback_allowed(n, 900) is True
 
 
-# --- frozen consensus serialization boundary (doc/16 phase 1) ------------------------------------
+# --- frozen consensus serialization boundary (doc/29) ------------------------------------
 
 def test_consensus_signature_buffer_is_frozen():
     import bismuth_serialize

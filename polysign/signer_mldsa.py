@@ -12,9 +12,9 @@ scheme:
     embed the way ed25519 does), exactly like Bismuth's RSA scheme. The full pubkey rides in the tx's
     `public_key` field; the address commits to it.
 
-This is the post-quantum OPTION made real and testable (doc/20). It is **inert on consensus** until a
-signalled `pq` fork enables acceptance of these signature types — the code exists and round-trips, but
-no mainnet path mints or validates ML-DSA txs yet.
+This is the post-quantum signer family (doc/20). It activates on consensus WITH hf2: ML-DSA senders are a
+post-fork sender type (``SignerFactory.address_is_post_fork_sender_type``), so the digester rejects them
+below the fork height and accepts them from activation on, through the same ``verify_tx_signature`` path.
 
 Each level is its own self-identifying signer (own `SignerType`, own distinct 4-byte address version),
 sharing all behaviour through `_SignerMLDSABase`. `SignerMLDSA` is kept as a back-compat alias for the
@@ -23,8 +23,8 @@ Category-3 `SignerMLDSA65`.
 Depends on `dilithium-py` (pure-Python ML-DSA), imported lazily by the factory so RSA-only nodes have
 no hard dependency on it.
 
-NATIVE VERIFY ACCELERATION (perf): pure-Python ML-DSA *verification* is the expensive part once a `pq`
-fork activates these signers on consensus — every node re-verifies every ML-DSA signature. A node may
+NATIVE VERIFY ACCELERATION (perf): pure-Python ML-DSA *verification* is the expensive part once hf2
+activates these signers on consensus — every node re-verifies every ML-DSA signature. A node may
 opt into a native (C) verifier for a 10-100x speed-up WITHOUT changing the pure-Python default that
 keeps RSA-only / dependency-light nodes working: set `BISMUTH_MLDSA_NATIVE_MODULE=<importable.module>`
 to a module exposing `verify(level_name, pk: bytes, msg: bytes, sig: bytes) -> bool`

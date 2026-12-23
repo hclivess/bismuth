@@ -1,10 +1,12 @@
 """
-Ledger access for the node: ``DbHandler`` is a thin, thread-safe facade over the ONE LMDB ledger
+Ledger access for the node: ``DbHandler`` is a thin facade over the ONE LMDB ledger
 (``block_store.BlockStore``). It keeps the semantic read helpers the node has always called
 (``last_block_hash``, ``pubkeyget``, ``blocksync`` …), the block commit, and the reorg rollback. Every
 handler shares the process-wide store (``block_store.open_ledger``), so constructing one is free.
 """
 import sys
+
+import amounts
 
 import essentials
 from quantizer import quantize_two
@@ -93,7 +95,7 @@ class DbHandler:
             rows = self.store.get_block(h)
             if not rows:
                 break
-            result = [(r[1], r[2], r[3], r[4], r[5], r[6], r[10], r[11]) for r in rows]
+            result = [(r[1], r[2], r[3], amounts.consensus_amount(r[4]), r[5], r[6], r[10], r[11]) for r in rows]
             blocks_fetched.append(result)
             total_size += sys.getsizeof(str(result))
             h += 1

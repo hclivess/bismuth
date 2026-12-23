@@ -57,16 +57,16 @@ def node_proc():
     # ledger (kvstore.store_path), so wiping them leaves a mainnet/testnet node on the same machine untouched.
     for _d in ("blockstore", "tokenindex"):
         shutil.rmtree(os.path.join(ROOT, "static/%s-regmode.db" % _d), ignore_errors=True)
-    try:
-        os.remove(os.path.join(ROOT, "node.log"))
-    except OSError:
-        pass
+    # never touch node.log: a mainnet node may be running from this directory (it ignores config_custom.toml
+    # via BISMUTH_IGNORE_CONFIG_CUSTOM, so the regnet overlay below is safe for it)
     shutil.copy(os.path.join(ROOT, "tests/config_custom.toml"),
                 os.path.join(ROOT, "config_custom.toml"))
 
     log = open(os.path.join(ROOT, "node_test.log"), "w")
+    env = dict(os.environ, BISMUTH_LOG_FILE="node_regnet_test.log")
+    env.pop("BISMUTH_IGNORE_CONFIG_CUSTOM", None)
     proc = subprocess.Popen([sys.executable, "node.py", REGNET_PARAM],
-                            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env)
     # Poll for readiness instead of a blind sleep.
     deadline = time.time() + 90
     while time.time() < deadline:

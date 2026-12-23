@@ -38,13 +38,6 @@ hashcount = int(_mc["hashcount"])
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 app_log = logging.getLogger("optihash")
 
-bin_format_dict = dict((x, format(ord(x), '8b').replace(' ', '0')) for x in '0123456789abcdef')
-
-
-def bin_convert(string):
-    return ''.join(bin_format_dict[x] for x in string)
-
-
 # NOTE: the old standalone diffme() + bin_convert_orig() were removed — they were dead (their only call
 # sites were commented out) and hardcoded sha224, a post-hf2 wrong-algo footgun. The authoritative diff
 # check is mining_heavy3.diffme_heavy3(..., new_pow=) (the SAME function the node consensus uses).
@@ -70,8 +63,9 @@ def miner(q, pool_address, db_block_hash, diff, mining_condition, netdiff, hq, t
                 tries = tries + 1
                 # generate the "address" of a random backyard that we will sample in this try
                 seed = ('%0x' % getrandbits(128-32))
-                # this part won't change, so concat once only. hf2: fold the fork-signal prefix (cb_prefix)
-                # into the PoW input so it matches the node's openfield = cb_prefix+seed+nonce (miner.py:86-88).
+                # this part won't change, so concat once only. Pre-fork: fold the fork-signal prefix (cb_prefix)
+                # into the PoW input so it matches the node's openfield = cb_prefix+seed+nonce. Post-fork
+                # (doc/41) cb_prefix is "" -> a bare nonce, exactly what the node hashes from the sig slot.
                 prefix = pool_address + cb_prefix + seed
                 # This is where the actual hashing takes place (dual-algo via _pow_digest: sha224 / blake2b)
                 possibles = [nonce for nonce in try_arr if
@@ -81,11 +75,11 @@ def miner(q, pool_address, db_block_hash, diff, mining_condition, netdiff, hq, t
                 try:
                     t2 = time.time()
                     h1 = int(((nonce_time*hashcount) / (t2 - t1))/1000)
-                except Exception as e:
+                except Exception:
                     h1 = 1
                 if possibles:
                     for nonce in possibles:
-                        # add the seed back to get a full 128 bits nonce; hf2: prepend cb_prefix so the
+                        # add the seed back to get a full 128 bits nonce; pre-fork prepend cb_prefix so the
                         # submitted nonce IS the coinbase openfield (cb_prefix+seed+nonce) the node expects.
                         nonce = cb_prefix + seed + nonce
                         # full-precision recheck — same dual-algo as the pre-filter via new_pow=
@@ -125,7 +119,6 @@ def miner(q, pool_address, db_block_hash, diff, mining_condition, netdiff, hq, t
 
 
 def runit():
-    connected = 0
     dh = 0
     hq = Queue()
 
@@ -139,9 +132,11 @@ def runit():
             diff = int(wp["diff"])
             paddress = wp["pool_address"]
             netdiff = int(wp["netdiff"])
-            # hf2: the fork-signal coinbase prefix to fold into the openfield + whether blake2b PoW is active
-            cb_prefix = wp.get("cb_prefix", "")
+            # hf2: the fork-signal coinbase prefix to fold into the openfield + whether blake2b PoW is active.
+            # doc/41: post-fork the PoW is over a BARE nonce, so never fold a prefix in then (even if an older
+            # pool still sends one).
             new_pow = bool(wp.get("new_pow", False))
+            cb_prefix = "" if new_pow else wp.get("cb_prefix", "")
 
             diff_hex = math.floor((diff / 8) - 1)
             mining_condition = db_block_hash[0:diff_hex]

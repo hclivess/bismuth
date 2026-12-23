@@ -1,5 +1,6 @@
 """
-fee_dynamics.py — post-fork DYNAMIC base fee (gated in essentials.fee_calculate).
+fee_dynamics.py — post-fork DYNAMIC base fee (gated in digest.process_block_data, which computes
+node.base_fee once per block and passes it to essentials.fee_calculate).
 
 The fee analogue of the LWMA difficulty: a smooth, demand-responsive, *calculable* base fee. It scales
 with recent block CONGESTION over a window and is clamped, so it rises gently under load and falls when

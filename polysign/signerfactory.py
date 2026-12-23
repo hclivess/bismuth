@@ -30,8 +30,6 @@ _OPTIONAL_SIGNERS = {
     "SignerMLDSA65": ("polysign.signer_mldsa", "SignerMLDSA65"),   # ML-DSA-65 / NIST Cat 3 (doc/20)
     "SignerMLDSA87": ("polysign.signer_mldsa", "SignerMLDSA87"),   # ML-DSA-87 / NIST Cat 5 (doc/20)
     "SignerSECP256R1": ("polysign.signer_secp256r1", "SignerSECP256R1"),   # P-256 / secp256r1 ECDSA
-    "SignerBTC": ("polysign.signer_btc", "SignerBTC"),
-    "SignerCRW": ("polysign.signer_crw", "SignerCRW"),
     "SignerMultisig": ("polysign.signer_multisig", "SignerMultisig"),      # native M-of-N (doc/23 §2, hf2)
 }
 _optional_signer_cache = {}
@@ -62,8 +60,7 @@ def signer_for_type(signer_type: SignerType) -> Union[Type[Signer], None]:
                 SignerType.MLDSA: "SignerMLDSA",   # ML-DSA-65 post-quantum (doc/20); == SignerType.MLDSA65
                 SignerType.MLDSA44: "SignerMLDSA44",   # ML-DSA-44 / NIST Cat 2 (doc/20)
                 SignerType.MLDSA87: "SignerMLDSA87",   # ML-DSA-87 / NIST Cat 5 (doc/20)
-                SignerType.SECP256R1: "SignerSECP256R1",   # P-256 / secp256r1 ECDSA
-                SignerType.BTC: "SignerBTC", SignerType.CRW: "SignerCRW"}
+                SignerType.SECP256R1: "SignerSECP256R1"}   # P-256 / secp256r1 ECDSA
     name = optional.get(signer_type)
     return _load_optional_signer(name) if name else None
 
@@ -82,13 +79,6 @@ class SignerFactory:
         signer = signer_class()
         signer.from_private_key(private_key, subtype=subtype)
         return signer
-
-    @classmethod
-    def from_full_info(cls, private_key: Union[bytes, str], public_key: Union[bytes, str]=b'', address: str='',
-                       signer_type: SignerType=SignerType.RSA, subtype: SignerSubType=SignerSubType.MAINNET_REGULAR,
-                       verify: bool=True) -> Signer:
-        """Build a signer from full key info (not implemented; placeholder)."""
-        pass
 
     # ML-DSA (44/65/87) and secp256r1 carry a distinct 4-byte base58 address VERSION that self-identifies the
     # scheme. Their leading characters can collide (ML-DSA-44 and -87 both render "KALo…"), so they are routed
@@ -230,10 +220,10 @@ class SignerFactory:
             # hf2 coinbase (doc/29 §2.C + doc/41): the mining-reward tx is NEVER signature-verified.
             # Authorization = PoW (binds address+nonce+blockhash, miner.py) + the reward FORMULA (the node
             # recomputes amount+fees, digest.py — never trusts a wire amount). doc/41 repurposes the freed
-            # signature/public_key slots as the MINING HEADER (slot[4]=PoW nonce, slot[5]="vmsr"<root>
-            # commitment), so they are NO LONGER required empty — they carry the nonce + state-root
-            # commitment (the nonce is PoW-checked, the root is enforced against ours in digest.py). They
-            # are opaque here; we only keep the coinbase canonical (must come BEFORE the single-sig /
+            # signature/public_key slots as the MINING HEADER (slot[4]=PoW nonce, slot[5]=the miner's
+            # commitment, today the "hf2" readiness marker or empty), so they are NO LONGER required empty
+            # (the nonce is PoW-checked; both slots are length-bounded in digest_tx.py). They are opaque
+            # here; we only keep the coinbase canonical (must come BEFORE the single-sig /
             # pubkey-by-reference branches so the header is never mistaken for a key/signature).
             if str(recipient) != str(address):
                 # the reward is credited to the miner address (PoW-bound); a coinbase paying elsewhere is

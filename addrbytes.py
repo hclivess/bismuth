@@ -7,7 +7,7 @@ on read.
 
 THE HARD CONSTRAINT: the field is not always an address. It is truncated to 56 chars at write time and
 on the real chain carries non-address sentinels that MUST survive byte-for-byte — ``"genesis"``,
-``"Hypernode"``, VM contract addresses, and 56-hex sinks like ``SHIELD_SINK``. base58 is not a safe
+``"Hypernode"``, legacy 56-hex sink addresses, and any other free text a historical row carries. base58 is not a safe
 universal codec (arbitrary text isn't base58-decodable, and decodable text only round-trips when it is
 the *canonical* encoding). So this is a tagged union with a verbatim UTF-8 fallback, and the encoder
 PROVES the round-trip before committing to a structured tag; anything that doesn't provably re-encode
@@ -25,7 +25,7 @@ TAG_ECDSA    = 0x01   # secp256k1 Bis1 (short):     body = b58decode(addr)      
 TAG_ED25519  = 0x02   # ED25519 Bis1 (long):        body = b58decode(addr)
 TAG_VERSIONED= 0x03   # ML-DSA / secp256r1:         body = b58decode(addr)
 TAG_MULTISIG = 0x04   # native multisig Bism/mBis:  body = b58decode(addr)
-TAG_VERBATIM = 0xFF   # genesis / sinks / contract / non-address / truncated: u8 len || raw UTF-8
+TAG_VERBATIM = 0xFF   # genesis / sinks / non-address / truncated: u8 len || raw UTF-8
 
 
 def _verbatim(b):
@@ -83,7 +83,7 @@ def pack_addr(s):
     except Exception:
         pass
 
-    # 3) genesis / sinks / contract / any non-address / truncated mid-string -> verbatim.
+    # 3) genesis / sinks / any non-address / truncated mid-string -> verbatim.
     return _verbatim(b)
 
 

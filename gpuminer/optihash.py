@@ -18,7 +18,6 @@ by the test suite.
 import time, socks, connections, math
 from multiprocessing import freeze_support, Queue
 from random import getrandbits
-from hashlib import sha224
 
 import mining_heavy3 as mining
 
@@ -53,32 +52,6 @@ mname = _mc["miner_name"]
 hashcount = _mc["hashcount"]
 
 # load config
-
-bin_format_dict = dict((x, format(ord(x), '8b').replace(' ', '0')) for x in '0123456789abcdef')
-
-
-def bin_convert(string):
-    """Convert a hex string to its binary-digit string (via a lookup table)."""
-    return ''.join(bin_format_dict[x] for x in string)
-
-
-def bin_convert_orig(string):
-    """Reference (table-free) version of ``bin_convert``."""
-    return ''.join(format(ord(x), '8b').replace(' ', '0') for x in string)
-
-
-def diffme(pool_address, nonce, db_block_hash):
-    """Score a nonce's difficulty (longest matching leading-bit run; 0 if below 60)."""
-    # minimum possible diff
-    diff = 60
-    # will return 0 for diff < 60
-    diff_result = 0
-    mining_hash = bin_convert(sha224((pool_address + nonce + db_block_hash).encode("utf-8")).hexdigest())
-    mining_condition = bin_convert(db_block_hash)
-    while mining_condition[:diff] in mining_hash:
-        diff_result = diff
-        diff += 1
-    return diff_result
 
 
 def miner(q, pool_address, db_block_hash, diff, mining_condition, netdiff, hq, thr, dh, bisCuda): # Added by kbk

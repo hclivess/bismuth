@@ -227,15 +227,13 @@ def test_readonly_reader_in_another_process_sees_the_ledger(store, tmp_path):
     assert out.stdout.split() == ["3", str(store.balance(B))]
 
 
-def test_txid_and_pubkey_views(store):
+def test_txid_index_and_pubkey_view(store):
     fh = 2
     store.commit_block(2, "%056x" % 2, _block(2, [(A, B, "1", "s2", "0.01", "0", "0", "", "PKA")]),
                        fork_height=fh)
     txid = block_store.txid_of(store.get_block_raw(2)[0], fh)
-    tv, pv = block_store.TxidView(store), block_store.PubkeyView(store)
-    assert tv.contains(txid) and tv.height_of(txid) == 2
-    assert not tv.contains(txid, max_height=1)
-    assert tv.count() == store.txid_count() >= 1
+    pv = block_store.PubkeyView(store)
+    assert store.txid_height(txid) == 2 and store.txid_count() >= 1
     assert pv.get(A) == b"PKA" and pv.first_seen(A) == 2 and pv.count() >= 1
     assert pv.get(C) is None
 

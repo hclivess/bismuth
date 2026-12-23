@@ -189,18 +189,26 @@ def test_build_validates_params():
         MS.serialize_redeem(1, _owners(MS.MAX_OWNERS + 1))  # too many owners (pubkeys, will fail type)
 
 
-def test_signature_field_size_is_bounded():
-    """The tx signature field truncates at 684 chars (frozen). A threshold whose assembled signatures
-    would overflow MUST fail loudly at build time, not be silently truncated into an unverifiable spend."""
-    os_ = _owners(10)
-    acct = MultisigAccount.from_owners(os_, 8)              # 8 DER sigs (~71B each) overflow 684 b64 chars
-    ts, _ = _buf(acct.address)
+def test_signature_field_size_is_bounded(monkeypatch):
+    """The field caps are the node's real truncation lengths (essentials.MAX_TX_SIGNATURE_LEN / _PUBKEY_LEN).
+    At those caps a full MAX_OWNERS-of-MAX_OWNERS spend fits; an assembled field that WOULD overflow a cap
+    must still fail loudly at build time, not be silently truncated into an unverifiable spend."""
+    import essentials
+    assert MS.SIG_FIELD_MAX == essentials.MAX_TX_SIGNATURE_LEN
+    assert MS.PUBKEY_FIELD_MAX == essentials.MAX_TX_PUBKEY_LEN
+    os_ = _owners(MS.MAX_OWNERS)
+    full = MultisigAccount.from_owners(os_, MS.MAX_OWNERS)
+    ts, _ = _buf(full.address)
+    tx = full.sign_transaction(os_, ts, "Bis1recipientxxxxxxxxxxxxxxxxx", 1.0)
+    assert len(tx[4]) <= MS.SIG_FIELD_MAX and len(tx[5]) <= MS.PUBKEY_FIELD_MAX
+    # the overflow guard itself: shrink the caps below what an 8-signature / 10-owner spend needs
+    acct = MultisigAccount.from_owners(os_[:10], 8)
+    monkeypatch.setattr(MS, "SIG_FIELD_MAX", 684)
     with pytest.raises(ValueError, match="signature"):
         acct.sign_transaction(os_[:8], ts, "Bis1recipientxxxxxxxxxxxxxxxxx", 1.0)
-    # a modest threshold fits comfortably
-    small = MultisigAccount.from_owners(os_[:5], 3)
-    tx = small.sign_transaction(os_[:3], ts, "Bis1recipientxxxxxxxxxxxxxxxxx", 1.0)
-    assert len(tx[4]) <= MS.SIG_FIELD_MAX and len(tx[5]) <= MS.PUBKEY_FIELD_MAX
+    monkeypatch.setattr(MS, "PUBKEY_FIELD_MAX", 100)
+    with pytest.raises(ValueError, match="redeem"):
+        acct.public_key_field()
 
 
 def test_sig_blob_serialize_roundtrip_and_corruption():

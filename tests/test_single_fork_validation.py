@@ -42,7 +42,9 @@ def test_single_fork_encompasses_everything(client):
     # 1. exactly ONE persisted lock-in key — "hf2" — at the reported height (no pow2 / second fork)
     with open(os.path.join(ROOT, "static", "fork_lockin-regmode.db.json")) as sf:
         sidecar = json.load(sf)
-    assert sidecar == {"hf2": fh}, "sidecar must hold the single unified fork: %r" % sidecar
+    # (hf2_* keys are the same fork's bookkeeping: its lock-in block and the resumable scan checkpoint)
+    forks = {k: v for k, v in sidecar.items() if not k.startswith("hf2_")}
+    assert forks == {"hf2": fh}, "sidecar must hold the single unified fork: %r" % sidecar
 
     # 2. exactly ONE lock-in in the node log, and no separate PoW-fork lock
     with open(os.path.join(ROOT, "node_test.log")) as lf:

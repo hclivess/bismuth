@@ -21,8 +21,6 @@ class SignerType(Enum):
     MLDSA44 = 5   # ML-DSA-44 (FIPS 204 / Dilithium2, NIST Cat 2) post-quantum signer (doc/20)
     MLDSA87 = 6   # ML-DSA-87 (FIPS 204 / Dilithium5, NIST Cat 5) post-quantum signer (doc/20)
     SECP256R1 = 7   # P-256 / secp256r1 (NIST prime256v1) ECDSA — passkeys / hardware secure-elements
-    BTC = 1000  # Tests
-    CRW = 1001  # Tests
 
     # ML-DSA-65 keeps the original `MLDSA = 4` value for back-compat; MLDSA65 is the explicit alias.
     MLDSA65 = 4
@@ -127,9 +125,10 @@ class Signer(ABC):
 
     @classmethod
     def verify_bis_signature_raw(cls, signature: bytes, public_key: bytes, buffer: bytes, address: str='') -> None:
-        """Verify signature from bismuth tx network format
-        pubkey is b64 encoded twice - ecdsa and ed25519 are b64 encoded)"""
-        print("Abstract Method verify_bis_signature_raw")
+        """Verify signature from decoded (raw bytes) signature and pubkey. Raises ValueError if invalid.
+        Every concrete signer overrides this; the base raises rather than silently "passing" (a verify
+        that only printed would accept anything if a signer ever forgot to override it)."""
+        raise NotImplementedError("%s.verify_bis_signature_raw not implemented" % cls.__name__)
 
     @abstractmethod
     def sign_buffer_raw(self, buffer: bytes) -> bytes:

@@ -12,7 +12,7 @@ import struct
 import sys
 from hashlib import sha224, blake2b
 from hmac_drbg import DRBG
-from quantizer import quantize_two, quantize_eight, quantize_ten
+from quantizer import quantize_ten
 from decimal import Decimal
 
 import regnet
@@ -92,7 +92,11 @@ def diffme_heavy3(pool_address, nonce, db_block_hash, new_pow=False):
         annealed_sha = anneal3_regnet(MMAP, hash224)
     bin_annealed_sha = bin_convert(annealed_sha)
     mining_condition = bin_convert(db_block_hash)
-    while mining_condition[:diff] in bin_annealed_sha:
+    # Bounded at len(mining_condition): past it the slice stops growing, so the old unbounded loop could only
+    # spin forever (an empty/short db_block_hash -> DoS). Any input that terminated before returns the SAME
+    # value, so consensus results for real 56/64-char block hashes are unchanged.
+    max_diff = len(mining_condition)
+    while diff <= max_diff and mining_condition[:diff] in bin_annealed_sha:
         diff_result = diff
         diff += 1
     return diff_result
@@ -121,7 +125,6 @@ def check_block(block_height_new, miner_address, nonce, db_block_hash, diff0, re
 
         real_diff = diffme_heavy3(miner_address, nonce, db_block_hash, new_pow=new_pow)
         diff_drop_time = Decimal(180)
-        mining_condition = bin_convert(db_block_hash)[0:int(diff0)]
         # simplified comparison, no backwards mining
         if real_diff >= int(diff0):
             if app_log:
@@ -222,8 +225,6 @@ def mining_close():
     if (not heavy) and is_regnet:
         print("Regnet, no heavy file to close")
         return
-    global F
-    global MMAP
     try:
         assert MMAP
         MMAP.close()

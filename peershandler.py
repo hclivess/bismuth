@@ -273,7 +273,7 @@ class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessM
                     self.add_try(host, port)
                     t = threading.Thread(target=this_target, args=(host, port, node),
                                         name=f"out_{host}_{port}")
-                    self.app_log.info(f"---Starting a client thread {threading.currentThread()} ---")
+                    self.app_log.info(f"---Starting a client thread {threading.current_thread()} ---")
                     t.daemon = True
                     t.start()
 

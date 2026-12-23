@@ -29,7 +29,8 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REST = "http://127.0.0.1:3031/api"
 
-# files the pool / node / Heavy3 generate in the repo root that the test must clean up afterwards
+# files the pool / node / Heavy3 may generate in the repo root; only those the test CREATED are removed
+# afterwards (a mainnet node running from this directory owns heavy3a.bin and its keys)
 _GEN_FILES = ["privkey.der", "pubkey.der", "pool.log",
               "heavy3a.bin", "config_custom.toml", "node_pool_it.log"]
 
@@ -64,13 +65,16 @@ def test_pool_block_and_payout():
 
     node = None
     pool = None
+    preexisting = {f for f in _GEN_FILES if os.path.exists(os.path.join(ROOT, f))}
     try:
         # --- start a fresh regnet node (socket 3030, REST 3031 from config_custom) ---
         _clean_state()
         shutil.copy(os.path.join(ROOT, "tests/config_custom.toml"), os.path.join(ROOT, "config_custom.toml"))
         logf = open(os.path.join(ROOT, "node_pool_it.log"), "w")
+        env = dict(os.environ, BISMUTH_LOG_FILE="node_regnet_test.log")
+        env.pop("BISMUTH_IGNORE_CONFIG_CUSTOM", None)
         node = subprocess.Popen([sys.executable, "node.py", "regnet2"], cwd=ROOT,
-                                stdout=logf, stderr=subprocess.STDOUT)
+                                stdout=logf, stderr=subprocess.STDOUT, env=env)
         deadline = time.time() + 90
         while time.time() < deadline:
             if _port_open(3030) and _port_open(3031):
@@ -158,7 +162,7 @@ def test_pool_block_and_payout():
             except Exception:
                 node.kill()
         _clean_state()
-        for f in _GEN_FILES:
+        for f in set(_GEN_FILES) - preexisting:
             try:
                 os.remove(os.path.join(ROOT, f))
             except OSError:

@@ -18,7 +18,14 @@ from simplecrypt import decrypt
 from polysign.signer import SignerType
 from polysign.signerfactory import SignerFactory
 
+import amounts
 import bismuth_serialize
+
+
+def amount_str(amount) -> str:
+    """Canonical 8-decimal amount string for a tx pre-image: exact Decimal ROUND_HALF_EVEN (the node's
+    quantize_eight rounding), never through a float, e.g. '1.5' -> '1.50000000'."""
+    return amounts.from_units(amounts.to_units(amount))
 
 
 def sign_rsa(timestamp, address, recipient, amount, operation, openfield, key, public_key_b64encoded) -> Union[bool, tuple]:
@@ -26,14 +33,16 @@ def sign_rsa(timestamp, address, recipient, amount, operation, openfield, key, p
     if not key:
         raise BaseException("The wallet is locked, you need to provide a decrypted key")
     try:
-        transaction = (str(timestamp), str(address), str(recipient), '%.8f' % float(amount), str(operation), str(openfield))
-        # this is signed, float kept for compatibility
+        # the signed amount is the canonical '%.8f' string, produced exactly (Decimal ROUND_HALF_EVEN, like
+        # the node's quantize_eight) — byte-identical to the old '%.8f' % float(amount) for normal inputs
+        amount = amount_str(amount)
+        transaction = (str(timestamp), str(address), str(recipient), amount, str(operation), str(openfield))
         buffer = bismuth_serialize.signature_buffer(*transaction)
         signer = SignerFactory.from_private_key(key.exportKey().decode("utf-8"), SignerType.RSA)
         signature_enc = signer.sign_buffer_for_bis(buffer)
         # Extra: recheck - Raises if Error
         SignerFactory.verify_bis_signature(signature_enc, public_key_b64encoded, buffer, address)
-        full_tx = str(timestamp), str(address), str(recipient), '%.8f' % float(amount), \
+        full_tx = str(timestamp), str(address), str(recipient), amount, \
                   str(signature_enc.decode("utf-8")), str(public_key_b64encoded.decode("utf-8")), \
                   str(operation), str(openfield)
         return full_tx

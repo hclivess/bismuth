@@ -3,8 +3,7 @@
 A BASE-LAYER (consensus) multisig: a dedicated address TYPE whose spends carry M signatures over an
 N-pubkey "redeem script", verified by the node's own signature path. This is the on-chain analogue of
 Bitcoin's P2SH multisig (the address commits to ``hash160(redeem)``; a spend reveals the redeem + the M
-signatures), and the post-fork counterpart to the VM-custody vault in ``contracts/multisig.py`` (which
-needs no consensus change). It reuses the ``MAINNET_MULTISIG`` / ``TESTNET_MULTISIG`` address versions
+signatures). It reuses the ``MAINNET_MULTISIG`` / ``TESTNET_MULTISIG`` address versions
 already reserved in :mod:`polysign.signer` and :class:`~polysign.signer_ecdsa.SignerECDSA`.
 
 Wire format — everything rides the EXISTING 8 transaction fields (no new tx fields, no format change):
@@ -18,13 +17,14 @@ Verification (:meth:`verify_bis_signature`): parse the redeem -> rebuild and mat
 parse the signature list -> require at least M valid DER signatures over the canonical tx buffer, each
 from a DISTINCT owner pubkey (strictly increasing index, which also canonicalises the ordering), every
 provided signature valid. Pure crypto — the post-fork TIMING gate (multisig senders are only valid
-after hf2 activates) lives in the digester (``digest.py``), exactly like the VM gate.
+after hf2 activates) lives in the digester (``digest.py``).
 
-HONEST CONSTRAINT: Bismuth truncates the tx ``signature`` field at 684 chars and ``public_key`` at 1068
-(the frozen base tx format — see ``digest_tx.py``). A 71-byte DER signature plus framing means the
-THRESHOLD M fits up to ~6 provided signatures; N (owners) fits up to ``MAX_OWNERS`` in the redeem.
-``serialize_redeem`` / ``MultisigAccount.assemble_signature`` enforce both ceilings precisely rather
-than letting an over-long field be silently truncated (which would make a valid spend unverifiable).
+FIELD CEILINGS: the node truncates the tx ``signature`` / ``public_key`` fields at
+``essentials.MAX_TX_SIGNATURE_LEN`` / ``MAX_TX_PUBKEY_LEN`` chars (mempool admission + ``digest_tx.py``
+parsing). With those caps a full ``MAX_OWNERS``-of-``MAX_OWNERS`` spend fits comfortably, so in practice
+``MAX_OWNERS`` is the binding limit; ``MultisigAccount.public_key_field`` / ``assemble_signature`` still
+check both ceilings so an over-long field fails loudly at build time instead of being silently
+truncated into an unverifiable spend.
 """
 
 import hashlib
@@ -35,6 +35,7 @@ from typing import List, Tuple, Union
 import base58
 from coincurve import PublicKey, verify_signature
 
+from essentials import MAX_TX_PUBKEY_LEN, MAX_TX_SIGNATURE_LEN
 from polysign.signer import Signer, SignerType, SignerSubType
 
 
@@ -46,9 +47,9 @@ class SignerMultisig(Signer):
     _address_versions = {SignerSubType.MAINNET_MULTISIG: b'\x4f\x54\xc8',
                          SignerSubType.TESTNET_MULTISIG: b'\x01\x46\xeb\xa5'}
 
-    MAX_OWNERS = 15              # N ceiling (Bitcoin-style); redeem stays well under the 1068-char field
-    SIG_FIELD_MAX = 684         # tx signature field truncation (digest_tx.py) — consensus-frozen
-    PUBKEY_FIELD_MAX = 1068     # tx public_key field truncation — consensus-frozen
+    MAX_OWNERS = 15              # N ceiling (Bitcoin-style); the redeem stays well under the public_key cap
+    SIG_FIELD_MAX = MAX_TX_SIGNATURE_LEN      # tx signature field truncation (mempool + digest_tx.py)
+    PUBKEY_FIELD_MAX = MAX_TX_PUBKEY_LEN      # tx public_key field truncation (mempool + digest_tx.py)
 
     def __init__(self, private_key: Union[bytes, str] = b'', public_key: Union[bytes, str] = b'',
                  address: str = '', compressed: bool = True,

@@ -7,14 +7,16 @@ Post-fork the node core carries NO token/alias logic: this plugin owns it end to
   * reacts to the block lifecycle — ``on_block`` scans each committed block's txs for ``token:issue`` /
     ``token:transfer`` / ``alias=`` and updates the store; ``backfill`` builds the store for history already
     on disk when the plugin is enabled mid-chain;
-  * serves its OWN queries — the ``tokensget`` / ``aliasget`` / ``aliasesget`` / ``addfromalias`` wire
-    commands and the ``/api/tokens`` + ``/api/token/<name>`` REST endpoints — so nothing token-specific
-    remains in the node's command loop or REST router.
+  * serves its OWN wire commands — ``tokensget`` / ``aliasget`` / ``aliasesget`` / ``addfromalias`` — so
+    nothing token-specific remains in the node's command loop. The REST endpoints (``/api/tokens``,
+    ``/api/token/<name>``) read the same store through the ``token_index`` service.
 
 It is consensus-inert: it only ever projects already-validated blocks, never changing a block hash or
-accepting/rejecting a tx. It is always enabled — the node has no other token/alias path. Rollback is driven through the store the plugin registers as the
-``token_index`` service (``node.token_index``), so every reorg path the core already handles rolls the
-plugin's store back too — reliable, unlike the best-effort ``rollback`` action hook.
+accepting/rejecting a tx. It is always enabled — the node has no other token/alias path. Rollback is driven
+through the store the plugin registers as the ``token_index`` service (``node.token_index``), so every reorg
+path the core already handles rolls the plugin's store back too. The store is a separate LMDB env, so a
+crash between the ledger's rollback and the store's leaves the store ahead; ``backfill`` (every start) rolls
+it back to the ledger tip before resuming.
 
 The store's overspend rule is preserved EXACTLY (credit at block_height < h, debit at <= h — no same-block
 re-spend); see ``token_index``.
@@ -62,6 +64,14 @@ class TokensAliasesPlugin(BismuthPlugin):
         if self.ti is None:
             return
         ti, ctx = self.ti, self.ctx
+        store = ctx.ledger_store()
+        tip = store.tip() if store is not None else None
+        if tip is not None and ti.indexed_height() > tip:
+            # the ledger rolled back past what this (separate) store reflects and the store's own rollback
+            # never landed (crash between the two commits, or it raised): undo the orphaned heights first
+            ctx.logger.warning("Plugin tokens_aliases: store is ahead of the ledger tip {}; rolling it back".format(tip))
+            ti.tokens_rollback(tip + 1)
+            ti.aliases_rollback(tip + 1)
         t_anchor, a_anchor = ti.token_anchor(), ti.alias_anchor()
         issues, transfers, legacy_aliases, alias_ops = [], [], [], []
         alias_op_names = ("alias:register", "alias:transfer", "alias:free")
@@ -95,6 +105,8 @@ class TokensAliasesPlugin(BismuthPlugin):
                 self._alias_transfer(bh, address, openfield)
             elif op == "alias:free":
                 self._alias_free(bh, address, openfield)
+        if tip is not None:
+            ti.advance_anchors(tip)
         ctx.logger.warning("Plugin tokens_aliases: backfill complete {}".format(ti.stats()))
 
     def on_block(self, height, transactions):
@@ -121,10 +133,10 @@ class TokensAliasesPlugin(BismuthPlugin):
                 # legacy first-claimant convention — `elif` so a structured alias:* tx can't ALSO claim a
                 # second name via its openfield (audit L-5: the separate `if` let one tx claim two aliases).
                 self._alias(height, tx[_ADDR], tx[_OPENFIELD])
+        self.ti.advance_anchors(height)
 
     def on_rollback(self, height):
-        # The store is rolled back through the node's db_handler seam (node.token_index.*_rollback), which
-        # fires on every reorg path; nothing to do here (kept for the BismuthPlugin contract).
+        # the core rolls the store back through the token_index service (chain_ops), before this fires
         return
 
     def teardown(self):
@@ -245,44 +257,6 @@ class TokensAliasesPlugin(BismuthPlugin):
         from connections import send, receive
         alias = receive(socket)
         send(socket, self.ti.addfromalias(alias))
-
-    # --- query surface: REST --------------------------------------------------
-    def rest_routes(self) -> dict:
-        if self.ti is None:
-            return {}
-        # NB: ("token","tx","*") MUST precede ("token","*") — the manager matches in insertion order and the
-        # wildcard ("token","*") would otherwise swallow /api/token/tx/<address> (treating "tx" as a token).
-        return {
-            ("GET", ("tokens",)): self._rest_tokens,
-            ("GET", ("token", "tx", "*")): self._rest_token_tx,
-            ("GET", ("token", "*")): self._rest_token,
-        }
-
-    def _rest_tokens(self, route, query):
-        rows = self.ti.tokens_list(500)
-        return {"count": len(rows), "tokens": [{"token": t, "transfers": c} for t, c in rows]}
-
-    def _rest_token_tx(self, route, query):
-        # /api/token/tx/<address> -> token transfers (sent or received) for an address, newest first:
-        # [[token, block_height, timestamp, sender, recipient, amount, signature], ...]. route == ["token","tx",<addr>]
-        try:
-            limit = max(1, min(int((query.get("limit") or ["100"])[0]), 500))
-        except (ValueError, TypeError):
-            limit = 100
-        rows = self.ti.token_txs_for_address(route[2], limit)
-        return {"address": route[2], "count": len(rows), "limit": limit, "transactions": rows}
-
-    def _rest_token(self, route, query):
-        # ?limit (default 200, token_detail clamps 1..1000) + ?offset page the holders array, which carries
-        # holder_count/holders_returned/truncated so a consumer can tell when it is partial (it used to be
-        # silently capped at the top 200 with no flag). Bad values fall back to defaults rather than 500.
-        def _q(name, default):
-            try:
-                return int((query.get(name) or [default])[0])
-            except (ValueError, TypeError):
-                return int(default)
-        detail = self.ti.token_detail(route[1], _q("limit", 200), _q("offset", 0))  # route == ["token","<name>"]
-        return detail                                    # None -> 404 (the router maps it)
 
 
 # The modern manager discovers this single instance and drives its lifecycle.

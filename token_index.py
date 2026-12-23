@@ -107,6 +107,24 @@ class TokenIndex:
         if int(height) > self._get_int(txn, self.meta, key, 0):
             txn.put(self.meta, key, str(int(height)).encode())
 
+    def advance_anchors(self, height):
+        """Both anchors -> ``height`` (never backwards): every block up to it has been projected, op or not,
+        so a restart resumes there instead of rescanning from the last height that carried an op."""
+        with self.store.txn(write=True) as txn:
+            self._bump_anchor(txn, b"tok_anchor", height)
+            self._bump_anchor(txn, b"alias_anchor", height)
+
+    def indexed_height(self) -> int:
+        """The highest height this store reflects: its anchors and its newest undo-journal entries."""
+        with self.store.txn() as txn:
+            top = max(self._get_int(txn, self.meta, b"tok_anchor", 0),
+                      self._get_int(txn, self.meta, b"alias_anchor", 0))
+            for db in (self.journal, self.ajournal):
+                for k, _v in txn.range(db, reverse=True):
+                    top = max(top, struct.unpack(">QQ", bytes(k))[0])
+                    break
+        return top
+
     def token_anchor(self) -> int:
         with self.store.txn() as txn:
             return self._get_int(txn, self.meta, b"tok_anchor", 0)
@@ -127,7 +145,7 @@ class TokenIndex:
     # ---- bounded credit/debit (the EXACT overspend-check sums) ------------
     def _sum_party(self, db, token: str, party: str, height, inclusive: bool) -> int:
         """Σ amount over a party's rows for ``token`` with height < h (inclusive=False) or <= h (True).
-        Mirrors ``SELECT sum(amount) ... WHERE token=? AND <recipient|address>=? AND block_height <|<= ?``."""
+        Credits count at block_height < h and debits at <= h (no same-block re-spend)."""
         prefix = _party_prefix(token, party)
         total = 0
         with self.store.txn() as txn:
@@ -322,7 +340,7 @@ class TokenIndex:
     def tokens_rollback(self, height):
         """Undo every token op at block_height >= ``height``: range-scan the height-ordered journal, reverse
         each op's cred/deb/addrtok/count/registry/seen effects, and reset the anchor to height-1. Mirrors
-        the legacy ``DELETE FROM tokens WHERE block_height >= ?`` (so a later reindex re-applies the range)."""
+        dropping every token op at or above ``height`` (so a later pass re-applies the range)."""
         floor = _hbe(int(height))
         with self.store.txn(write=True) as txn:
             entries = [(bytes(k), json.loads(v)) for k, v in txn.range(self.journal, start=floor)]

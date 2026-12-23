@@ -10,7 +10,7 @@ JSON variants -- printing the node's reply. Intended for scripting and manual
 inspection; it issues requests only and contains no consensus logic.
 """
 
-import socks, connections, time, sys, json
+import socks, connections, sys, json
 import options
 config = options.Get()
 config.read()
@@ -334,25 +334,6 @@ def listlimjson(socket, arg1):
     print("All transactions for requested range:")
     print(json.dumps(response_list))
 
-def txsend(socket, arg1, arg2, arg3, arg4, arg5):
-    #generate transaction
-    #SENDS PRIVATE KEY TO NODE
-    connections.send(s, "txsend")
-
-    remote_tx_timestamp = '%.2f' % time.time()
-    remote_tx_privkey = arg1  # node will dump pubkey+address from this
-    remote_tx_recipient = arg2
-    remote_tx_amount = arg3
-    remote_tx_operation = arg4
-    remote_tx_openfield = arg5
-
-    #connections.send(s, (remote_tx_timestamp, remote_tx_privkey, remote_tx_recipient, remote_tx_amount, remote_tx_keep, remote_tx_openfield))
-    connections.send(s, (str(remote_tx_timestamp), str(remote_tx_privkey), str(remote_tx_recipient), str(remote_tx_amount), str(remote_tx_operation), str(remote_tx_openfield)))
-    #generate transaction
-
-    signature = connections.receive(s)
-    print (signature)
-
 def aliasget(socket, arg1):
     connections.send(s, "aliasget")
     connections.send(s, arg1)
@@ -558,16 +539,8 @@ elif command == "api_getaddresssince":
     api_getaddresssince(s, arg1, arg2, arg3)
 
 elif command == "txsend":
-    try:
-        arg4
-    except:
-        arg4="0"
-
-    try:
-        arg5
-    except:
-        arg5=""
-
-    txsend(s, arg1, arg2, arg3, arg4, arg5)
+    # Removed: it shipped the PRIVATE KEY to the node, and no node implements a 'txsend' handler.
+    # Sign locally and submit instead: python3 send_nogui_noconf.py <amount> <recipient> ...
+    print("txsend was removed (it sent the private key to the node); use send_nogui_noconf.py")
 
 s.close()

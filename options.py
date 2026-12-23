@@ -11,7 +11,6 @@ runtime settings through this loader.
 import json
 import os
 import os.path as path
-from sys import exit
 
 try:
     import tomllib  # stdlib on Python 3.11+ (the node targets 3.12); read-only TOML parser

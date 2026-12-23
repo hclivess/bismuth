@@ -231,16 +231,26 @@ class _Miners:
 BIGTX_K = 100
 
 
-def _bigtx_row(r):
+def _bigtx_id(r, fork_height):
+    """The canonical tx id of a ledger row: post-hf2 the content txid, else the legacy signature[:56]."""
+    if fork_height is not None and int(r[_B.H]) >= int(fork_height):
+        return _B.txid_of(r, fork_height)
+    return (r[_B.SIG] or "")[:56]
+
+
+def _bigtx_row(r, fork_height=None):
     return {"height": int(r[_B.H]), "timestamp": float(r[_B.TS]) if r[_B.TS] is not None else None,
             "sender": r[_B.ADDR], "recipient": r[_B.RECIP], "amount": round(_to_bis(_B.units(r[_B.AMOUNT])), 8),
-            "signature": (r[_B.SIG] or "")[:56]}
+            "signature": (r[_B.SIG] or "")[:56], "txid": _bigtx_id(r, fork_height)}
 
 
 class _BigTxs:
     """Largest non-coinbase transactions by amount: a bounded min-heap over the scanned rows, merged into
     the cached top-K."""
     name = "bigtx"
+
+    def __init__(self, fork_height=None):
+        self.fork_height = fork_height
 
     def start(self, store, cache):
         self.prev = [] if cache is None else list(cache.get("txs", []))
@@ -259,7 +269,7 @@ class _BigTxs:
                 heapq.heapreplace(self.heap, item)
 
     def finish(self, tip):
-        new = [_bigtx_row(r) for _a, _s, r in self.heap]
+        new = [_bigtx_row(r, self.fork_height) for _a, _s, r in self.heap]
         seen, uniq = set(), []
         for t in sorted(self.prev + new, key=lambda x: -x["amount"]):
             k = t["signature"] or (t["height"], t["sender"], t["recipient"], t["amount"])
@@ -291,7 +301,7 @@ def _maintain(node):
             store = node.ledger
             tip = int(store.tip() or 0)
             pending = []
-            for acc in (_Monthly(), _NewAddresses(), _Miners(), _BigTxs()):
+            for acc in (_Monthly(), _NewAddresses(), _Miners(), _BigTxs(getattr(node, "fork_height", None))):
                 attr = "_stats_%s_cache" % acc.name
                 cache = getattr(node, attr, None) or _load_heavy(node, acc.name)
                 height = int(cache.get("height", 0)) if cache is not None else 0
@@ -455,12 +465,20 @@ def top_miners(node, db, top=50):
 # ===================================================================== largest transactions ====
 def largest_txs(node, db, top=25):
     """Cached largest (by amount) non-coinbase transactions. {status, height, txs:[{height,timestamp,sender,
-    recipient,amount,signature}]}. Incremental: only new blocks' top txs are merged into the cached top-K."""
+    recipient,amount,signature,txid}]}. ``txid`` is the canonical id (post-hf2 content txid, else the legacy
+    signature[:56]); ``signature`` stays the signature prefix for back-compat. Incremental: only new blocks'
+    top txs are merged into the cached top-K."""
     top = max(1, min(int(top or 25), BIGTX_K))
     cache = _serve(node, "bigtx")
     if cache is None:
         return {"status": "computing", "height": int(getattr(node, "hdd_block", 0) or 0), "txs": []}
-    return {"status": "ok", "height": cache["height"], "txs": cache.get("txs", [])[:top]}
+    fh = getattr(node, "fork_height", None)
+    txs = []
+    for t in cache.get("txs", [])[:top]:
+        if "txid" not in t:   # entry cached before the txid field existed: pre-fork ids are the signature slice
+            t = dict(t, txid=t.get("signature") if fh is None or int(t.get("height", 0)) < int(fh) else None)
+        txs.append(t)
+    return {"status": "ok", "height": cache["height"], "txs": txs}
 
 
 # ============================================================ market / price (external) ====

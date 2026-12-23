@@ -77,7 +77,7 @@ def nodes_block_submit(block_send):
 
     with open(peerlist) as f:
         for line in f:
-            line = re.sub("[\)\(\:\\n\'\s]", "", line)
+            line = re.sub(r"[\)\(\:\n'\s]", "", line)
             peer_dict[line.split(",")[0]] = line.split(",")[1]
 
         def send_thread( k, v ):
