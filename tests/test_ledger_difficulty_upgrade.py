@@ -159,9 +159,31 @@ def test_difficulty_matches_retarget_on_the_store(tmp_path):
         expect, *_ = D.retarget(Decimal("90.5"), *D.window_timestamps(s, 200))
         assert out[0] == float('%.10f' % expect)
         assert out[3] == 90.5 and out[7] == 200
-        assert node.last_block_timestamp == Decimal(D.coinbase_ts(s, 200))
+        # the exact 2-decimal parent time under the tightened rules, the raw float while history is replayed
+        assert node.last_block_timestamp == Decimal('%.2f' % D.coinbase_ts(s, 200))
+        historic = _Node()
+        historic.is_mainnet = True
+        D.difficulty(historic, s)
+        assert historic.last_block_timestamp == Decimal(D.coinbase_ts(s, 200))
         # the same through the bare store (as_ledger)
         assert D.difficulty(_Node(), s)[0] == out[0]
+    finally:
+        s.close()
+
+
+def test_mainnet_from_genesis_starts_from_the_first_recorded_difficulty(tmp_path, monkeypatch):
+    """The retarget never forgets a wrong starting value (and divides by zero around mainnet height 9350)."""
+    import mainnet_history
+    monkeypatch.setattr(mainnet_history, "FIRST_DIFFICULTY_HEIGHT", 201)
+    first = float('%.10f' % mainnet_history.FIRST_DIFFICULTY)
+    s = _build(str(tmp_path / "g"), 200, 60)
+    s.put_difficulties([(200, "24.0")])
+    try:
+        node = _Node()
+        node.is_mainnet = True
+        assert D.difficulty(node, s)[0] == first
+        monkeypatch.setattr(mainnet_history, "FIRST_DIFFICULTY_HEIGHT", 200)
+        assert D.difficulty(node, s)[0] != first
     finally:
         s.close()
 

@@ -58,16 +58,12 @@ immediately, and returns the 8-field transaction tuple (or `False`). Verificatio
 stored on-chain base64-encoded; **pre-fork** the txid is the first 56 chars of the signature.
 
 **Post-fork (hf2) — content-hash txid.** Post-fork the canonical id is no longer a slice of the
-signature but a **content-hash txid**: `blake2b-256` (`digest_size=32`, **64-hex**) over the same
-frozen pre-image consensus signs — `(timestamp, address, recipient, amount, operation, openfield)`
-(`bismuth_serialize.tx_id`). It is computed **on read** in `essentials.format_raw_tx` (gated on the
-row's `block_height >= fork_height`), using the canonical `'%.8f'` amount string via
-`amounts.ledger_value` so it is **storage-mode agnostic** (the post-fork block store keeps integer
-units). There is **no `txid` DB column and no migration** — nothing is persisted. Lookup is
-**shape-dispatched** (`rest_api._transaction`): a 64-char lowercase-hex query is treated as a
-content-hash txid and resolved by scanning post-fork rows (`block_height >= fork_height`) and
-re-deriving the hash; anything else falls through to the legacy signature-prefix `LIKE` match.
-Pre-fork rows (and callers without a `fork_height`) keep the byte-identical `signature[:56]` slice.
+signature but a **content-hash txid**: `blake2b-256` (`digest_size=32`, **64-hex**) over the **binary
+pre-image** of `(timestamp, address, recipient, amount, operation, openfield)`, with the timestamp in
+integer centiseconds and the amount in integer atomic units (`bismuth_serialize.tx_id_v2`, doc/29). The
+ledger keeps a `txid` index written with each block, so a lookup is one read; the api is
+**shape-dispatched**: a 64-char lowercase-hex query is a content-hash txid, anything else a prefix
+search in the signature index. Pre-fork rows keep the byte-identical `signature[:56]` slice.
 
 **Post-fork single-sig secp256k1 — recoverable path.** An ordinary (non-multisig) secp256k1 sender
 switches to an Ethereum-shape model: it signs the **32-byte content txid itself** via
@@ -76,39 +72,48 @@ signature (`r‖s‖recovery_id`) as lowercase hex; the **`public_key` field is 
 (`SignerFactory.verify_tx_signature` → `SignerECDSA.verify_bis_signature_recovered(sig, txid_hex,
 address)`) recovers the signer via **ecrecover** and requires the derived address to equal the sender
 — there is no explicit public key to check. **Low-s is enforced** (high-s/zero is rejected, never
-normalised) so the signature is non-malleable. Everything else — all pre-fork txs, and post-fork
-**RSA / ED25519 / ML-DSA / native multisig** — keeps the legacy
-`verify_bis_signature(signature, public_key, buffer, address)` path over the frozen
-`signature_buffer` with an explicit public key (multisig signs the buffer with N-of-M explicit
-pubkeys; it does **not** sign the txid). All post-fork txs still get the content-hash txid as their
-canonical id regardless of which scheme verified them.
+normalised) so the signature is non-malleable.
+
+Every other scheme keeps signing the frozen `signature_buffer` post-fork, and all of them get the
+content-hash txid as their canonical id. What goes into `public_key` differs:
+
+- **ED25519**: must be **empty**. The key is embedded in the address, the node takes it from there, and a
+  tx that carries one is rejected.
+- **RSA / ML-DSA / secp256r1 / native multisig**: the explicit key (for multisig the redeem), or empty once
+  the address's key is registered by an earlier confirmed block (pubkey-by-reference, doc/40;
+  `GET /api/pubkey/{address}` tells).
 
 ## Fees
 
-`essentials.fee_calculate(openfield, operation='', block=0, base_fee=None)`
-(`essentials.py:268`) = `base + len(openfield)/100000`, **+10** for `token:issue`, **+1** when
-`openfield` starts with `alias=`; quantized to 8 dp (`block` is unused, kept for call-site
-compatibility). `base` is the static `BASE_FEE = 0.01` (`essentials.py:40`) when `base_fee is None`.
+`essentials.fee_calculate(openfield, operation='', block=0, base_fee=None, fork_height=None)`
+= `base + size/100000`, **+10** for `token:issue`, **+1** when `openfield` starts with `alias=`; quantized
+to 8 dp. `block` is the height the tx is mined into and selects the size rule:
+
+- **pre-fork**: `size` = the characters of `openfield`; `operation` (30 characters at most) is free.
+- **post-fork**: `size` = the UTF-8 **bytes** of `openfield` plus the bytes of `operation` above
+  `FREE_OPERATION_BYTES`. Both fields are uncapped by themselves; the block limits bound the whole tx.
+
+`base` is the static `BASE_FEE = 0.01` when `base_fee is None`.
 This **static** formula is the **pre-fork** consensus fee — pinned by the characterization checks in
 `tests/regnet_smoke.py` (and `tests/test_characterization.py`).
 
 **Post-fork (hf2) — dynamic base fee.** Post-fork the base is **demand-responsive**, not
-the static `0.01`. Once per block (`digest.py:483-500`) `node.base_fee` is set to
+the static `0.01`. Once per block `node.base_fee` is set to
 `fee_dynamics.base_fee(BASE_FEE, recent_loads, target=TARGET_WEIGHT)` (`fee_dynamics.py:39`): a
 window-averaged (`WINDOW=20`), clamped (`[MIN_MULT=0.5, MAX_MULT=10]×` the static fee) multiple of
-`0.01` that scales with recent **block WEIGHT** — `tx count + openfield-bytes // W_UNIT` (a
+`0.01` that scales with recent **block WEIGHT** — `tx count + (openfield + operation bytes) // W_UNIT` (a
 gas/vbyte-style measure), **not** tx count alone. The weight window is read from the **LMDB
 ledger** (`block_store.recent_block_weights`). `digest` passes this `base_fee`
 into every `fee_calculate` call; the only operation surcharges are `token:issue` (+10) and an `alias=`
 openfield (+1) (`essentials.fee_calculate`). Wallets read the live minimum from `/api/fee`
-(`base_fee`, plus `static_base_fee`, `post_fork`, `target_weight`, `weight_unit_bytes`, `window`, the
+(`base_fee`, plus `size_unit`, `size_divisor`, `free_operation_bytes`, `static_base_fee`, `post_fork`, `target_weight`, `weight_unit_bytes`, `window`, the
 mult clamps). The formula is a pure, deterministic function of the recent chain (no saved fee state across
 restarts), and the ledger is rolled back with the chain so the window is always canonical.
 
 ## `simplecrypt.py`
 
-A vendored copy of `simple-crypt`: AES-256-CTR with PBKDF2-HMAC-SHA256 key derivation (100,000
-iterations in the latest format), HMAC-SHA256 integrity, 32-byte salt. Wire format
+Based on `simple-crypt`: AES-256-CTR with scrypt key derivation (N=2^17, 128 MB) in format 3, which is what
+`encrypt` writes; formats 0–2 (PBKDF2-HMAC-SHA256, 100,000 iterations at most) still decrypt. HMAC-SHA256 integrity, 32-byte salt. Wire format
 `[4-byte header][32-byte salt][ciphertext][32-byte HMAC]`. `encrypt(password, data)` /
 `decrypt(password, data)` are the API; used only by `keys_unlock`.
 

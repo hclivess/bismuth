@@ -12,7 +12,7 @@ import struct
 import sys
 from hashlib import sha224, blake2b
 from hmac_drbg import DRBG
-from quantizer import quantize_ten
+from quantizer import quantize_two, quantize_ten
 from decimal import Decimal
 
 import regnet
@@ -75,7 +75,11 @@ def bin_convert(string):
     return ''.join(format(ord(x), '8b').replace(' ', '0') for x in string)
 
 
-def diffme_heavy3(pool_address, nonce, db_block_hash, new_pow=False):
+def diffme_heavy3(pool_address, nonce, db_block_hash, new_pow=False, pattern=None):
+    """Difficulty of a nonce: how many leading bits of ``pattern`` occur in the annealed hash of
+    address + nonce + db_block_hash. Pre-fork both are the previous block hash (``pattern`` None). Post-fork
+    db_block_hash is mining_hash_v2, which the miner varies at will, and some patterns are matched more easily
+    than others, so the pattern stays the previous block hash: the same one for everybody."""
     # minimum possible diff
     diff = 1
     diff_result = 0
@@ -91,7 +95,7 @@ def diffme_heavy3(pool_address, nonce, db_block_hash, new_pow=False):
     else:
         annealed_sha = anneal3_regnet(MMAP, hash224)
     bin_annealed_sha = bin_convert(annealed_sha)
-    mining_condition = bin_convert(db_block_hash)
+    mining_condition = bin_convert(db_block_hash if pattern is None else pattern)
     # Bounded at len(mining_condition): past it the slice stops growing, so the old unbounded loop could only
     # spin forever (an empty/short db_block_hash -> DoS). Any input that terminated before returns the SAME
     # value, so consensus results for real 56/64-char block hashes are unchanged.
@@ -102,15 +106,46 @@ def diffme_heavy3(pool_address, nonce, db_block_hash, new_pow=False):
     return diff_result
 
 
+DIFF_DROP_TIME = Decimal(180)   # seconds after its parent from which a block needs less difficulty
+
+
+def dropped_difficulty(diff0, received_timestamp, q_received_timestamp, q_db_timestamp_last):
+    """The emergency difficulty drop for a block stamped more than DIFF_DROP_TIME after its parent:
+    ``(diff_dropped, factor)``. Consensus: ``check_block`` compares with ``int(diff_dropped)``."""
+    factor = 1
+    time_difference = q_received_timestamp - q_db_timestamp_last
+    diff_dropped = quantize_ten(diff0) + quantize_ten(1) - quantize_ten(time_difference / DIFF_DROP_TIME)
+    # Emergency diff drop
+    if Decimal(received_timestamp) > q_db_timestamp_last + 2 * DIFF_DROP_TIME:
+        factor = 10
+        diff_dropped = quantize_ten(diff0) - quantize_ten(1) - \
+            quantize_ten(factor * (time_difference - 2 * DIFF_DROP_TIME) / DIFF_DROP_TIME)
+
+    if diff_dropped < 50:
+        diff_dropped = 50
+    return diff_dropped, factor
+
+
+def required_difficulty(diff0, block_timestamp, parent_timestamp):
+    """The lowest difficulty ``check_block`` accepts for a block stamped ``block_timestamp`` on a parent stamped
+    ``parent_timestamp``; ``diff0`` is the unrounded network difficulty. For external miners (pool/)."""
+    block_ts, parent_ts = quantize_two(block_timestamp), quantize_two(parent_timestamp)
+    if block_ts <= parent_ts + DIFF_DROP_TIME:
+        return int(diff0)
+    return min(int(diff0), int(dropped_difficulty(diff0, block_ts, block_ts, parent_ts)[0]))
+
+
 def check_block(block_height_new, miner_address, nonce, db_block_hash, diff0, received_timestamp, q_received_timestamp,
-                q_db_timestamp_last, peer_ip='N/A', app_log=None, new_pow=False):
+                q_db_timestamp_last, peer_ip='N/A', app_log=None, new_pow=False, pattern=None):
     """
     Checks that the given block matches the mining algo.
 
     :param block_height_new:
     :param miner_address:
     :param nonce:
-    :param db_block_hash:
+    :param db_block_hash: the hash the work is computed over: the previous block hash pre-fork,
+        bismuth_serialize.mining_hash_v2 (which commits to the whole block) post-fork
+    :param pattern: what the annealed hash must contain, see diffme_heavy3 (the previous block hash)
     :param diff0:
     :param received_timestamp:
     :param q_received_timestamp:
@@ -123,8 +158,7 @@ def check_block(block_height_new, miner_address, nonce, db_block_hash, diff0, re
         if is_regnet:
             diff0 = regnet.REGNET_DIFF - 8
 
-        real_diff = diffme_heavy3(miner_address, nonce, db_block_hash, new_pow=new_pow)
-        diff_drop_time = Decimal(180)
+        real_diff = diffme_heavy3(miner_address, nonce, db_block_hash, new_pow=new_pow, pattern=pattern)
         # simplified comparison, no backwards mining
         if real_diff >= int(diff0):
             if app_log:
@@ -132,18 +166,10 @@ def check_block(block_height_new, miner_address, nonce, db_block_hash, diff0, re
                              .format(block_height_new, peer_ip, real_diff, int(diff0)))
             diff_save = diff0
 
-        elif Decimal(received_timestamp) > q_db_timestamp_last + Decimal(diff_drop_time):
+        elif Decimal(received_timestamp) > q_db_timestamp_last + DIFF_DROP_TIME:
             # uses block timestamp, don't merge with diff() for security reasons
-            factor = 1
-            time_difference = q_received_timestamp - q_db_timestamp_last
-            diff_dropped = quantize_ten(diff0) + quantize_ten(1) - quantize_ten(time_difference / diff_drop_time)
-            # Emergency diff drop
-            if Decimal(received_timestamp) > q_db_timestamp_last + Decimal(2 * diff_drop_time):
-                factor = 10
-                diff_dropped = quantize_ten(diff0) - quantize_ten(1) - quantize_ten(factor * (time_difference-2*diff_drop_time) / diff_drop_time)
-
-            if diff_dropped < 50:
-                diff_dropped = 50
+            diff_dropped, factor = dropped_difficulty(diff0, received_timestamp, q_received_timestamp,
+                                                      q_db_timestamp_last)
             if real_diff >= int(diff_dropped):
                 if app_log:
                     app_log.info ("Readjusted difficulty requirement satisfied for block {} from {}, {} >= {} (factor {})"

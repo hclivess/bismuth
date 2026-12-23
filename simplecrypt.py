@@ -4,11 +4,15 @@
 
 A local copy of the ``simple-crypt`` library (kept in-tree to survive removal
 of the upstream repository). Provides ``encrypt``/``decrypt`` helpers that
-derive an AES key from a password with PBKDF2, encrypt with AES-CTR, and
-authenticate with an HMAC-SHA256, using a versioned ``sc`` header so older
-ciphertexts stay readable. Used by the wallet/key tooling to protect stored
+derive an AES key from a password, encrypt with AES-CTR, and authenticate with
+an HMAC-SHA256, using a versioned ``sc`` header so older ciphertexts stay
+readable. Formats 0-2 are upstream's (PBKDF2-SHA256); format 3 is local to this
+tree and stretches with memory-hard scrypt, so upstream simple-crypt can not
+read it. ``encrypt`` writes the latest format, ``decrypt`` reads all of them. Used by the wallet/key tooling to protect stored
 private keys at rest; it implements no consensus logic.
 """
+
+import hashlib
 
 from Cryptodome.Cipher import AES
 from Cryptodome.Hash import SHA256, HMAC
@@ -18,13 +22,15 @@ from Cryptodome.Util import Counter
 
 # see: http://www.daemonology.net/blog/2009-06-11-cryptographic-right-answers.html
 
-EXPANSION_COUNT = (10000, 10000, 100000)
+# Frozen: every entry describes blobs that already exist. A stronger KDF is a NEW version, never an edit here.
+EXPANSION_COUNT = (10000, 10000, 100000, None)  # PBKDF2 iterations; None = scrypt with SCRYPT
+SCRYPT = {'n': 2 ** 17, 'r': 8, 'p': 1, 'maxmem': 2 ** 28}  # format 3: 128 MB per guess
 AES_KEY_LEN = 256
-SALT_LEN = (128, 256, 256)
+SALT_LEN = (128, 256, 256, 256)
 HASH = SHA256
 PREFIX = b'sc'
-HEADER = (PREFIX + b'\x00\x00', PREFIX + b'\x00\x01', PREFIX + b'\x00\x02')
-LATEST = 2  # index into SALT_LEN, EXPANSION_COUNT, HEADER
+HEADER = (PREFIX + b'\x00\x00', PREFIX + b'\x00\x01', PREFIX + b'\x00\x02', PREFIX + b'\x00\x03')
+LATEST = 3  # index into SALT_LEN, EXPANSION_COUNT, HEADER
 
 # lengths here are in bits, but pcrypto uses block size in bytes
 HALF_BLOCK = AES.block_size * 8 // 2
@@ -144,7 +150,10 @@ def _expand_keys(password, salt, expansion_count):
     if not salt: raise ValueError('Missing salt.')
     if not password: raise ValueError('Missing password.')
     key_len = AES_KEY_LEN // 8
-    keys = _pbkdf2(_str_to_bytes(password), salt, 2 * key_len, expansion_count)
+    if expansion_count is None:
+        keys = hashlib.scrypt(_str_to_bytes(password), salt=salt, dklen=2 * key_len, **SCRYPT)
+    else:
+        keys = _pbkdf2(_str_to_bytes(password), salt, 2 * key_len, expansion_count)
     return keys[:key_len], keys[key_len:]
 
 

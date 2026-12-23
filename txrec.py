@@ -105,6 +105,6 @@ def unpack_row(blob):
     return [timestamp, addr_idx, recip_idx, amount, sig, pkid, None, fee, reward, operation, openfield]
 
 
-def openfield_of(blob):
-    """The openfield string only (for the fee-weight read) — full unpack is cheap and avoids offset bugs."""
-    return unpack_row(blob)[10]
+def free_fields_of(blob):
+    """(operation, openfield), for the fee-weight read — full unpack is cheap and avoids offset bugs."""
+    return tuple(unpack_row(blob)[9:11])

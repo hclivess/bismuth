@@ -84,14 +84,19 @@ A transaction is rejected unless all hold:
 - amount ≥ 0; sender and recipient pass `address_validate`;
 - signature verifies and is non-empty and unique (ledger + intra-block);
 - per-block tx-age window: ≤ 2 h before the block timestamp from block 1,450,000 onward (was 24 h);
-- sender can afford `amount` and the block's cumulative debits + fees.
+- sender can afford `amount` and the block's cumulative debits + fees, summed per 56-character address as it is
+  stored (`_block_address_totals`);
+- pre-fork, its content (timestamp, sender, recipient, amount, operation, openfield) does not repeat a confirmed
+  transaction (`tx_replay.py`). A signature has several valid encodings, so uniqueness of the signature string
+  alone would let anyone repeat somebody else's payment. Mainnet blocks up to 5,131,000 are final and exempt;
+- post-fork, the block has at most 5,000 transactions and 2,000,000 bytes (`block_limits.py`).
 
 Coinbase tx additionally: must be last, amount exactly 0; pre-fork an RSA sender address. **Post-fork
 the coinbase is unsigned — its `signature`/`public_key` slots instead carry the mining header (PoW nonce
 + the optional `hf2` readiness signal), so it is not signature-verified (→ see
 [doc/41](41-hf2-coinbase-free-fields.md)).**
 
-No `operation` whitelist exists — any ≤30-char string is allowed. `token:issue`/`token:transfer`
+No `operation` whitelist exists — any string is allowed (≤30 characters pre-fork). `token:issue`/`token:transfer`
 and `openfield` starting with `alias=` trigger feature processing and fee surcharges.
 
 ## Reward & fee model
@@ -106,7 +111,8 @@ and `openfield` starting with `alias=` trigger feature processing and fee surcha
 
 The coinbase `reward` column stores `mining_reward + sum(fees in block)` — all fees go to the miner.
 
-**Fee** (`essentials.fee_calculate`): `base + len(openfield)/100000`, plus **+10** for
+**Fee** (`essentials.fee_calculate`): `base + len(openfield)/100000` (post-fork: UTF-8 bytes of `openfield` plus the
+bytes of `operation` above 30, instead of `openfield` characters), plus **+10** for
 `operation == "token:issue"`, plus **+1** when `openfield` starts with `alias=`; quantized to 8 dp.
 `base` is the static `BASE_FEE = 0.01` pre-fork (and whenever no `base_fee` is passed). **Post-fork**
 the caller passes the **dynamic base fee** (`fee_dynamics.base_fee`): `0.01 × clamp(avg(recent block

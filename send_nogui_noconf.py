@@ -12,7 +12,7 @@ Positional arguments (kept compatible with send_csv.py):
     amount recipient [operation] [openfield] [wallet] [confirm]
 
 Options: --fee overrides the fee used for the local balance check (default: the node's live base fee from
-``GET /api/fee`` + the openfield/operation surcharges, falling back to the static base fee), --host,
+``GET /api/fee`` + the size and operation surcharges of the next block, falling back to the static base fee), --host,
 --rest-port, --socket-port, --transport {auto,rest,socket}.
 
 Exit status: 0 only when the node answered "Success" (tx accepted into its mempool), 1 otherwise — so
@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation
 
+import block_limits
 import connections
 import essentials
 import options
@@ -100,14 +101,21 @@ class Node:
             return Decimal(str(self._get("/balance/%s" % address)["balance"]))
         return Decimal(str(self._socket("balanceget", address)[0]))
 
-    def base_fee(self):
-        """The node's live base fee (post-fork congestion-responsive), or None if not exposed."""
+    def fee_params(self) -> dict:
+        """The fee_calculate arguments for the next block: the live base fee and the fork era that selects the
+        size charge. {} if the node does not expose them (static pre-fork fee)."""
         if not self.rest_ok:
-            return None
+            return {}
         try:
-            return Decimal(str(self._get("/fee")["base_fee"]))
+            info = self._get("/fee")
+            params = {"base_fee": Decimal(str(info["base_fee"]))}
+            if info.get("fork_height") is not None and info.get("next_height") is not None:
+                params.update(block=int(info["next_height"]), fork_height=int(info["fork_height"]))
+            elif info.get("post_fork"):      # a node without those two keys still tells the era
+                params.update(block=1, fork_height=1)
+            return params
         except Exception:
-            return None
+            return {}
 
     def submit(self, tx):
         """-> (accepted: bool, reply, canonical txid or None)."""
@@ -178,7 +186,7 @@ def main(argv=None) -> int:
     if args.fee is not None:
         fee = Decimal(str(args.fee))
     else:
-        fee = essentials.fee_calculate(openfield, operation, base_fee=node.base_fee())
+        fee = essentials.fee_calculate(openfield, operation, **node.fee_params())
     print("Fee: %s" % fee)
     if Decimal(amount) + fee > balance:
         print("Sending more than owned")
@@ -196,6 +204,9 @@ def main(argv=None) -> int:
         print("Signing failed (locked wallet or invalid key)")
         return 1
     print("Encoded Signature: %s" % tx[4])
+    if block_limits.tx_bytes(tx) > block_limits.MAX_TX_BYTES:
+        print("Transaction does not fit in a block (max %d bytes)" % block_limits.MAX_TX_BYTES)
+        return 1
 
     accepted, reply, txid = node.submit(tx)
     print("Node: %s" % (reply,))

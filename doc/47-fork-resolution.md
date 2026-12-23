@@ -3,7 +3,7 @@
 **Status: IMPLEMENTED (2026-08-18), default ON (`fork_resolution=measured`), opt-out `fork_resolution=legacy`.**
 Code: `fork_resolution.py` (decision logic + transport), `chain_ops.blocknf` (orchestration),
 callers in `node.py` (inbound `blocknf`/`blocknfhb`) and `worker.py` (outbound). Tests:
-`tests/test_fork_resolution.py` (28, mutation-checked). No wire-protocol change: only pre-existing
+`tests/test_fork_resolution.py` (29, mutation-checked). No wire-protocol change: only pre-existing
 commands are used, so a node running this talks to every deployed legacy node.
 
 Ported from nado's consensus consolidation of 2026-08-17/18 (nado `doc/finality.md` §3, commits

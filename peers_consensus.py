@@ -1,6 +1,5 @@
 """Consensus-height tracking across peers (mixin)."""
 from essentials import most_common_dict, percentage_in
-from peers_reputation import PENALTY_HEIGHT_LIE
 
 
 class PeersConsensusMixin:
@@ -28,7 +27,21 @@ class PeersConsensusMixin:
         """Number of nodes in consensus"""
         return len(self.peer_opinion_dict)
 
+    def _consensus_recompute(self):
+        """Re-derive ``consensus`` (the most common height) and ``consensus_percentage`` (the share of ALL peer
+        opinions that agree with it) from the opinion dict. Caller holds ``peers_lock``. No opinions left ->
+        None / 0: a stale agreement must not keep authorizing a deep rollback (essentials.rollback_allowed)."""
+        if self.peer_opinion_dict:
+            self.consensus = most_common_dict(self.peer_opinion_dict)
+            self.consensus_percentage = percentage_in(self.consensus, self.peer_opinion_dict.values())
+        else:
+            self.consensus = None
+            self.consensus_percentage = 0
+
     def consensus_add(self, peer_ip, consensus_blockheight, sdef, last_block):
+        """Record ``peer_ip``'s claimed height, on behalf of the connection ``sdef``. A claim far above the others
+        is NOT punished: the sender may simply be ahead (we and the rest may be stuck). A height nobody can back
+        is dealt with where it is measured — fork_resolution's possession probes and the digester."""
         # Optimization: Early exit for too old blocks
         too_old = last_block - 720
 
@@ -38,33 +51,24 @@ class PeersConsensusMixin:
 
         try:
             self.app_log.info(f"Updating {peer_ip} in consensus")
-            # Lock the write + the two tallies that iterate the dict, so a concurrent consensus_add/
-            # consensus_remove from another peer thread can't resize it mid-iteration. penalize/warning
-            # below re-enter the same RLock harmlessly.
+            # Lock the write + the tallies that iterate the dict, so a concurrent consensus_add/
+            # consensus_remove from another peer thread can't resize it mid-iteration.
             with self.peers_lock:
                 self.peer_opinion_dict[peer_ip] = consensus_blockheight
-                self.consensus = most_common_dict(self.peer_opinion_dict)
-                self.consensus_percentage = percentage_in(self.peer_opinion_dict[peer_ip],
-                                                         self.peer_opinion_dict.values())
-
-            if (int(consensus_blockheight) > int(self.consensus) + 30 and
-                self.consensus_percentage > 50 and
-                len(self.peer_opinion_dict) > 10):
-                # penalize the reputation for claiming a tip far above consensus it can't back, then the
-                # legacy warning/ban (whitelist-immune + bounded, so this can't isolate the node).
-                self.penalize(peer_ip, PENALTY_HEIGHT_LIE, "height lie")
-                if self.warning(sdef, peer_ip, f"Consensus deviation too high, {peer_ip} banned", 10):
-                    return
-
+                self._opinion_owner[peer_ip] = sdef
+                self._consensus_recompute()
         except Exception as e:
             self.app_log.warning(f"consensus_add failed for {peer_ip}: {type(e).__name__}: {e}")
             raise
 
-    def consensus_remove(self, peer_ip):
+    def consensus_remove(self, peer_ip, sdef=None):
+        """Forget ``peer_ip``'s height. A closing connection passes its socket as ``sdef``: the opinion stays if
+        another connection to the same peer recorded it last."""
         with self.peers_lock:
+            if sdef is not None and self._opinion_owner.get(peer_ip) is not sdef:
+                return
+            self._opinion_owner.pop(peer_ip, None)
             if peer_ip in self.peer_opinion_dict:
-                try:
-                    self.app_log.info(f"Will remove {peer_ip} from consensus pool")
-                    self.peer_opinion_dict.pop(peer_ip)
-                except:
-                    raise
+                self.app_log.info(f"Will remove {peer_ip} from consensus pool")
+                self.peer_opinion_dict.pop(peer_ip)
+                self._consensus_recompute()

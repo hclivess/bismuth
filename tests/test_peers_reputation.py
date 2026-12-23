@@ -53,7 +53,7 @@ def test_penalize_bans_but_whitelist_is_immune():
 
     banned = False
     for _ in range(10):
-        banned = h.penalize("1.2.3.4", R.PENALTY_HEIGHT_LIE, "lie") or banned
+        banned = h.penalize("1.2.3.4", R.PENALTY_INVALID_BLOCK, "invalid block") or banned
     assert banned and "1.2.3.4" in h.banlist
     assert h.reputation("1.2.3.4") == R.REP_MIN              # bounded at the floor
 

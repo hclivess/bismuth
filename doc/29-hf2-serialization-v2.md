@@ -33,7 +33,7 @@
 >   mining restriction is lifted post-fork (any scheme mines). Red-teamed (inflation-safe) + regnet multinode
 >   validated. **→ superseded by doc/41:** the freed sig/pubkey slots now carry a **mining header** (PoW nonce +
 >   the optional `"hf2"` readiness signal, or `""`) instead of being empty, and the v2 pre-image bumped to `VERSION 0x02` with
->   omit-when-empty operation/openfield (§2.0, §2.A, §2.D). Remaining for hf2 lock-in: GPU kernels (bis.cu/bismuth.cl) ported to blake2b before any mainnet
+>   omit-when-empty operation/openfield (§2.0, §2.A, §2.D). Remaining for hf2 lock-in: GPU kernels (bis.cu/heavy3.cl, blake2b ported) checked on real hardware before any mainnet
 >   signal; and the typed/binary WIRE-protocol modernization (the tx is still the 8-field string tuple on the
 >   wire) is the largest remaining piece. All in the one fork.
 

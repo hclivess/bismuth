@@ -3,7 +3,7 @@
 Drives the pool's ACTUAL functions — no reimplementation — and asserts the node accepts both
 consensus-critical outputs and the chain settles them:
 
-  1. process_share -> builds the hf2 §2.C COMPACT coinbase block (empty sig+pubkey) and submits it
+  1. refresh + process_share -> a template job (mining_hash_v2), then its block with the winning nonce
                       via POST /api/block; the node must accept it and credit the pool address.
   2. payout        -> builds + RSA-signs the payout tx using the node's LIVE /api/fee base_fee and
                       submits it via POST /api/transaction; it must confirm on-chain to the recipient.
@@ -14,7 +14,6 @@ it owns the regnet socket/REST ports (3030/3031) — the normal suite skips it:
     BISMUTH_RUN_MULTINODE=1 python3 -m pytest tests/test_pool_integration.py -q -s
 """
 import json
-import math
 import os
 import random
 import shutil
@@ -58,6 +57,8 @@ def _clean_state():
 @pytest.mark.skipif(not os.environ.get("BISMUTH_RUN_MULTINODE"),
                     reason="spawns a regnet node; set BISMUTH_RUN_MULTINODE=1 and run this file alone")
 def test_pool_block_and_payout():
+    if _port_open(3030):
+        pytest.skip("a regnet node (the test session's?) is running on the same stores; run this file alone")
     os.chdir(ROOT)
     for p in (ROOT, os.path.join(ROOT, "tests"), os.path.join(ROOT, "pool")):
         if p not in sys.path:
@@ -103,18 +104,17 @@ def test_pool_block_and_payout():
         # --- import the pool (config_custom -> REST 3031) and prime its work globals like worker() ---
         import optipoolware as pool
         pool.mining.mining_open()
-        st = _nget("/status")
-        pool.new_hash = st["last_block_hash"]
-        pool.new_diff = math.floor(float(_nget("/difficulty")["difficulty"]))
-        pool._refresh_fork_state(st["blocks"])
+        assert pool.refresh(force=True), "the pool built no job"
         assert pool.new_pow is True, "pool did not observe post-fork state"
 
-        # --- mine a valid PoW nonce. doc/41: post-fork the miner grinds a BARE nonce (the cb_prefix
-        # state-root commitment rides in the coinbase public_key slot, added by the pool, NOT in the PoW) ---
+        # --- mine a valid BARE nonce over the job's work hash, exactly as a miner does from GET /work ---
+        work = pool._build_work()
+        assert len(work["blockhash"]) == 64 and work["prev_hash"] == pool.new_hash
         nonce = None
         for _ in range(2_000_000):
             cand = "%016x" % random.getrandbits(64)
-            if pool.mining.diffme_heavy3(pool.address, cand, pool.new_hash, new_pow=pool.new_pow) >= pool.new_diff:
+            if pool.mining.diffme_heavy3(pool.address, cand, work["blockhash"], new_pow=work["new_pow"],
+                                         pattern=work["prev_hash"]) >= work["netdiff"]:
                 nonce = cand
                 break
         assert nonce is not None, "no PoW nonce found at regnet difficulty"
@@ -123,10 +123,11 @@ def test_pool_block_and_payout():
         MINER = "a" * 56                                   # valid s_test address; the payout recipient
         tip_before = c.block_height()
         pool_bal_before = c.balance(pool.address)
-        sh = {"block_timestamp": "%.2f" % time.time(), "nonce": nonce, "blockhash": pool.new_hash,
+        sh = {"block_timestamp": "%.2f" % time.time(), "nonce": nonce, "blockhash": work["blockhash"],
               "sdiff": pool.new_diff, "rate": 0, "worker_base": "w", "workers": 1, "worker_num": "1"}
         res = pool.process_share(MINER, sh)
         assert res.get("block_found"), "share did not meet network difficulty: %r" % res
+        assert res.get("block_accepted"), "the node refused the pool's block: %r" % res
         ok = False
         for _ in range(40):
             if c.block_height() > tip_before:
@@ -141,6 +142,11 @@ def test_pool_block_and_payout():
                                     "paid": "0", "rate": "0", "name": "w", "workers": "1", "subname": "w1"})
         miner_before = c.balance(MINER)
         pool.payout(0.00000001, 0, 0)                      # tiny threshold, no pool fee -> pay MINER
+        # the share made for the new block waits until that block's reward is coinbase_maturity deep
+        assert [r["height"] for r in pool.get_store().unpaid()] == [tip_before + 1]
+        [(_, row)] = pool.get_store().sent()
+        pool.settle()                                      # the same tx again: the node must not pay twice
+        assert [r for _, r in pool.get_store().sent()] == [row]
         # the mempool merge is async, so POLL: mine until the payout confirms (no fixed-sleep flake)
         settled = False
         deadline = time.time() + 25
@@ -151,6 +157,19 @@ def test_pool_block_and_payout():
             c.mine(1)
             time.sleep(0.4)
         assert settled, "payout did not settle to the miner within the deadline"
+        paid = c.balance(MINER) - miner_before
+        assert abs(float(paid) - float(row["tx"][3])) < 1e-8
+
+        # === 3. the pool finds its tx on the chain by signature, and is done with it 30 blocks later ===
+        assert pool._find_payment(row["tx"]) <= c.block_height()
+        for _ in range(12):
+            c.mine(5)
+            time.sleep(0.3)
+            pool.settle()
+            if not pool.get_store().sent():
+                break
+        assert not pool.get_store().sent() and not pool.get_store().owed()
+        assert c.balance(MINER) - miner_before == paid
     finally:
         if pool is not None:
             try:

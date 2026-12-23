@@ -122,19 +122,16 @@
     mutated, characterization-locked); a `0xB2` magic byte can't alias a legacy pre-image. **Inert until
     a consensus site routes through a fork-aware dispatcher** (staged rollout, doc/29 §4).
   - ✅ **Content-hash txid + single-sig recoverable signature — IMPLEMENTED + tested.** Post-fork the
-    canonical id is the content-hash txid — `blake2b-256` of the same frozen pre-image consensus signs
-    (timestamp/address/recipient/amount/operation/openfield). It is computed **ON READ**
-    (`essentials.format_raw_tx`, amount via `amounts.ledger_value` so it is **storage-mode agnostic** —
-    integer-units rows and legacy decimal rows both normalise back to the canonical `'%.8f'` signed
-    string). There is **no new `txid` DB column and no migration** — lookup is **shape-dispatched**: a
-    64-char lowercase-hex query resolves the content txid by scanning post-fork rows, anything else
-    falls through to the legacy signature-prefix `LIKE` match (`rest_api._transaction`). **Scope: only
+    canonical id is the content-hash txid — `blake2b-256` of the binary pre-image (`tx_id_v2`) of
+    timestamp/address/recipient/amount/operation/openfield. The
+    ledger stores it in a `txid` index written with each block, so a 64-char lowercase-hex query is one read;
+    anything else is a prefix search in the signature index. **Scope: only
     ordinary single-sig secp256k1 uses the post-fork recoverable-signature path** — it signs the 32-byte
     content txid, carries a 65-byte recoverable hex signature, **drops the `public_key` field**, recovers
     the signer via `ecrecover`, and enforces **low-s** (`signer_ecdsa.sign_buffer_for_bis_recoverable` /
-    `verify_recoverable`). **RSA, ED25519, ML-DSA and native MULTISIG keep their existing
-    legacy signing** post-fork — the frozen string buffer plus an explicit public key (multisig:
-    explicit pubkeys + N-of-M over the frozen buffer — it does **not** sign the txid). **ALL post-fork txs still receive the content-hash txid as their canonical
+    `verify_recoverable`). **RSA, ED25519, ML-DSA and native MULTISIG keep
+    signing the frozen string buffer** post-fork. ED25519 must leave `public_key` empty (the key is in the
+    address); the others carry it, or omit it once it is registered (doc/40). **ALL post-fork txs still receive the content-hash txid as their canonical
     id.** Pre-fork is byte-identical; historical txs keep their `signature[:56]` ids. Covered by
     `tests/test_hf2_recoverable.py` and `tests/test_hf2_fork_transition.py`.
   - **Signature & public-key storage optimization (a stated goal for the fork; spec'd in doc/29 §2-3).**
@@ -189,7 +186,8 @@
     + tx reads (`getbalance`/`getrawtransaction`/`gettransaction`/`estimatesmartfee`/`validateaddress`), and
     the gated write paths (`sendrawtransaction`/`submitblock`). Enough for most exchange/explorer
     integrations. **Post-hf2 native:** ids are content-hash txids, reads route through `block_store` (LMDB),
-    never an unbounded ledger scan. Methods with no Bismuth backing (the UTXO/Script/PSBT/server-wallet
+    never an unbounded ledger scan. An id is accepted bare or with a `0x` prefix, and `getreceivedbyaddress`
+    counts everything ever received (transfers and rewards). Methods with no Bismuth backing (the UTXO/Script/PSBT/server-wallet
     families — `gettxout`/`listunspent`/`getnewaddress`/`sendtoaddress`/…) return an honest `-32601` with
     the specific reason rather than pretending.
   - **Ethereum/ERC-compatible interface** (`rpc_ethereum.py`, flag `rpc_ethereum`, port 8545) — **SHIPPED**:

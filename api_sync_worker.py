@@ -59,7 +59,7 @@ def _loop(node, host, rport):
         while not getattr(node, "IS_STOPPING", False):
             try:
                 peer_tip = rest_client.get_height(host, rport)
-                my_tip = _tip(node)
+                my_tip, my_hash = _tip(node), node.last_block_hash
                 if peer_tip is None:
                     time.sleep(RETRY_SLEEP); continue
                 if peer_tip <= my_tip:
@@ -74,7 +74,7 @@ def _loop(node, host, rport):
                         % (start_h, end_h, host, rport))
                     time.sleep(RETRY_SLEEP); continue
 
-                digest_block(node, blocks, None, host, db)
+                digest_block(node, blocks, None, host, db, base_hash=my_hash)
 
                 if _tip(node) > my_tip:
                     stall = 0

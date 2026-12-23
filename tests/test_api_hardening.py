@@ -202,7 +202,8 @@ def test_mempool_txid_follows_next_block():
 # ----------------------------------------------------------------------------- write guards
 def _guard_node(allowed=True, mainnet=False, pool=10, locked=False, last=100, cmax=100, white=False):
     peers = SimpleNamespace(is_allowed=lambda ip, cmd: allowed, is_whitelisted=lambda ip: white,
-                            connection_pool=list(range(pool)), consensus_max=cmax)
+                            connection_pool=list(range(pool)), consensus_max=cmax + 1000,
+                            consensus_reputation_weighted=cmax)
     return SimpleNamespace(peers=peers, is_mainnet=mainnet, last_block=last,
                            db_lock=SimpleNamespace(locked=lambda: locked))
 
@@ -232,6 +233,9 @@ class _LedgerStub:
         return 100
 
     def signature_rows(self, sig, max_height=None, limit=None):
+        return []
+
+    def address_rows(self, address, **kw):
         return []
 
     def balance(self, address):

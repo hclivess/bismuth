@@ -17,13 +17,14 @@ import os
 import sys
 import time
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
 # the node's modernized libs from the repo root when run in-repo
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
+from api_common import BoundedThreadingHTTPServer, HANDLER_TIMEOUT  # noqa: E402
 import essentials  # noqa: E402
 import options  # noqa: E402
 
@@ -116,7 +117,8 @@ def _network_and_ledger():
                 if reward != 0:   # a block this pool mined (coinbase)
                     out["coinbase"].append({"height": t.get("block_height"), "reward": reward,
                                             "timestamp": t.get("timestamp")})
-                if t.get("openfield") == "pool":   # a payout this pool sent
+                # a payout this pool sent; anyone can send the pool a tx that says "pool"
+                if t.get("openfield") == "pool" and t.get("address") == POOL_ADDRESS:
                     out["payouts"].append({
                         "recipient": t.get("recipient"), "amount": t.get("amount"),
                         "height": t.get("block_height"),
@@ -268,6 +270,7 @@ def _make_handler():
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = HANDLER_TIMEOUT                 # a silent client does not keep its thread
 
         def log_message(self, *a):
             pass
@@ -298,8 +301,7 @@ def _make_handler():
 
 
 if __name__ == "__main__":
-    httpd = ThreadingHTTPServer(("0.0.0.0", PORT), _make_handler())
-    httpd.daemon_threads = True
+    httpd = BoundedThreadingHTTPServer(("0.0.0.0", PORT), _make_handler())
     app_log.info("Optipool explorer on http://0.0.0.0:%d  (node REST %s, pool %s)" % (PORT, REST_BASE, POOL_ADDRESS[:16]))
     try:
         httpd.serve_forever()

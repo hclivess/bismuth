@@ -4,7 +4,7 @@ Full docs: ../doc/39-pool-mining.md  ·  user guide: README.md
 
 Miner
 - Use optihash/optihash.py (NOT the node's miner.py). Config is optihash/miner.toml (TOML, was miner.txt).
-- Needs Python 3.11+ (stdlib tomllib for config) and the node's connections.py + mining_heavy3.py + the
+- Needs Python 3.11+ (stdlib tomllib for config), pool/poolclient.py and the node's mining_heavy3.py + the
   Heavy3 binary. Run in-repo it finds them automatically (a sys.path bootstrap points at the repo root);
   packaged standalone, ship those two modules + the Heavy3 bin alongside the executable. No node needed
   to mine (just a Bismuth address), but the pool it connects to does need a node.
@@ -15,8 +15,8 @@ Config: all TOML now (no more .txt)
 - parsed with stdlib tomllib — typed, with defaults; no third-party config dep.
 
 hf2 readiness (see doc/39)
-- The Heavy3 inner hash switches sha224 -> blake2b at the fork; new_pow + the coinbase fork-signal prefix
-  are threaded pool -> getwork -> miner -> diffme_heavy3, mirroring the node's mining_heavy3 + miner.py.
+- The Heavy3 inner hash switches sha224 -> blake2b at the fork (new_pow in the work package), and miners hash the
+  64-hex work hash of the pool's block template instead of the previous block hash (blocktemplate.py, doc/21).
 - new_pow / fork_height come from the node REST /api/fork; signalling follows the node's fork_signal flag.
 - Until activation it behaves exactly as pre-hf2 (new_pow=False, no signal) — zero change today.
 - NOT validated end-to-end across the fork here (no node+miners+fork). Validate on a live pool BEFORE the
@@ -46,8 +46,8 @@ Node communication: 100% REST API (no legacy socket to the node)
   regnet: 403 without rest_api_write, 400 on a missing block, and a malformed block routes to digest_block
   (graceful "accepted: false"). The full valid-block accept across the fork still needs live validation.
 - The miner<->pool protocol is HTTP too now: the pool runs a stdlib http.server (GET /work -> the work
-  package; POST /share -> a found nonce, JSON both ways) and optihash uses urllib. No socketserver, no
-  socks, no connections on the miner side. The pool stack is HTTP/REST end to end; the ONLY socket left is
+  package; POST /share -> a found nonce, JSON both ways) and every miner uses
+  poolclient.py. No socketserver, no connections on the miner side. The pool stack is HTTP/REST end to end; the ONLY socket left is
   the block-broadcast fallback in process_share (used only when the node REST is unavailable).
 
 Other

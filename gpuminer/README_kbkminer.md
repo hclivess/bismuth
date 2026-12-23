@@ -1,6 +1,12 @@
 # kbkminer
 GPU CUDA Miner for Bismuth.
 
+> **These are the original install notes; use them for the driver and CUDA setup only.** The miner and the pool now live in this
+> repository: do not clone the separate `kbkminer` and `Optipoolware` repositories, their versions speak an older protocol. Take
+> the build, configuration and solo-mining steps from [`README.md`](README.md), and run the pool as
+> `python3 pool/optipoolware.py` ([`../pool/README.md`](../pool/README.md)). The hashrates below were measured with the original
+> sha224 kernel.
+
 ### Install instructions (Ubuntu Linux 20.04 Server):
 * Install Ubuntu 20.04 **server** on a PC with at least one Nvidia GPU, memory requirement on GPU at least 1075MiB.
 * Boot into the new server and do the following

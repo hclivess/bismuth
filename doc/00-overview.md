@@ -49,7 +49,7 @@ Distinguishing design choices:
 | **Storage** | One LMDB environment per network; in-memory mempool; tokens/aliases in the plugin's own LMDB store |
 | **Configuration** | `config.toml` + `config_custom.toml` ([`11`](11-configuration.md)) |
 | **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
-| **Version** | app `4.7.0.1` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
+| **Version** | app `4.7.0.2` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
 
 ### Networks
 
@@ -106,7 +106,7 @@ tip. Outbound `worker()` threads relay the new tip; fork choice is described in
 | Coinbase maturity | rewards unspendable until `COINBASE_MATURITY` deep ([`42`](42-coinbase-maturity.md)) | hf2-gated |
 | Solo miner | `miner.py`, dual-algo Heavy3 (`mining_heavy3.py`) ([`21`](21-mining.md)) | built; blake2b path gated on hf2 |
 | Pool | `pool/` server + miners ([`39`](39-pool-mining.md)) | built |
-| GPU miner | `gpuminer/` — CUDA (`bis.cu`) + OpenCL | vendored, GPU-untested here; blake2b host path is the operational gate before a mainnet hf2 signal |
+| GPU miner | `gpuminer/` — CUDA (`bis.cu`) + OpenCL | sha224 + blake2b, pool and solo; kernels proven on the CPU only, a run on real GPUs is the operational gate before a mainnet hf2 signal |
 | REST API | `rest_api.py` (+ `rest_client.py`, `transport.py`) ([`15`](15-rest-api.md)) | **on by default** (:5659), reads; writes need `rest_api_write` |
 | api_sync | `api_sync.py`, `api_sync_worker.py` — headers-first chain fetch over REST | proven by a two-node harness; default off (`api_sync`) |
 | Bootstrap | `snapshot_p2p.py` — DB-direct LMDB snapshot from peers, tip height + hash verified; else genesis + sync ([`43`](43-p2p-snapshot.md)) | **on by default** (`snapshot_serve`, `bootstrap_p2p`) |
@@ -196,7 +196,7 @@ Per-file detail: [`13`](13-file-reference.md).
 
 ## 9. What's left
 
-1. **GPU-miner blake2b host path** (`gpuminer/`): the operational gate before hf2 is signalled on mainnet.
+1. **GPU-miner check on real hardware** (`gpuminer/`, blake2b ported): the operational gate before hf2 is signalled on mainnet.
 2. **Serialization Stages 3-4** (pubkey-by-reference, true-bytes storage) behind replay validation
    ([`29`](29-hf2-serialization-v2.md), [`40`](40-storage-truebytes.md)).
 3. **Mainnet integer-amount cutover** (`ledger_integer_amounts`).

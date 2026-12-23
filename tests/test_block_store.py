@@ -85,8 +85,7 @@ def test_pubkey_dedup(tmp_path):
     try:
         # 3 blocks * 2 txs each = 6 txs, but only 2 distinct public keys (pubkey0 / pubkey1 from _row)
         _commit(s, [_block(h, ntx=2) for h in (1, 2, 3)])
-        with s.env.begin() as txn:
-            assert txn.stat(db=s.pk)["entries"] == 2     # deduped: 2 keys stored, not 6
+        assert s.store.stat(s.pk)["entries"] == 2        # deduped: 2 keys stored, not 6
         for h in (1, 2, 3):                              # and still lossless
             _, _, rows = _block(h, ntx=2)
             assert s.get_block_raw(h) == rows

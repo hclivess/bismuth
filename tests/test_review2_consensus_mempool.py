@@ -260,15 +260,15 @@ def test_block_totals_computed_once_per_address(monkeypatch):
     mt.q_block_timestamp = digest_tx.quantize_two(ts)
     proc = digest.BlockProcessor(node, DB(), "t")
     calls = []
-    real = digest.BlockProcessor._calculate_address_totals
+    real = digest.BlockProcessor._block_address_totals
 
     def counting(self, *a, **k):
-        calls.append(a[1])
+        calls.append(1)
         return real(self, *a, **k)
-    monkeypatch.setattr(digest.BlockProcessor, "_calculate_address_totals", counting)
+    monkeypatch.setattr(digest.BlockProcessor, "_block_address_totals", counting)
     proc.process_transaction_balances(raw, bi, mt)
-    assert len(calls) == 2, len(calls)                          # one per distinct sender
-    debit, fees = real(proc, raw, "a" * 56, "", "", post_fork=False)
+    assert len(calls) == 1                                      # one pass per block, not one per tx
+    debit, fees = real(proc, raw, 20)["a" * 56]
     assert debit == Decimal("30.00000000")
     assert len(proc.block_transactions) == n + 1
 

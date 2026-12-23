@@ -24,6 +24,7 @@ re-spend); see ``token_index``.
 from hashlib import blake2b
 
 from plugin_base import BismuthPlugin
+from token_index import has_nul
 
 
 def _blake2b_txid(row) -> str:
@@ -173,6 +174,9 @@ class TokensAliasesPlugin(BismuthPlugin):
                 amount = int(str(openfield).split(":")[1])
             except Exception:
                 amount = 0
+            if has_nul(token, sender, recipient):
+                self.ti.mark_noop(h, txid)
+                return
             balance = self.ti.token_credit(token, sender, h) - self.ti.token_debit(token, sender, h)
             if balance - amount >= 0 and amount > 0:
                 self.ti.apply_transfer(h, ts, token, sender, recipient, txid, amount)

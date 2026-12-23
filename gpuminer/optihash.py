@@ -1,187 +1,91 @@
-# optihash.py v 0.31-cuda to be used with Python3.5 or better
-# CUDA GPU-miner for Optipoolware based pool mining only
+# optihash.py v 0.40-cuda, Python 3.8 or better
+# CUDA GPU miner for Bismuth: pool mining (Optipoolware) or solo against a node
 # Copyright Hclivess, Primedigger, Maccaspacca, SylvainDeaure 2017
 # kbk and geho2, 2021
 # .
 
-"""CUDA pool miner for Bismuth (Optipoolware-style pools).
+"""CUDA miner for Bismuth.
 
-A standalone GPU miner that offloads Heavy3 nonce search to a CUDA extension
-(``bis``). It reads ``miner.toml`` for pool/connection settings, repeatedly
-fetches work from the pool over the socket protocol, hands the current block
-hash and difficulty condition to the GPU, collects candidate nonces, verifies
-each against the required difficulty on the CPU and submits winning solutions
-back to the pool. Pool-mining only; lives outside the node and is not exercised
-by the test suite.
+The Heavy3 nonce search runs in the CUDA extension ``bis`` (bis.cu), for both inner hashes: sha224 before the
+hf2 fork, blake2b after it; the work says which. ``pool/poolclient.py`` gets the work, re-checks every nonce
+with the consensus function and submits it, over the pool's HTTP protocol or, with ``solo = 1``, to a node's
+REST API. Settings: ``miner.toml``. Run it where ``heavy3a.bin`` is.
 """
 
-import time, socks, connections, math
-from multiprocessing import freeze_support, Queue
-from random import getrandbits
+import logging
+import os
+import sys
+import time
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _root in (HERE, os.path.dirname(HERE)):         # copied next to node.py, or run from gpuminer/
+    if os.path.exists(os.path.join(_root, "pool", "poolclient.py")):
+        sys.path[1:1] = [_root, os.path.join(_root, "pool")]
+        break
+import minerconfig
 import mining_heavy3 as mining
+import poolclient
 
-#Added by kbk
-import bis # CUDA code
-from datetime import datetime
-
-def cuda_to_nonce_arr(string):
-        """Split the CUDA extension's text output into a list of candidate nonces."""
-        elements = string.splitlines()
-        newEl = []
-        for el in elements:
-                if len(el) > 30:
-                        newEl.append(el)
-        return newEl
-#eo added by kbk
-
-__version__ = '0.3.1-cuda'
+__version__ = '0.4.0-cuda'
 
 # load config (miner.toml next to this script; a legacy miner.txt is migrated once -- minerconfig.py)
-import os, minerconfig
+# solo, node_ip, node_port, wallet and fork_signal are optional.
 SCHEMA = {"port": "str", "mining_ip": "str", "mining_threads": "str", "tor": "int", "miner_address": "str",
-          "max_diff": "int", "miner_name": "str", "nonce_time": "int", "hashcount": "int"}
-_mc = minerconfig.load(os.path.dirname(os.path.abspath(__file__)), "miner.toml", SCHEMA, legacy="miner.txt")
-port = _mc["port"]
-mining_ip_conf = _mc["mining_ip"]
-mining_threads_conf = _mc["mining_threads"]
-tor_conf = _mc.get("tor", 0)
-self_address = _mc["miner_address"]
-nonce_time = _mc["nonce_time"]
-mname = _mc["miner_name"]
-hashcount = _mc["hashcount"]
+          "miner_name": "str", "nonce_time": "int", "hashcount": "int", "solo": "int",
+          "node_ip": "str", "node_port": "int", "wallet": "str", "fork_signal": "int"}
 
-# load config
+app_log = logging.getLogger("optihash")
 
 
-def miner(q, pool_address, db_block_hash, diff, mining_condition, netdiff, hq, thr, dh, bisCuda): # Added by kbk
-    """Drain GPU candidate nonces for one work round and submit any valid solution to the pool."""
-    process_mmap = False
-    if not mining.RND_LEN:
-        mining.mining_open()
-        process_mmap = True
+class CudaBackend:
+    """The ``bis`` extension as a poolclient.Miner backend."""
+
+    def __init__(self, bis_cuda):
+        self.bis = bis_cuda
+
+    def update(self, work):
+        self.bis.Update(work.address, work.blockhash, poolclient.prefilter(work), work.new_pow, work.cb_prefix)
+
+    def candidates(self, timeout):
+        found = self._found()
+        if not found:
+            time.sleep(timeout)
+            found = self._found()
+        return found
+
+    def _found(self):
+        """``nonce blockhash`` lines -> (blockhash, nonce)."""
+        return [(h, n) for n, h in (line.split() for line in self.bis.ValidNoncesGet().splitlines())]
+
+    def hashes(self):
+        return self.bis.GetNumerOfHashesSinceLastCall()
+
+
+def make_client(cfg):
+    tor = cfg.get("tor", 0) == 1
+    if not cfg.get("solo", 0):
+        return poolclient.PoolClient(cfg["mining_ip"], cfg["port"], cfg["miner_address"], cfg["miner_name"], tor=tor)
+    wallet = cfg.get("wallet", "wallet.der")
+    address, sign = poolclient.load_signer(wallet) if os.path.exists(wallet) else (cfg["miner_address"], None)
+    signal = "hf2" if cfg.get("fork_signal", 0) else ""
+    app_log.info("Solo mining for %s", address)
+    return poolclient.SoloClient(cfg.get("node_ip", "127.0.0.1"), cfg.get("node_port", 5659), address, sign,
+                                 signal=signal, tor=tor)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    cfg = minerconfig.load(HERE, "miner.toml", SCHEMA, legacy="miner.txt")
+    import bis                                      # the compiled CUDA code
+    client = make_client(cfg)
+    mining.mining_open()
     try:
-        tries = 0
-        try_arr = [('%0x' % getrandbits(32)) for i in range(nonce_time*hashcount)]
-        address = pool_address
-        timeout = time.time() + nonce_time
-        while time.time() < timeout:
-            try:
-                t1 = time.time()
-                tries = tries + 1
-
-                # Added by kbk, wait for nonces
-                possibles=[]
-                time.sleep(0.25)
-
-                nonces_cu = bisCuda.ValidNoncesGet()
-                possibles = cuda_to_nonce_arr(nonces_cu)
-                #eo added by kbk
-
-                if possibles:
-                    for nonce in possibles:
-                        xdiffx = mining.diffme_heavy3(address, nonce, db_block_hash)
-                        if xdiffx < diff:
-                            print("---> Diff too low in nonce from GPU <----")
-                            pass
-                        else:
-                            print("Thread {} solved work in {} cycles - YAY!".format(q, tries))
-                            wname = "{}{}".format(mname, str(q))
-                            block_send = []
-                            del block_send[:]  # empty
-                            block_timestamp = '%.2f' % time.time()
-                            block_send.append((block_timestamp, nonce, db_block_hash, netdiff, xdiffx, dh, mname, thr, str(q)))
-                            print("Sending solution: {}".format(block_send))
-                            tries = 0
-                            # submit mined nonce to pool
-                            try:
-                                s1 = socks.socksocket()
-                                if tor_conf == 1:
-                                    s1.setproxy(socks.PROXY_TYPE_SOCKS5, "127.0.0.1", 9050)
-                                s1.connect((mining_ip_conf, int(port)))  # connect to pool
-                                print("Miner: connected to pool, proceeding to submit solution")
-                                connections.send(s1, "block", 10)
-                                connections.send(s1, self_address, 10)
-                                connections.send(s1, block_send, 10)
-                                print("Miner: solution submitted to pool")
-                                time.sleep(0.2)
-                                s1.close()
-
-                            except Exception as e:
-                                print("Miner: Could not submit solution to pool")
-                                pass
-            except Exception as e:
-                print(e)
-                time.sleep(0.1)
-                raise
+        poolclient.Miner(client, CudaBackend(bis.BisCuda()), report_every=max(1, cfg["nonce_time"])).run()
+    except KeyboardInterrupt:
+        pass
     finally:
-        if process_mmap:
-            mining.mining_close()
-
-
-def runit():
-    """Main loop: fetch work from the pool, drive the GPU, report hashrate, repeat."""
-    connected = 0
-    dh = 0
-    hq = Queue()
-
-    #Added by kbk
-    bisCuda = bis.BisCuda()
-    db_block_hash_previous = " "
-    thr = 1
-    #Eo added by kbk
-
-    while True:
-        try:
-            # Added by kbk
-            start_time = datetime.now() #Timing hashrate
-            # Eo added by kbk
-
-            s = socks.socksocket()
-            if tor_conf == 1:
-                s.setproxy(socks.PROXY_TYPE_SOCKS5, "127.0.0.1", 9050)
-            s.connect((mining_ip_conf, int(port)))  # connect to pool
-            connections.send(s, "getwork", 10)
-            work_pack = connections.receive(s, 10)
-            db_block_hash = (work_pack[-1][0])
-            diff = int((work_pack[-1][1]))
-            paddress = (work_pack[-1][2])
-            netdiff = int((work_pack[-1][3]))
-            s.close()
-
-            diff_hex = math.floor((diff / 8) - 1)
-            mining_condition = db_block_hash[0:diff_hex]
-
-            print("{} miners searching for solutions at difficulty {} and condition {}".format(mining_threads_conf,str(diff),str(mining_condition)))
-
-            #Added by kbk
-            if db_block_hash != db_block_hash_previous:
-                    bisCuda.Update(paddress, db_block_hash, mining_condition)
-                    bisCuda.ValidNoncesGet() #Clear buffer
-                    db_block_hash_previous = db_block_hash
-                    print("Updated CUDA block hash")
-
-            miner(1, paddress, db_block_hash, diff, mining_condition, netdiff, hq, thr, dh, bisCuda)
-            stop_time = datetime.now()
-            elapsed_time = stop_time - start_time
-            nHashes = bisCuda.GetNumerOfHashesSinceLastCall()
-            hPerSec = nHashes/elapsed_time.total_seconds()
-            print("\n************************\n")
-            print(hPerSec/1e6, "Mh/s")
-            print("\n************************\n")
-            #Eo added by kbk
-
-        except Exception as e:
-            print(e)
-            print("Miner: Unable to connect to pool check your connection or IP settings.")
-            time.sleep(1)
+        mining.mining_close()
 
 
 if __name__ == '__main__':
-    freeze_support()  # must be this line, don't move ahead
-
-    mining.mining_open()
-    try:
-        runit()
-    finally:
-        mining.mining_close()
+    main()

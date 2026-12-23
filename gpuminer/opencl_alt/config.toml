@@ -17,8 +17,7 @@ ban_threshold = 30
 tor = 0                       # 1 = route via a local Tor SOCKS proxy
 miner_sync = 1
 allowed = "127.0.0.1,192.168.0.1,any"
-mining_pool = 0               # 1 = pool mining to pool_address, else solo
-pool_address = "4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed"
+mining_pool = 0               # 1 = mine for the pool at pool_ip, else solo
 pool_percentage = 75
 node_ip = "127.0.0.1"
 light_ip = "127.0.0.1"
@@ -32,3 +31,4 @@ opencl_timeout = 300
 opencl_thread_multiplier = 2
 opencl_full_check = 1
 opencl_disable_device = [12]  # OpenCL device indices to skip
+fork_signal = 0  # solo mining: 1 = vote for the hf2 fork

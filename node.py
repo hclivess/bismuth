@@ -14,7 +14,7 @@ around consensus.
 """
 
 
-VERSION = "4.7.0.1"
+VERSION = "4.7.0.2"
 
 import platform
 import signal
@@ -32,6 +32,7 @@ import peershandler
 import peers_access
 import plugins
 import wallet_keys
+import connections
 from connections import send, receive
 # Consensus / digestion helpers — explicit imports (previously `from digest import *`, which
 # silently relied on digest.py's own imports leaking through. That left `regnet` undefined at
@@ -48,7 +49,7 @@ import mining_heavy3
 import regnet
 import validation_exceptions
 from digest import digest_block
-from chain_ops import blocknf, rollback
+from chain_ops import blocknf, prefix_source_ok, rollback
 from balances import balanceget
 from node_init import setup_net_type, node_block_init, load_keys, open_ledger
 from quantizer import quantize_eight, quantize_two
@@ -68,6 +69,27 @@ appauthor = "Bismuth Foundation"
 # limit is peer-chosen and these commands are open to every peer under the default allowed="...,any": an
 # unbounded limit (e.g. 10**9) made the node materialise the whole ledger in memory for one request.
 LIST_LIMIT_MAX = 10000
+
+# Peer commands that make this node sync, reorganise, gossip or merge a mempool: refused until the connection
+# completed a `version` handshake, which every node sends first (worker.py). Everything else stays open,
+# because legitimate clients never send `version`: wallets and light clients (balance, block and history reads,
+# mpinsert), miners and pools (`block`), and the possession probes of deployed nodes (fork_resolution.PeerLink:
+# blockgetjson, block_height_from_hash, blockheight). An un-handshaked `blockheight` is therefore answered,
+# but its height does not enter the consensus pool. Whitelisted addresses are trusted and exempt.
+HANDSHAKE_COMMANDS = frozenset(("hello", "sendsync", "mempool", "blocksfnd", "nonewblk", "blocknf", "blocknfhb"))
+
+
+def _receive_small(sdef):
+    """One command or parameter: anything that is not a batch of blocks or transactions."""
+    return receive(sdef, max_len=connections.MAX_SMALL)
+
+
+def _wait_unlocked():
+    """Wait for the running digest to finish before asking a peer for more."""
+    while node.db_lock.locked():
+        if node.IS_STOPPING:
+            raise RuntimeError("node is stopping")
+        time.sleep(node.pause)
 
 
 def _list_limit(raw):
@@ -98,9 +120,10 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
             return
 
         threading.current_thread().name = f"in_{peer_ip}"
-        # if threading.active_count() < node.thread_limit or peer_ip == "127.0.0.1":
         # Always keep a slot for whitelisted (wallet could be there)
-        if threading.active_count() < node.thread_limit / 3 * 2 or node.peers.is_whitelisted(peer_ip):  # inbound
+        # The local Tor daemon carries every onion peer under one address, so it has no limit per address.
+        limited_ip = None if peer_ip == peers_access.ONION_PEER else peer_ip
+        if peershandler.inbound_slot_free(node.thread_limit, limited_ip) or node.peers.is_whitelisted(peer_ip):
             client_instance.connected = True
         else:
             try:
@@ -129,6 +152,19 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
         if peer_ip != peers_access.ONION_PEER:
             node.peers.record_inbound_peer(peer_ip)
 
+        try:
+            self.serve(peer_ip, client_instance, db_handler_instance)
+        finally:
+            # However the connection ended, its height must not stay in the consensus pool; a banned peer's goes
+            # even if another connection recorded it.
+            node.peers.consensus_remove(peer_ip, None if node.peers.is_banned(peer_ip) else self.request)
+            try:
+                self.request.close()
+            except Exception:
+                pass
+
+    def serve(self, peer_ip, client_instance, db_handler_instance):
+        """Answer one peer's commands until the connection ends."""
         timeout_operation = 120  # timeout
         timer_operation = time.time()  # start counting
 
@@ -137,9 +173,12 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
         # in those branches would raise UnboundLocalError and kill the handler thread. Initialize it here;
         # None never equals consensus_max, so an out-of-order rollback request is safely ignored.
         consensus_blockheight = None
-        received_block_height = None   # set by "blockheight"; a "blocksfnd" sent first is answered as unknown
+        received_block_height = None   # set by "blockheight"; a "blocksfnd" sent first is an error
+        offered_tip = None             # our tip hash the peer was told, i.e. the block its "blocksfnd" builds on
+        handshaked = node.peers.is_whitelisted(peer_ip)   # see HANDSHAKE_COMMANDS
 
-        while not node.peers.is_banned(peer_ip) and node.peers.version_allowed(peer_ip, node.version_allow) and client_instance.connected:
+        while (not node.peers.is_banned(peer_ip) and node.peers.version_allowed(peer_ip, node.version_allow)
+               and client_instance.connected and not node.IS_STOPPING):
             try:
                 extra = False  # Flag for plugin and regtest_* commands
                 # Failsafe
@@ -153,7 +192,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                     raise ValueError(f"Inbound: Operation timeout from {peer_ip}")
 
-                data = receive(self.request)
+                data = _receive_small(self.request)
 
                 node.logger.app_log.info(
                     f"Inbound: Received: {data} from {peer_ip}")  # will add custom ports later
@@ -168,8 +207,11 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     # Set extra flag or the regtest_* command will thrown an exception
                     extra = True
 
+                if data in HANDSHAKE_COMMANDS and not handshaked:
+                    raise ValueError(f"{data} before a version handshake")
+
                 if data == 'version':
-                    data = receive(self.request)
+                    data = _receive_small(self.request)
                     if data not in node.version_allow:
                         node.logger.app_log.warning(
                             f"Protocol version mismatch: {data}, should be {node.version_allow}")
@@ -179,6 +221,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                         node.logger.app_log.warning(f"Inbound: Protocol version matched with {peer_ip}: {data}")
                         send(self.request, "ok")
                         node.peers.store_mainnet(peer_ip, data)
+                        handshaked = True
 
                 elif data == 'getversion':
                     send(self.request, node.version)
@@ -216,18 +259,18 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     peers_send = node.peers.peers_to_announce()   # bounded sample + our own public address
                     send(self.request, peers_send)
 
-                    while node.db_lock.locked():
-                        time.sleep(quantize_two(node.pause))
+                    _wait_unlocked()
                     node.logger.app_log.info("Inbound: Sending sync request")
 
                     send(self.request, "sync")
 
                 elif data == "sendsync":
-                    while node.db_lock.locked():
-                        time.sleep(quantize_two(node.pause))
+                    _wait_unlocked()
 
                     while len(node.syncing) >= 3:
-                        time.sleep(int(node.pause))
+                        if node.IS_STOPPING:
+                            raise RuntimeError("node is stopping")
+                        time.sleep(node.pause)
 
                     send(self.request, "sync")
 
@@ -242,18 +285,10 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     else:
                         node.last_block_timestamp = db_handler_instance.last_block_timestamp()
 
-                        if node.last_block_timestamp < time.time() - 600:
-                            # reputation-weighted agreed tip (reduces to the plurality when peer
-                            # reputations are uniform); validation still backstops whatever we sync to
-                            block_req = node.peers.consensus_reputation_weighted
-                            node.logger.app_log.warning("Reputation-weighted consensus block rule triggered")
-
-                        else:
-                            # block_req = max(consensus_blockheight_list)
-                            block_req = node.peers.consensus_max
-                            node.logger.app_log.warning("Longest chain rule triggered")
-
-                        if int(received_block_height) >= block_req and int(received_block_height) > node.last_block:
+                        # Any peer ahead of us may serve: waiting for the highest claim would let one liar stop
+                        # the sync, and validation decides about the blocks anyway.
+                        if (offered_tip is not None and int(received_block_height) > node.last_block
+                                and prefix_source_ok(node, peer_ip, received_block_height)):
 
                             try:  # they claim to have the longest chain, things must go smooth or ban
                                 node.logger.app_log.warning(f"Confirming to sync from {peer_ip}")
@@ -267,24 +302,25 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                                     node.logger.app_log.info(f"{peer_ip} banned")
                                     break
                             else:
-                                digest_block(node, segments, self.request, peer_ip, db_handler_instance)
+                                digest_block(node, segments, self.request, peer_ip, db_handler_instance,
+                                             base_hash=offered_tip)
                         else:
                             node.logger.app_log.warning(f"Rejecting to sync from {peer_ip}")
                             send(self.request, "blocksrj")
                             node.logger.app_log.info(
-                                f"Inbound: Distant peer {peer_ip} is at {received_block_height}, should be at least {max(block_req,node.last_block+1)}")
+                                f"Inbound: Distant peer {peer_ip} is at {received_block_height}, should be at least {node.last_block + 1}")
                     send(self.request, "sync")
 
                 elif data == "blockheight":
                     try:
-                        received_block_height = receive(self.request)  # receive client's last block height
+                        received_block_height = _receive_small(self.request)  # receive client's last block height
                         node.logger.app_log.info(
                             f"Inbound: Received block height {received_block_height} from {peer_ip} ")
 
                         # consensus pool 1 (connection from them)
                         consensus_blockheight = int(received_block_height)  # str int to remove leading zeros
-                        # consensus_add(peer_ip, consensus_blockheight, self.request)
-                        node.peers.consensus_add(peer_ip, consensus_blockheight, self.request, node.hdd_block)
+                        if handshaked:
+                            node.peers.consensus_add(peer_ip, consensus_blockheight, self.request, node.hdd_block)
                         # consensus pool 1 (connection from them)
 
                         # append zeroes to get static length
@@ -294,8 +330,9 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                         if int(received_block_height) > node.hdd_block:
                             node.logger.app_log.warning("Inbound: Client has higher block")
 
-                            node.logger.app_log.info(f"Inbound: block_hash to send: {node.hdd_hash}")
-                            send(self.request, node.hdd_hash)
+                            offered_tip = node.hdd_hash
+                            node.logger.app_log.info(f"Inbound: block_hash to send: {offered_tip}")
+                            send(self.request, offered_tip)
 
                             # receive their latest sha_hash
                             # confirm you know that sha_hash or continue receiving
@@ -308,7 +345,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                                 node.logger.app_log.warning(
                                     f"Inbound: We have higher ({node.hdd_block}) block height than {peer_ip} ({received_block_height}), hash will be verified")
 
-                            data = receive(self.request)  # receive client's last block_hash
+                            data = _receive_small(self.request)  # receive client's last block_hash
                             # send all our followup hashes
                             if data == "*":
                                 # connection lost, no need to go on, that was banning the node like it forked.
@@ -346,7 +383,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                                     send(self.request, "blocksfnd")
 
-                                    confirmation = receive(self.request)
+                                    confirmation = _receive_small(self.request)
 
                                     if confirmation == "blockscf":
                                         node.logger.app_log.info("Inbound: Client confirmed they want to sync from us")
@@ -363,7 +400,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     send(self.request, "sync")
 
                 elif data == "blocknf":
-                    block_hash_delete = receive(self.request)
+                    block_hash_delete = _receive_small(self.request)
                     # print peer_ip
                     # measured mode evaluates any advertiser (possession + full validation make it safe and
                     # a liar can no longer pin the pool max); the legacy blind rollback keeps its max gate
@@ -378,12 +415,11 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                             break
                     node.logger.app_log.info("Inbound: Deletion complete, sending sync request")
 
-                    while node.db_lock.locked():
-                        time.sleep(node.pause)
+                    _wait_unlocked()
                     send(self.request, "sync")
 
                 elif data == "blocknfhb": #node announces it's running hyperblocks
-                    block_hash_delete = receive(self.request)
+                    block_hash_delete = _receive_small(self.request)
                     # print peer_ip
                     if node.fork_resolution != "legacy" or consensus_blockheight == node.peers.consensus_max:
                         blocknf(node, block_hash_delete, peer_ip, db_handler_instance, hyperblocks=True,
@@ -396,8 +432,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                             break
                     node.logger.app_log.info("Inbound: Deletion complete, sending sync request")
 
-                    while node.db_lock.locked():
-                        time.sleep(node.pause)
+                    _wait_unlocked()
                     send(self.request, "sync")
 
                 elif data == "block":
@@ -429,7 +464,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                                 node.plugin_manager.execute_action_hook('mined', mined)
                                 node.logger.app_log.warning(reason)
                                 return
-                            elif node.last_block >= node.peers.consensus_max - 3:
+                            elif node.last_block >= node.peers.consensus_reputation_weighted - 3:
                                 mined['result'] = True
                                 node.plugin_manager.execute_action_hook('mined', mined)
                                 node.logger.app_log.info("Inbound: Processing block from miner")
@@ -446,7 +481,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                             else:
                                 reason = f"Inbound: Mined block was orphaned because node was not synced, " \
                                          f"we are at block {node.last_block}, " \
-                                         f"should be at least {node.peers.consensus_max - 3}"
+                                         f"should be at least {node.peers.consensus_reputation_weighted - 3}"
                                 mined['reason'] = reason
                                 node.plugin_manager.execute_action_hook('mined', mined)
                                 node.logger.app_log.warning(reason)
@@ -461,7 +496,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                                 node.logger.app_log.error("Inbound: Processing block from miner {}".format(e))
                                 return
                     else:
-                        receive(self.request)  # receive block, but do nothing about it
+                        _receive_small(self.request)  # receive block, but do nothing about it
                         node.logger.app_log.info(f"{peer_ip} not whitelisted for block command")
 
                 elif data == "blocklast":
@@ -498,7 +533,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "blockget":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        block_desired = receive(self.request)
+                        block_desired = _receive_small(self.request)
 
                         # display-edge (doc/05): reconstruct legacy decimal amounts when the
                         # ledger stores integer units (matches the blockgetjson sibling below).
@@ -512,7 +547,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "blockgetjson":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        block_desired = receive(self.request)
+                        block_desired = _receive_small(self.request)
 
                         block_desired_result = db_handler_instance.store.get_block(int(block_desired)) or []
 
@@ -542,7 +577,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     if node.peers.is_allowed(peer_ip, data):
                         mempool_insert = receive(self.request)
                         node.logger.app_log.warning("mpinsert command")
-                        mpinsert_result = mp.MEMPOOL.merge(mempool_insert, peer_ip, db_handler_instance, True, True)
+                        mpinsert_result = mp.MEMPOOL.merge(mempool_insert, peer_ip, db_handler_instance, False, True)
                         node.logger.app_log.warning(f"mpinsert result: {mpinsert_result}")
                         send(self.request, mpinsert_result)
                     else:
@@ -551,7 +586,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "balanceget":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        balance_address = receive(self.request)  # for which address
+                        balance_address = _receive_small(self.request)  # for which address
 
                         balanceget_result = balanceget(node, balance_address, db_handler_instance)
 
@@ -564,7 +599,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "balancegetjson":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        balance_address = receive(self.request)  # for which address
+                        balance_address = _receive_small(self.request)  # for which address
 
                         balanceget_result = balanceget(node, balance_address, db_handler_instance)
                         response = {"balance": balanceget_result[0],
@@ -583,7 +618,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "balancegethyper":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        balance_address = receive(self.request)  # for which address
+                        balance_address = _receive_small(self.request)  # for which address
 
                         balanceget_result = balanceget(node, balance_address, db_handler_instance)[0]
 
@@ -595,7 +630,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "balancegethyperjson":
                     if node.peers.is_allowed(peer_ip, data):
-                        balance_address = receive(self.request)  # for which address
+                        balance_address = _receive_small(self.request)  # for which address
 
                         balanceget_result = balanceget(node, balance_address, db_handler_instance)
                         response = {"balance": balanceget_result[0]}
@@ -665,7 +700,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "addlist":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        address_tx_list = receive(self.request)
+                        address_tx_list = _receive_small(self.request)
                         result = [amounts.display_row(r) for r in db_handler_instance.address_rows(address_tx_list)]
                         send(self.request, result)
                     else:
@@ -674,7 +709,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "listlimjson":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        list_limit = _list_limit(receive(self.request))
+                        list_limit = _list_limit(_receive_small(self.request))
                         # print(address_tx_list_limit)
                         result = db_handler_instance.latest_rows(list_limit)
 
@@ -701,7 +736,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "listlim":
                     if node.peers.is_allowed(peer_ip, data):
-                        list_limit = _list_limit(receive(self.request))
+                        list_limit = _list_limit(_receive_small(self.request))
                         # print(address_tx_list_limit)
                         result = [amounts.display_row(r) for r in db_handler_instance.latest_rows(list_limit)]
                         send(self.request, result)
@@ -710,8 +745,8 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "addlistlim":
                     if node.peers.is_allowed(peer_ip, data):
-                        address_tx_list = receive(self.request)
-                        address_tx_list_limit = _list_limit(receive(self.request))
+                        address_tx_list = _receive_small(self.request)
+                        address_tx_list_limit = _list_limit(_receive_small(self.request))
 
                         # print(address_tx_list_limit)
                         result = [amounts.display_row(r)
@@ -722,8 +757,8 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "addlistlimjson":
                     if node.peers.is_allowed(peer_ip, data):
-                        address_tx_list = receive(self.request)
-                        address_tx_list_limit = _list_limit(receive(self.request))
+                        address_tx_list = _receive_small(self.request)
+                        address_tx_list_limit = _list_limit(_receive_small(self.request))
 
                         # print(address_tx_list_limit)
                         result = db_handler_instance.address_rows(address_tx_list, address_tx_list_limit)
@@ -752,15 +787,15 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data in ("addlistlimmir", "addlistlimmirjson"):
                     # legacy wallets still ask for reward-mirror rows; the ledger keeps none
                     if node.peers.is_allowed(peer_ip, data):
-                        receive(self.request)   # address
-                        receive(self.request)   # limit
+                        _receive_small(self.request)   # address
+                        _receive_small(self.request)   # limit
                         send(self.request, [])
                     else:
                         node.logger.app_log.info(f"{peer_ip} not whitelisted for {data} command")
 
                 elif data == "pubkeyget":
                     if node.peers.is_allowed(peer_ip, data):
-                        pub_key_address = receive(self.request)
+                        pub_key_address = _receive_small(self.request)
                         target_public_key_b64encoded = db_handler_instance.pubkeyget(pub_key_address)
                         # returns as stored in the DB, that is b64 encoded, except for RSA where it's b64 encoded twice.
                         send(self.request, target_public_key_b64encoded)
@@ -770,7 +805,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "aliascheck":
                     if node.peers.is_allowed(peer_ip, data):
-                        reg_string = receive(self.request)
+                        reg_string = _receive_small(self.request)
 
                         registered_pending = mp.MEMPOOL.find_openfield("alias=" + reg_string)
                         ti = node.token_index
@@ -787,7 +822,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "addvalidate":
                     if node.peers.is_allowed(peer_ip, data):
 
-                        address_to_validate = receive(self.request)
+                        address_to_validate = _receive_small(self.request)
                         if essentials.address_validate(address_to_validate):
                             result = "valid"
                         else:
@@ -937,7 +972,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "block_height_from_hash":
                     if node.peers.is_allowed(peer_ip, data):
-                        hash = receive(self.request)
+                        hash = _receive_small(self.request)
                         response = db_handler_instance.block_height_from_hash(hash)
                         send(self.request, response)
                     else:
@@ -945,7 +980,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "addpeers":
                     if node.peers.is_allowed(peer_ip, data):
-                        data = receive(self.request)
+                        data = _receive_small(self.request)
                         # peersync expects a dict encoded as json string, not a straight dict
                         try:
                             res = node.peers.peersync(data)
@@ -991,27 +1026,13 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 node.logger.app_log.info(f"Inbound: Lost connection to {peer_ip}")
                 node.logger.app_log.info(f"Inbound: {e}")
 
-                # remove from consensus (connection from them)
-                node.peers.consensus_remove(peer_ip)
-                # remove from consensus (connection from them)
-                self.request.close()
-
                 if node.debug:
                     raise  # major debug client
                 else:
                     return
 
-        # The loop also ends WITHOUT an exception (this peer was banned — by a strike above or by another
-        # thread — or its version is no longer allowed). Do the same cleanup as the exception path: a banned
-        # peer's height must not stay in the consensus pool, where it would keep steering consensus_max.
-        node.peers.consensus_remove(peer_ip)
-        try:
-            self.request.close()
-        except Exception:
-            pass
         if not node.peers.version_allowed(peer_ip, node.version_allow):
             node.logger.app_log.warning(f"Inbound: Closing connection to old {peer_ip} node: {node.peers.ip_to_mainnet.get(peer_ip)}")
-        return
 
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -1186,7 +1207,7 @@ if __name__ == "__main__":
     # doc/30 from-genesis sync: trust horizon. At/below it the per-item validation (signature, timestamp,
     # PoW, duplicate, overspend) is skipped, ANCHORED by the hardcoded block-hash checkpoints in
     # validation_exceptions.py (the node recomputes each block hash and must reproduce the canonical value
-    # at every checkpoint it passes — a mismatch halts). Inert for a synced node (never re-digests these
+    # at every checkpoint it passes; a block that does not match is rejected). Inert for a synced node (never re-digests these
     # heights) and for networks without checkpoints (regnet/testnet). 0 = off = full validation everywhere.
     node.assume_valid_height = int(os.environ.get("BISMUTH_ASSUME_VALID_HEIGHT")
                                    or getattr(config, "assume_valid_height", 4000000) or 0)
@@ -1221,7 +1242,7 @@ if __name__ == "__main__":
     # unreachable dead code — /api/snapshot answered "snapshot serving disabled" and the P2P fetch was
     # never attempted, no matter what the operator put in config.
     node.snapshot_serve = config.snapshot_serve          # serve /api/snapshot[/info] DB-direct, on demand
-    node.bootstrap_p2p = config.bootstrap_p2p            # try peers (tip-hash checked) before bootstrap_url
+    node.bootstrap_p2p = config.bootstrap_p2p            # fetch + prove a peer's ledger before syncing from genesis
     node.bootstrap_p2p_peers = config.bootstrap_p2p_peers  # optional explicit ["host:rest_port", ...] sources
     node.ledger = None                             # the LMDB ledger (block_store.BlockStore), opened at startup
     node.block_store = None                        # same object as node.ledger
@@ -1305,15 +1326,17 @@ if __name__ == "__main__":
             # force a clean rollback of the chain + every index (difficulty, balances, txids, token & alias
             # index) to that tip, then resync from peers — rebuilds state corrupted by a past event (e.g. a
             # difficulty drift the recursive controller locked in). Self-limiting: the trigger file is removed
-            # immediately, so it fires exactly once. Runs after token_index is live (for its rollback) and
-            # before node_block_init reads the tip.
+            # once the rollback is done (an interrupted one is repeated), or at once if it holds no height. Runs
+            # after token_index is live (for its rollback) and before node_block_init reads the tip.
             if os.path.exists("rollback_to"):
                 try:
                     _rbk_target = int(open("rollback_to").read().strip())
-                finally:
+                except ValueError:
                     os.remove("rollback_to")
+                    raise
                 node.logger.app_log.warning(f"Status: rollback_to trigger -> deep rollback to height {_rbk_target}, then resync from peers")
                 rollback(node, db_handler_initial, _rbk_target + 1)   # rollback_under drops >= target+1 -> new tip = target
+                os.remove("rollback_to")
                 node.logger.app_log.warning(f"Status: rolled back to {_rbk_target}; derived state will rebuild and the chain resync")
 
             node_block_init(node, db_handler_initial)

@@ -24,7 +24,7 @@ supporting tooling. It is written for developers who want to understand, operate
 | **Networking** | Custom protocol: 10‑byte zero‑padded length header + JSON payload over raw TCP; REST API on :5659 |
 | **Networks / ports** | mainnet `5658`, testnet `2829`, regnet `3030` |
 | **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
-| **Reported version** | app `4.7.0.1`; protocol per `config.toml` `version` / `version_allow` (`mainnet0021..0023`) |
+| **Reported version** | app `4.7.0.2`; protocol per `config.toml` `version` / `version_allow` (`mainnet0021..0023`) |
 
 ## How to read these docs
 

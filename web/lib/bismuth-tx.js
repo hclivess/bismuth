@@ -76,10 +76,9 @@ export function addr28FromHex(addrHex) {
 
 // ----------------------------------------------------------------- the canonical signing buffer
 // repr of a Python tuple of 6 strings. Python repr of a str uses single quotes unless the string itself
-// contains a single quote and no double quote (then it switches to double quotes). The six canonical tx
-// fields (timestamp/amount are numeric strings; address/recipient are hex; operation/openfield are short
-// ASCII) never contain quotes, so single-quote framing is exact. We still implement Python's
-// quote-selection rule defensively so any unexpected field is encoded identically to CPython repr.
+// contains a single quote and no double quote (then it switches to double quotes), and escapes every code
+// point str.isprintable() refuses: the Unicode "Other" and "Separator" categories except the plain space.
+// operation/openfield are free text, so all of that has to match CPython for the signature to verify.
 export function pyReprStr(s) {
   s = String(s);
   const hasSingle = s.indexOf("'") !== -1;
@@ -94,7 +93,11 @@ export function pyReprStr(s) {
     else if (ch === "\n") out += "\\n";
     else if (ch === "\r") out += "\\r";
     else if (ch === "\t") out += "\\t";
-    else if (code < 0x20 || code === 0x7f) out += "\\x" + code.toString(16).padStart(2, "0");
+    else if (ch !== " " && /[\p{C}\p{Z}]/u.test(ch)) {
+      const h = code.toString(16);
+      out += code < 0x100 ? "\\x" + h.padStart(2, "0")
+           : code < 0x10000 ? "\\u" + h.padStart(4, "0") : "\\U" + h.padStart(8, "0");
+    }
     else out += ch;
   }
   out += quote;
@@ -106,6 +109,11 @@ export function signatureBuffer(timestamp, address, recipient, amount, operation
   const inner = [timestamp, address, recipient, amount, operation, openfield].map(pyReprStr).join(", ");
   const s = "(" + inner + ")";
   return (typeof TextEncoder !== "undefined") ? new TextEncoder().encode(s) : _utf8(s);
+}
+
+// Size of a field in UTF-8 bytes (what post-fork fees are charged on).
+export function utf8Length(s) {
+  return (typeof TextEncoder !== "undefined") ? new TextEncoder().encode(s).length : _utf8(s).length;
 }
 
 function _utf8(s) {

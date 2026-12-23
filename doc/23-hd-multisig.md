@@ -50,6 +50,11 @@ signer = w.receive_signer(0)             # a polysign SignerECDSA ready to sign
 for i, a in w.addresses(20): ...         # the external (receive) chain, fresh address per index
 node   = w.master.derive_path("m/44'/0'/3'/0/7")   # arbitrary BIP32 path
 ```
+**Passphrase wallets have a version.** `from_passphrase(text, version=1)` is the original PBKDF2 derivation and
+stays the default, so existing addresses do not change. Version 2 uses scrypt and is what
+`HDWallet.new_from_passphrase()` creates; it returns `(version, wallet)`. Back up the version with the passphrase:
+the wrong version opens a different, empty wallet. A BIP39 mnemonic needs no version.
+
 To spend from a derived address: `hd_wallet.sign_transaction(signer, ts, signer.address(), recipient,
 amount, op, openfield, post_fork=False)` returns the 8-field tx tuple to `mpinsert` (the test client
 exposes `LiteClient.send_with_signer`). It self-verifies before returning, and the wire form depends on the
@@ -59,13 +64,16 @@ fork:
   `public_key` field for ECDSA/ED25519 is the **raw compressed pubkey bytes, base64-encoded** — NOT the hex
   string — because `verify_bis_signature` b64-decodes it and reconstructs the address from those bytes.
 - **Post-fork (`post_fork=True`) for a single-sig secp256k1 sender.** hf2 adopts the Ethereum-shape model
-  (`hd_wallet.sign_transaction` lines 233-239, `signer_ecdsa.sign_buffer_for_bis_recoverable`): the
-  signature signs the **32-byte content txid** (`bismuth_serialize.tx_id`, blake2b-256 over the same frozen
+  (`hd_wallet.sign_transaction`, `signer_ecdsa.sign_buffer_for_bis_recoverable`): the
+  signature signs the **32-byte content txid** (`bismuth_serialize.tx_id_v2`, blake2b-256 over the binary
   6-field pre-image) as a **recoverable compact sig** (`r‖s‖recovery_id`, 65 bytes, lowercase hex), and the
   **`public_key` field is DROPPED** (left empty) — the node recovers the signer via ecrecover and requires
   the recovered address to equal the sender, enforcing low-s. The node selects this path fork-aware in
-  `SignerFactory.verify_tx_signature(post_fork, …)` (signerfactory.py:173-188), gated on
-  `is_single_sig_ecdsa(address)`; RSA, ED25519 and native multisig keep the legacy scheme even post-fork.
+  `SignerFactory.verify_tx_signature(post_fork, …)`, gated on `is_single_sig_ecdsa(address)`.
+- **Post-fork ED25519** signs the canonical `signature_buffer` and leaves `public_key` **empty** too: the key is
+  read from the address, and a tx that carries one is rejected.
+- **RSA and native multisig** sign the same buffer with the explicit key (or redeem), which may be left empty once
+  it is registered on chain (doc/40).
 
 ### Tests (`tests/test_hd_wallet.py`)
 Offline: address validity + factory routing, determinism, per-index/account/change uniqueness, seed
@@ -140,12 +148,10 @@ all-valid* signatures; replay/tamper fails because the signatures are over the c
 every tx field (and Bismuth's existing duplicate-signature + timestamp-window guards still apply); the
 redeem and signature list are length-prefixed and bounds-checked, never trusted for length.
 
-**Honest constraint (a real consensus limit, enforced not truncated).** The tx `signature` field is frozen
-at 684 chars and `public_key` at 1068 (`digest_tx.py`). A DER signature is ~71 bytes, so a spend fits a
-THRESHOLD of up to ~6 provided signatures; N (owners) up to `MAX_OWNERS = 15`. `serialize_redeem` and
-`MultisigAccount.assemble_signature` reject an over-long field **at build time** (a loud error) rather than
-letting it be silently truncated into an unverifiable spend. For most real multisig (2-of-3, 3-of-5,
-2-of-2) this is ample; a higher threshold needs the deferred items below.
+**Limits (enforced, never truncated).** The tx `signature` field holds up to 8192 characters and `public_key` up
+to 4096 (`essentials.MAX_TX_SIGNATURE_LEN` / `MAX_TX_PUBKEY_LEN`). A full 15-of-15 spend fits, so N is bounded by
+`MAX_OWNERS = 15` alone. `serialize_redeem` and `MultisigAccount.assemble_signature` still reject an over-long
+field **at build time**.
 
 **Wallet (`multisig_wallet.MultisigAccount`).** `from_owners([keys…], M)` → address + redeem;
 `partial_sign(buffer, owner)` → one owner's `(idx, sig)`; `assemble_signature([partials])` combines them;
@@ -162,8 +168,7 @@ and live: fund a 2-of-3 vault and spend it with two owners post-fork, plus an un
 node refuses.
 
 ### Still deferred for the native signer
-- **Thresholds beyond the 684-char field** (M ≳ 7) would need either compact (64-byte) signature encoding
-  or a base-tx field-size change (a heavier consensus change).
+- **More than 15 owners** (`MAX_OWNERS`).
 - **Nested / script multisig** (multisig-of-multisig, weighted keys, per-key policy) — not supported.
 - **HTLC composition** (a hashlock/timelock spend path on top of the redeem) for atomic swaps — not
   implemented.

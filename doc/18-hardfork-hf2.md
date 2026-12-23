@@ -254,7 +254,7 @@ A smooth, clamped, *deterministic* base fee that tracks recent network **congest
 surcharge is added by hf2 (the pre-existing `token:issue` / `alias=` fee additions in
 `essentials.fee_calculate` are unchanged). *Risk: low* — gated; pre-fork the static `BASE_FEE` is unchanged.
 
-Congestion is measured by **block WEIGHT**, not just tx count: `weight = tx count + openfield bytes //
+Congestion is measured by **block WEIGHT**, not just tx count: `weight = tx count + (operation + openfield bytes) //
 W_UNIT` (`block_store.BlockStore.recent_block_weights`, `W_UNIT=1000`), a gas/vbyte-style measure — so a
 block of large-openfield txs prices in its real footprint, not merely how many txs it holds (the baseline
 is unchanged for all-tiny blocks, since each tiny tx is ~1 weight). `base_fee = static ×
@@ -285,6 +285,16 @@ pure height arithmetic — identical on every node, no dependence on local store
 stays byte-identical network-wide, and on any chain more than `WINDOW` blocks past genesis (i.e. mainnet) it
 never binds. If you ever see a pile of regnet failures around tx inclusion, **check the fork crossing first**.
 
+### G. Block limits, priced `operation`, and work over the whole block — ✅ **implemented, fork-gated, tested**
+
+- **Work commitment.** The post-fork PoW is computed over `mining_hash_v2`, which covers every byte of the
+  block except the nonce. A mined block can no longer be altered and re-broadcast with the same nonce. The
+  pattern the annealed result has to match stays the previous block hash, which the miner cannot choose.
+  Details in [21](21-mining.md).
+- **Block limits.** 5,000 transactions and 2,000,000 bytes per block (`block_limits.py`).
+- **Data fee.** Post-fork the per-byte fee covers the UTF-8 bytes of `openfield` plus the bytes of `operation`
+  above 30 (the pre-fork cap, still free). Both also count toward block weight.
+
 ### D. Heavy3 improvement — **optional, highest-risk; recommend caution**
 Heavy3 (`sha224` → 1 GB memory-hard anneal → substring-prefix difficulty) is already GPU-mineable
 (`gpuminer/` proves it), so **a GPU miner does NOT require changing Heavy3.** If we do change it:
@@ -303,8 +313,8 @@ the SAME single activation height as A+B+C (the interim separate `pow2` fork was
 2026-06-12). Tested on regnet (`test_miner.py::test_dual_algo_pow_switches`,
 `tests/test_single_fork_validation.py` — the whole bundle incl. blake2b flips at one height live).
 The consequence: stamping `hf2` asserts blake2b readiness too — the GPU kernels (`bis.cu` /
-`bismuth.cl`) must swap the hash in lockstep at the hf2 height, so do NOT signal hf2 from a GPU setup
-until its kernels are blake2b-ready. Full mining map: **doc/21**. (We kept the substring metric; only
+`heavy3.cl`) swap the hash with the work they are given, but are not yet proven on real hardware, so do NOT
+signal hf2 from a GPU setup before checking it there. Full mining map: **doc/21**. (We kept the substring metric; only
 the hash moved.)
 
 ## Continuity — what happens to the existing chain
@@ -343,7 +353,7 @@ signal-agnostic), so unifying cost nothing in code. What the decision trades:
   runs new rules on old PoW; the LWMA question of "which retarget absorbs the PoW transition" answers
   itself (LWMA and blake2b arrive at the same block).
 - **Accepted:** the `hf2` signal now MEANS "ready for everything, including mining blake2b". Miners —
-  the CPU path and especially the `gpuminer/` kernels (`bis.cu` / `bismuth.cl`) — must be blake2b-ready
+  the CPU path and especially the `gpuminer/` kernels (`bis.cu` / `heavy3.cl`) — must be blake2b-ready
   BEFORE stamping the signal, or their hashrate dies at the boundary. The window-of-flux risk that
   motivated the split is now managed by *when the network chooses to signal*, not by a second fork.
 
@@ -365,8 +375,8 @@ ignored (wipe old regnet datadirs that carried split lockins before replaying th
 
 ## The GPU miner is coupled to the PoW
 
-`gpuminer/` implements *today's* Heavy3 exactly. When hf2 activates (it bundles **D**), `bis.cu` /
-`bismuth.cl` must run the blake2b inner hash from that height — updated and re-validated on real
-hardware BEFORE the network signals (this repo's CI has no GPU). The miner
+`gpuminer/` implements Heavy3 with both inner hashes; the pool (or, solo, the node's fork state) decides which
+one runs. The kernels are proven against `mining_heavy3` compiled for the CPU, and must be re-validated on
+real hardware BEFORE the network signals (this repo's CI has no GPU). The miner
 and `mining_heavy3.py` must always compute the identical function — otherwise the miner emits invalid
 blocks. See [`../gpuminer/README.md`](../gpuminer/README.md).

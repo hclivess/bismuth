@@ -1,10 +1,16 @@
 # optihash CUDA pool-miner configuration (TOML).
 port           = 8525        # the pool's port
 mining_ip      = "127.0.0.1" # the pool's address
-mining_threads = 1           # number of mining processes
+mining_threads = 1           # not used by the CUDA miner
 tor            = 0           # 1 = route via a local Tor SOCKS proxy (127.0.0.1:9050)
 miner_address  = "0a83f9b7aa6dabf986ab2f81c857d036c47e367940dc49093873614d"  # rewards go here
-max_diff       = 150         # maximum share difficulty the miner will work at
-miner_name     = "cuda_gpu"  # base worker name (thread number is appended)
-nonce_time     = 10          # seconds to mine before fetching fresh work
-hashcount      = 20000       # nonce-array sizing per cycle
+miner_name     = "cuda_gpu"  # worker name shown by the pool
+nonce_time     = 10          # seconds between two hashrate reports
+hashcount      = 20000       # not used by the CUDA miner
+
+# Solo mining on a node's REST API instead of a pool (the node needs rest_api_write = true):
+# solo        = 1
+# node_ip     = "127.0.0.1"
+# node_port   = 5659
+# wallet      = "wallet.der"   # its address gets the rewards; without the file: miner_address, after the fork only
+# fork_signal = 0              # 1 = vote for the hf2 fork

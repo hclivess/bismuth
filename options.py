@@ -38,6 +38,35 @@ def _coerce_tor_mode(value):
     return "off"
 
 
+def _coerce_toml(filename, name, kind, value):
+    """``value`` as the schema type ``kind``. A setting must never take effect as something its author did not
+    write (the string "false" is truthy), so whatever does not convert plainly stops the load."""
+    if kind == "bool":
+        if isinstance(value, bool):
+            return value
+        known = {"true": True, "1": True, "false": False, "0": False}
+        if isinstance(value, (str, int)) and str(value).strip().lower() in known:
+            return known[str(value).strip().lower()]
+    elif kind == "int":
+        if not isinstance(value, bool) and isinstance(value, (int, str)):
+            try:
+                return int(value)
+            except ValueError:
+                pass
+    elif kind == "str":
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)   # e.g. TOML `port = 5658` (int) -> "5658"
+        if isinstance(value, list) and all(isinstance(v, (str, int)) for v in value):
+            return ",".join(str(v) for v in value)
+    elif isinstance(value, (list, dict)):
+        return value
+    elif kind == "list" and isinstance(value, str):
+        return [v.strip() for v in value.split(",") if v.strip()]
+    raise ValueError("%s: %s must be a %s, not %r" % (filename, name, kind, value))
+
+
 class Get:
     # "param_name":["type"] or "param_name"=["type","property_name"]
     vars = {
@@ -154,7 +183,7 @@ class Get:
         "diff_divergence_pause_mining": False,  # OPT-IN: set node.mining_paused on confirmed divergence (auto-clears on CLEAN)
         "diff_divergence_autoheal": True,       # ENABLED: guarded rollback_to + restart heal (cooldown/lifetime-cap/bounded-depth)
         "diff_divergence_interval": 300,        # seconds between divergence poll cycles
-        "assume_valid_height": 4000000,     # doc/30 from-genesis sync: trust horizon. At/below it skip per-item validation (sig/timestamp/pow/dup/overspend), ANCHORED by the hardcoded block-hash checkpoints (mismatch halts). Inert for a synced node (never re-digests historical heights) and for networks without checkpoints (regnet/testnet). 0 = off = full validation everywhere.
+        "assume_valid_height": 4000000,     # doc/30 from-genesis sync: trust horizon. At/below it skip per-item validation (sig/timestamp/pow/dup/overspend), ANCHORED by the hardcoded block-hash checkpoints (on a mismatch the serving peer is banned and the wrong part rolled back). Inert for a synced node (never re-digests historical heights) and for networks without checkpoints (regnet/testnet). 0 = off = full validation everywhere.
         "validation_exceptions_file": "",   # doc/30: optional JSON of historical validation waivers (coin rescues / fork-edge edits), merged over the in-source MAINNET_EXCEPTIONS; empty = built-in registry only
         "sync_from_genesis": False,         # doc/30: on a fresh ledger, seed the canonical genesis block and sync the chain from block 1 instead of downloading a snapshot (trusted prefix below assume_valid_height anchored by checkpoints). No effect once the ledger has blocks.
 
@@ -168,8 +197,8 @@ class Get:
         #                                      ledger (env.copyfd -> a consistent, compacted MVCC image straight to the
         #                                      socket). No pre-built tarball, no doubled ledger on disk, never stale. ON
         #                                      by default: every node can seed a peer, which is what makes bootstrap_p2p work.
-        "bootstrap_p2p": True,               # doc/43: a fresh node fetches a ledger snapshot from PEERS (tip-hash checked)
-        #                                      before falling back to syncing from genesis.
+        "bootstrap_p2p": True,               # doc/43: a fresh node fetches a ledger snapshot from PEERS (every block re-hashed against the
+        #                                      checkpoints, tip cross-checked, indexes rebuilt) before syncing from genesis.
         "bootstrap_p2p_peers": [],           # optional explicit ["host:rest_port", ...] snapshot sources
         "fork_signal": False,                # hf2: this node's miner stamps the readiness signal into the coinbase nonce
         "fork_window": 1000,                 # consecutive all-signalled blocks to lock in (regnet overrides small)
@@ -248,9 +277,8 @@ class Get:
 
     def load_toml(self, filename):
         """Modern TOML loader (config.toml / config_custom.toml). TOML yields NATIVE types, so values are
-        taken AS-IS when they already match the schema type — no string re-coercion (and so none of the
-        legacy false-set / Norway-style footguns). The only cross-type edge is ``port`` (schema type str)
-        which an operator may write as an int. Unknown keys are skipped exactly like the legacy loader, and
+        taken AS-IS when they already match the schema type; an unambiguous near miss (``port = 5658``,
+        ``regnet = "false"``) is converted and anything else is refused (``_coerce_toml``). Unknown keys are skipped exactly like the legacy loader, and
         load terminates in the SAME _finalize — so a config.toml and the key=value file it was migrated
         from produce a byte-identical Config object (asserted in tests/test_config_toml.py)."""
         with open(filename, "rb") as fp:
@@ -263,8 +291,7 @@ class Get:
                 setattr(self, "tor", _coerce_tor_mode(value))
                 continue
             params = self.vars[left]
-            if params[0] == "str" and not isinstance(value, str):
-                value = str(value)   # e.g. TOML `port = 5658` (int) -> "5658" (schema type is str)
+            value = _coerce_toml(filename, left, params[0], value)
             if len(params) > 1:
                 # deal with properties that do not match the config name.
                 left = params[1]

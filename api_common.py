@@ -58,6 +58,25 @@ class SubmitRefused(Exception):
         self.forbidden = forbidden
 
 
+def client_ip(handler):
+    """The address a request comes from. Behind a reverse proxy on this host every connection is loopback, so
+    there (and only there) the proxy's ``X-Real-IP`` — or the last ``X-Forwarded-For`` hop — names the client;
+    a value that is not an IP address names nobody (0.0.0.0), never the local operator."""
+    peer = handler.client_address[0] if handler.client_address else "127.0.0.1"
+    headers = getattr(handler, "headers", None)
+    if peer not in _LOOPBACK or headers is None:
+        return peer
+    named = headers.get("X-Real-IP")
+    if named is None and headers.get("X-Forwarded-For") is not None:
+        named = headers.get("X-Forwarded-For").split(",")[-1]
+    if named is None:
+        return peer
+    try:
+        return str(ipaddress.ip_address(named.strip()))
+    except ValueError:
+        return "0.0.0.0"
+
+
 # ------------------------------------------------------------------------------------- HTTP server
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with bounded concurrency: at most ``max_connections`` in-flight connections in
@@ -155,13 +174,23 @@ def blocking_send_timeout(sock, seconds=HANDLER_TIMEOUT):
 
 # ------------------------------------------------------------------------------------- SSRF guard
 _NAT64_WKP = ipaddress.ip_network("64:ff9b::/96")
+_V6_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")   # the only IPv6 space IANA hands out publicly
+# global to the stdlib, but never a public web host
+_NOT_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
+    "192.88.99.0/24",      # 6to4 relay anycast (deprecated)
+    "168.63.129.16/32",    # Azure's host-internal platform endpoint
+    "3fff::/20",           # documentation
+    "3ffe::/16",           # returned 6bone space
+))
+_ISATAP = (0x00005EFE, 0x02005EFE)   # upper half of an interface id that embeds an IPv4 address
 
 
 def ip_is_public(ip) -> bool:
     """True iff ``ip`` (an ipaddress object) is a globally routable unicast address. Beyond the stdlib
     ``is_global`` (which already excludes RFC1918, CGNAT 100.64/10, loopback, link-local …) this rejects
-    multicast, and looks THROUGH IPv6 forms that embed an IPv4 target — IPv4-mapped, NAT64 64:ff9b::/96,
-    6to4 — validating the embedded address instead; Teredo is refused outright."""
+    multicast, all IPv6 outside 2000::/3 (site-local, IPv4-compatible, local-use NAT64 …), and looks THROUGH
+    IPv6 forms that embed an IPv4 target — IPv4-mapped, NAT64 64:ff9b::/96, 6to4 — validating the embedded
+    address instead; Teredo and ISATAP are refused outright."""
     if ip.version == 6:
         if ip.ipv4_mapped is not None:
             return ip_is_public(ip.ipv4_mapped)
@@ -169,8 +198,10 @@ def ip_is_public(ip) -> bool:
             return ip_is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
         if ip.sixtofour is not None:
             return ip_is_public(ip.sixtofour)
-        if ip.teredo is not None:
+        if ip.teredo is not None or (int(ip) >> 32) & 0xFFFFFFFF in _ISATAP or ip not in _V6_GLOBAL_UNICAST:
             return False
+    if any(ip in net for net in _NOT_PUBLIC if net.version == ip.version):
+        return False
     return bool(ip.is_global and not (ip.is_multicast or ip.is_private or ip.is_loopback or ip.is_link_local
                                       or ip.is_reserved or ip.is_unspecified))
 
@@ -246,9 +277,10 @@ def check_block_submit(node, peer_ip) -> None:
             raise SubmitRefused("insufficient connections to the network")
         if node.db_lock.locked():
             raise SubmitRefused("node is digesting; retry shortly")
-        if node.last_block < peers.consensus_max - 3:
+        agreed = peers.consensus_reputation_weighted      # one peer claiming a huge height must not stop mining
+        if node.last_block < agreed - 3:
             raise SubmitRefused("node not synced (at %s, need >= %s); block would orphan"
-                                % (node.last_block, peers.consensus_max - 3))
+                                % (node.last_block, agreed - 3))
 
 
 # ------------------------------------------------------------------------------------- dry-run admission
@@ -277,9 +309,10 @@ def probe_transactions(node, txs, peer_ip, db):
         setattr(probe, attr, getattr(live, attr, None))
     with live.lock:
         probe._txs = dict(live._txs)
+        probe._txids = dict(live._txids)
     out = []
     for tx in txs:
-        result = probe.merge([[str(f) for f in tx]], peer_ip, db, True, True)
+        result = probe.merge([[str(f) for f in tx]], peer_ip, db, False, True)
         result = [str(x) for x in (result or [])]
         if "Success" in result:
             out.append((True, ""))

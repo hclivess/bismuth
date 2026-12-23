@@ -57,14 +57,14 @@ def test_shipped_miner_toml_matches_the_old_miner_txt(tmp_path):
     (tmp_path / "miner.txt").write_text(LEGACY_MINER_TXT)
     old = minerconfig.coerce(minerconfig.parse_legacy(str(tmp_path / "miner.txt")), OPTIHASH_SCHEMA)
     assert minerconfig.load_toml(os.path.join(GPU, "miner.toml"), OPTIHASH_SCHEMA) == old
-    assert old["port"] == "8525" and old["nonce_time"] == 10
+    assert old["port"] == "8525" and "max_diff" not in old and old["nonce_time"] == 10
 
 
 def test_shipped_opencl_config_matches_the_old_config_txt(tmp_path):
     (tmp_path / "config.txt").write_text(LEGACY_OCL_TXT)
     old = minerconfig.coerce(minerconfig.parse_legacy(str(tmp_path / "config.txt")), OCL_SCHEMA)
-    assert minerconfig.load_toml(os.path.join(GPU, "opencl_alt", "config.toml"), OCL_SCHEMA) == old
-    assert len(old) == len(OCL_SCHEMA)                               # every key the loader knows is shipped
+    assert minerconfig.load_toml(os.path.join(GPU, "opencl_alt", "config.toml"), OCL_SCHEMA) == dict(old, fork_signal=0)
+    assert len(old) + 1 == len(OCL_SCHEMA)                               # every key the loader knows is shipped
 
 
 def test_opencl_get_sets_the_attributes_the_miner_reads(tmp_path):
@@ -74,7 +74,6 @@ def test_opencl_get_sets_the_attributes_the_miner_reads(tmp_path):
     assert g.port == "5658" and g.verify_conf == 0 and g.sync_conf == 1 and g.pool_conf == 0
     assert g.version_allow == ["mainnet0016", "mainnet0017"] and g.banlist == ["127.1.2.3"]
     assert g.opencl_disable_device_conf == [12] and g.opencl_hash_count_conf == 500
-    assert g.pool_address_conf == "4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed"
 
 
 def test_opencl_custom_overlays_key_by_key(tmp_path):
@@ -124,6 +123,6 @@ def test_failed_migration_writes_nothing(tmp_path, monkeypatch):
 def test_legacy_values_are_taken_verbatim(tmp_path):
     # the old loader used str.lstrip(prefix), which strips a CHARACTER SET: a value starting with one of the
     # key's letters lost it. The migration takes everything after the first '='.
-    (tmp_path / "c.txt").write_text("pool_address=add4\nversion=v1\n")
+    (tmp_path / "c.txt").write_text("pool_ip=pool4\nversion=v1\n")
     assert minerconfig.coerce(minerconfig.parse_legacy(str(tmp_path / "c.txt")), OCL_SCHEMA) == \
-        {"pool_address": "add4", "version": "v1"}
+        {"pool_ip": "pool4", "version": "v1"}

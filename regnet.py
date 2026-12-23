@@ -8,13 +8,16 @@ import json
 import os
 import sys
 import time
+from decimal import Decimal
 from Cryptodome.Hash import SHA
 from Cryptodome.Signature import PKCS1_v1_5
 from hashlib import sha224, blake2b
 from random import getrandbits
 
 import bismuth_serialize
+import block_limits
 import connections
+import fork
 import mempool as mp
 import mining_heavy3 as mining
 
@@ -66,100 +69,70 @@ def generate_one_block(blockhash, mempool_txs, node, db_handler):
             node.logger.app_log.warning("Bad blockhash")
             return
         diff_hex = math.floor((REGNET_DIFF / 8) - 1)
-        mining_condition = blockhash[0:diff_hex]
+        # hf2: one height gate for the inner hash (sha224 -> blake2b), the coinbase layout (doc/41) and what
+        # the work covers, exactly like miner.py and the verifier.
+        new_pow = fork.is_post_fork(getattr(node, "fork_height", None), getattr(node, "hdd_block", 0) + 1)
+        _signal = "hf2" if getattr(node, "fork_signal", False) else ''   # keep signalling so syncing nodes still detect the fork
+        addr = str(ADDRESS[:56])
+
+        def _timestamp():
+            """Now, but strictly newer than the parent: back-to-back blocks can land in the same 10 ms."""
+            ts = '%.2f' % time.time()
+            _prev = getattr(node, "last_block_timestamp", None)
+            while _prev is not None and Decimal(ts) <= Decimal(_prev):
+                time.sleep(0.005)
+                ts = '%.2f' % time.time()
+            return ts
+
+        # embed at most TX_PER_BLOCK txs from the mempool
+        block_send = []
+        for _ in range(min(TX_PER_BLOCK, len(mempool_txs))):
+            mpdata = mempool_txs.pop(0)
+            block_send.append((str(mpdata[0]), str(mpdata[1][:56]), str(mpdata[2][:56]), '%.8f' % float(mpdata[3]),
+                               str(mpdata[4]), str(mpdata[5]), str(mpdata[6]), str(mpdata[7])))
+
+        if new_pow:
+            # doc/41 coinbase (never signed): nonce in the signature slot, signal in the public_key slot. The
+            # work covers the whole block, so the block is final before the nonce search.
+            block_send = block_limits.select(block_send)
+            coinbase = (_timestamp(), addr, addr, '%.8f' % 0.0, "", _signal, "", "")
+            work_hash = bismuth_serialize.mining_hash_v2(block_send + [coinbase], blockhash)
+        else:
+            work_hash = blockhash
+        mining_condition = work_hash[0:diff_hex]
+
+        def _inner(s):     # the 224-bit inner digest fed to the Heavy3 anneal (blake2b post-fork)
+            b = s.encode("utf-8")
+            return int.from_bytes(blake2b(b, digest_size=28).digest() if new_pow else sha224(b).digest(), 'big')
+
+        _anneal = mining.anneal3 if node.heavy else mining.anneal3_regnet
+        tries = 0
         while True:
-            try_arr = [('%0x' % getrandbits(32)) for i in range(HASHCOUNT)]
-            i = 0
-            for i in range(100):
-                i += 1
-                # hf2: a signalling node mines a coinbase nonce that carries the readiness marker
-                # (fork.FORK2_SIGNAL). It rides in the PoW nonce itself, so PoW still validates.
-                _signal = "hf2" if getattr(node, "fork_signal", False) else ''   # keep signalling so syncing nodes still detect the fork
-                # Dual PoW (doc/18-D, bundled into hf2): post-fork the inner hash modernises sha224 ->
-                # blake2b, exactly like miner.py and the verifier (mining_heavy3.diffme_heavy3). The
-                # generator MUST mirror it or the block it mines fails its own PoW check. Switch on
-                # new_pow = next height >= the (single) hf2 fork_height.
-                _pfh = getattr(node, "fork_height", None)
-                new_pow = _pfh is not None and (getattr(node, "hdd_block", 0) + 1) >= _pfh
+            tries += 1
+            # pre-fork: signal + entropy ride in the openfield and ARE part of the PoW pre-image (legacy)
+            seed = "" if new_pow else _signal + ('%0x' % getrandbits(128 - 32))
+            nonce = next((n for n in ('%0x' % getrandbits(32) for _ in range(HASHCOUNT))
+                          if mining_condition in _anneal(mining.MMAP, _inner(ADDRESS + seed + n + work_hash))), None)
+            if nonce is not None:
+                break
+        node.logger.app_log.warning("Generate got a block in {} tries".format(tries))
+        nonce = seed + nonce
 
-                def _inner(s):     # the 224-bit inner digest fed to the Heavy3 anneal (blake2b post-fork)
-                    b = s.encode("utf-8")
-                    return int.from_bytes(blake2b(b, digest_size=28).digest() if new_pow
-                                          else sha224(b).digest(), 'big')
-
-                if new_pow:
-                    # doc/41: PoW grinds a BARE nonce (prefix = ADDRESS only). The signal commitment
-                    # rides in the public_key slot, NOT the PoW pre-image / openfield.
-                    commitment = _signal
-                    seed = ""
-                    prefix = ADDRESS
-                else:
-                    # pre-fork: signal + entropy ride in the openfield and ARE the PoW seed (legacy).
-                    commitment = ""
-                    seed = _signal + ('%0x' % getrandbits(128 - 32))
-                    prefix = ADDRESS + seed
-                # print("node heavy", node.heavy)
-                if node.heavy:
-                    possibles = [nonce for nonce in try_arr if
-                                 mining_condition in (
-                                     mining.anneal3(mining.MMAP, _inner(prefix + nonce + blockhash)))]
-                else:
-                    possibles = [nonce for nonce in try_arr if
-                                 mining_condition in (
-                                     mining.anneal3_regnet(mining.MMAP, _inner(prefix + nonce + blockhash)))]
-                if possibles:
-                    nonce = possibles[0] if new_pow else seed + possibles[0]
-                    node.logger.app_log.warning("Generate got a block in {} tries len {}".format(i, len(possibles)))
-                    # assemble block with mp data
-                    txs = []
-                    for i in range(TX_PER_BLOCK):
-                        if not len(mempool_txs):
-                            break
-                        txs.append(mempool_txs.pop(0))
-                    block_send = []
-                    removal_signature = []
-                    for mpdata in txs:
-                        transaction = (
-                            str(mpdata[0]), str(mpdata[1][:56]), str(mpdata[2][:56]), '%.8f' % float(mpdata[3]),
-                            str(mpdata[4]), str(mpdata[5]), str(mpdata[6]),
-                            str(mpdata[7]))  # create tuple
-                        # node.logger.app_log.warning transaction
-                        block_send.append(transaction)  # append tuple to list for each run
-                        removal_signature.append(str(mpdata[4]))  # for removal after successful mining
-                    # claim reward
-                    block_timestamp = '%.2f' % time.time()
-                    # consensus rejects a block not strictly newer than its parent (digest: ts <= prev). Fast
-                    # back-to-back generation can land two blocks in the same 10 ms, so wait for the next tick.
-                    from decimal import Decimal
-                    _prev = getattr(node, "last_block_timestamp", None)
-                    while _prev is not None and Decimal(block_timestamp) <= Decimal(_prev):
-                        time.sleep(0.005)
-                        block_timestamp = '%.2f' % time.time()
-                    # doc/41: post-fork the coinbase is PoW-authorized (never signed). nonce -> freed
-                    # signature slot, the readiness signal (or "") -> freed public_key slot, and
-                    # operation+openfield left empty (free-form). Pre-fork: RSA-signed (legacy).
-                    if new_pow:
-                        block_send.append((str(block_timestamp), str(ADDRESS[:56]), str(ADDRESS[:56]),
-                                           '%.8f' % float(0), str(nonce), str(commitment), "", ""))  # doc/41 coinbase
-                    else:
-                        # frozen 6-field signing buffer via the single consensus authority (byte-identical
-                        # to the old inline str((...)).encode())
-                        hash = SHA.new(bismuth_serialize.signature_buffer(
-                            str(block_timestamp), str(ADDRESS[:56]), str(ADDRESS[:56]),
-                            '%.8f' % float(0), "0", str(nonce)))
-                        signer = PKCS1_v1_5.new(KEY)
-                        signature_enc = base64.b64encode(signer.sign(hash))
-                        block_send.append((str(block_timestamp), str(ADDRESS[:56]), str(ADDRESS[:56]), '%.8f' % float(0),
-                                           str(signature_enc.decode("utf-8")), str(PUBLIC_KEY_B64ENCODED.decode("utf-8")),
-                                           "0", str(nonce)))  # mining reward tx
-                    node.logger.app_log.warning("Block to send: {}".format(block_send))
-                    # calc hash
-
-                    new_hash = DIGEST_BLOCK(node, [block_send], None, 'regtest',  db_handler)
-                    # post block to self or better, send to db to make sure it is. when we add the next one?
-                    # use a link to the block digest function
-                    # embed at mot TX_PER_BLOCK txs from the mp
-                    return new_hash
+        if new_pow:
+            block_send.append(coinbase[:4] + (nonce,) + coinbase[5:])
+        else:
+            # frozen 6-field signing buffer via the single consensus authority (byte-identical
+            # to the old inline str((...)).encode())
+            block_timestamp = _timestamp()
+            hash = SHA.new(bismuth_serialize.signature_buffer(
+                block_timestamp, addr, addr, '%.8f' % float(0), "0", nonce))
+            signature_enc = base64.b64encode(PKCS1_v1_5.new(KEY).sign(hash))
+            block_send.append((block_timestamp, addr, addr, '%.8f' % float(0),
+                               str(signature_enc.decode("utf-8")), str(PUBLIC_KEY_B64ENCODED.decode("utf-8")),
+                               "0", nonce))  # mining reward tx
+        node.logger.app_log.warning("Block to send: {}".format(block_send))
+        # post the block to self and return the new hash, so the next one links to it
+        return DIGEST_BLOCK(node, [block_send], None, 'regtest', db_handler)
 
     except Exception as e:
         node.logger.app_log.warning(e)

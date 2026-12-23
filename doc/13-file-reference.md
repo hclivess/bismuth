@@ -70,7 +70,7 @@ imported library; *script* = run directly.
 | `peers_pool.py` | module | `PeersPoolMixin` — outbound connection-pool membership + retry/back-off (`can_connect_to`, `add_try`/`del_try`/`reset_tried`) |
 | `peers_consensus.py` | module | `PeersConsensusMixin` — consensus-height tracking (`consensus_add`/`consensus_remove` + the `consensus_*` vote properties) |
 | `peers_access.py` | module | `PeersAccessMixin` — bans, weighted `warning`s, whitelist checks, mainnet-version gating |
-| `peers_reputation.py` | module | per-peer reputation (proven valid-PoW deliveries) — drives reward/penalize, reputation-weighted tip, and the rollback-consensus gate |
+| `peers_reputation.py` | module | per-peer reputation (proven valid-PoW deliveries) — drives reward/penalize, reputation-weighted median tip, and the rollback-consensus gate |
 | `worker.py` | module | outbound per-peer sync thread |
 | `rpcconnections.py` | module | client-side `Connection` class (for wallets/scripts) |
 | `tor_manager.py` | module | Tor lifecycle (off / external / managed, ephemeral v3 onion) (doc/38) |

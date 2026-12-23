@@ -15,16 +15,16 @@ from polysign.signerfactory import SignerFactory
 
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "signed_tx.json")) as f:
-    tx = json.load(f)["tx"]
-
-# wire order: [timestamp, address, recipient, amount, signature, public_key, operation, openfield]
-ts, address, recipient, amount, signature, public_key, operation, openfield = tx
+    signed = json.load(f)
 
 # CLASSIC (pre-hf2 / RSA) path: post_fork=False -> verifies the legacy signature_buffer with the explicit
 # public key. This is exactly what mempool.merge runs for an RSA sender.
-SignerFactory.verify_tx_signature(False, ts, address, recipient, amount, operation, openfield,
-                                  signature, public_key)
-print("NODE VERIFIER ACCEPTED the JS-signed tx (RSA-PKCS1-v1_5 / SHA-1 over the canonical buffer)")
+for tx in signed.get("more", []) + [signed["tx"]]:
+    # wire order: [timestamp, address, recipient, amount, signature, public_key, operation, openfield]
+    ts, address, recipient, amount, signature, public_key, operation, openfield = tx
+    SignerFactory.verify_tx_signature(False, ts, address, recipient, amount, operation, openfield,
+                                      signature, public_key)
+print("NODE VERIFIER ACCEPTED the JS-signed txs (RSA-PKCS1-v1_5 / SHA-1 over the canonical buffer)")
 print("  address  :", address)
 print("  amount   :", amount)
 print("  operation:", operation)

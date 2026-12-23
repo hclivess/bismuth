@@ -14,8 +14,10 @@ send(sdef, data):  header = str(len(json)).zfill(10);  sendall(header + json)
 - `receive()` has two implementations chosen at import time: Linux uses `select.poll`, others use
   `select.select`. A logical timeout returns the sentinel `"*"`.
 - Payloads are any JSON value; commands themselves are sent as JSON strings (`"version"`, `"sync"`…).
-- The non-Linux path caps payloads at 100 MB; the Linux path does not (documented hardening item in
-  [14](14-known-issues-and-improvements.md)).
+- A batch of blocks or transactions may be up to 100 MB (`MAX_PAYLOAD`); every other message the node reads as a
+  server (commands, heights, hashes) up to 1 MB (`MAX_SMALL`).
+- Every message has a total deadline (`message_deadline`): a grace period plus its size at 16 kB/s, so a peer
+  that stalls or drips bytes cannot hold a thread.
 
 `rpcconnections.py` provides a stateful, auto-reconnecting, thread-safe `Connection` class for
 *clients* (wallets/scripts), speaking the same framing. It is not used by the node itself.
@@ -26,6 +28,9 @@ send(sdef, data):  header = str(len(json)).zfill(10);  sendall(header + json)
 2. `send "getversion"` → receive peer version; reject if not in `node.version_allow`.
 3. `send "hello"` → peer begins sending sync commands.
 
+The inbound side refuses the commands that make it sync, reorganise or exchange peers and mempools
+(`node.HANDSHAKE_COMMANDS`) until the connection has sent `version`; whitelisted addresses are exempt.
+
 ## Command catalog (P2P / sync)
 
 | Command | Meaning |
@@ -34,11 +39,11 @@ send(sdef, data):  header = str(len(json)).zfill(10);  sendall(header + json)
 | `hello` | sends peer list, then `sync` |
 | `sendsync` / `sync` | drive the next sync round |
 | `blockheight` | exchange block heights; decide who is ahead |
-| `blocksfnd` / `blockscf` / `blocksrj` | "I have blocks" / "send them" / "rejected" (longest-chain or most-common rule) |
+| `blocksfnd` / `blockscf` / `blocksrj` | "I have blocks" / "send them" / "rejected". Accepted from any peer that is ahead of us and was told our tip hash; the blocks are dropped if our tip moved meanwhile |
 | `blocknf` / `blocknfhb` | "your hash not found" (fork signal); `hb` variant = legacy wire value, handled identically |
 | `nonewblk` | tips match → exchange mempool |
 | `mempool` | followed by the sender's mempool transactions |
-| `block` | a freshly mined block (miner → node; mainnet requires ≥5 connections and within 3 blocks of consensus) |
+| `block` | a freshly mined block (miner → node; mainnet requires ≥5 connections and a tip within 3 blocks of the reputation-weighted one) |
 
 `worker()` lives in `worker.py` (the inbound dispatcher is `node.py`'s `handle()`). Lifecycle:
 pre-checks (`IS_STOPPING`, ban, plugin filter) → connect (SOCKS5 via Tor if `tor=True`) → handshake →
@@ -68,13 +73,14 @@ PeersReputationMixin)`); the files `peers_storage.py` / `peers_pool.py` / `peers
 - **Files** are single-line JSON `{ip: port}`: `peers.txt` (mainnet), `peers_test.txt` (testnet),
   `peers_reg.txt` (regnet, `{}`), plus `suggested_peers*.txt`. Writes are atomic (`.tmp` + move).
 - **Bans**: `warning(ip, reason, count)` accumulates points; at `ban_threshold` the peer is banned.
-  Warning sources: forked (+1 outbound / +2 inbound), rollback (+2), consensus deviation (+10). Two
-  conditions auto-reset the banlist when the pool is small (`peershandler.py:211,222`): (a) when the
+  Warning sources: forked (+1 outbound / +2 inbound), rollback (+2, `fork_resolution = "legacy"` only). Two
+  conditions auto-reset the banlist when the pool is small (`peershandler.py`): (a) when the
   outbound `pool_size < nodes_ban_reset` (and the node has been up >15 s), and (b) when the banlist is
   at least `nodes_ban_reset` long *and* as long as the pool, rate-limited to once per 600 s. (A third,
   separate `pool_size < 10` check resets only the `tried`/retry history, not the banlist.)
 - **Limits**: at most 2 connections per IP C-class (`peers_pool.py`); inbound connections are accepted
-  only while `threading.active_count() < thread_limit * 2/3` (or the peer is whitelisted).
+  only while the peer threads, inbound and outbound, fill at most 2/3 of `thread_limit` and the address has at most
+  10 of them (`INBOUND_PER_IP`; the local Tor daemon is exempt). Whitelisted peers always get in.
 - **`is_allowed(ip, command)`** (`peers_access.py`): `stop`/`addpeers` only from `127.0.0.1`;
   `portget` always; `block` always for whitelisted peers; otherwise allowed if `ip in config.allowed`
   or `"any" in config.allowed`.
@@ -85,18 +91,17 @@ The flat 1-peer-1-vote `most_common` height is hardened with a per-peer **reputa
 `PeersReputationMixin`, state `_reputation`), bounded to `[REP_MIN=-100, REP_MAX=100]`:
 
 - `penalize(ip, points, reason)` lowers a peer's score (`PENALTY_INVALID_BLOCK=40`,
-  `PENALTY_HEIGHT_LIE=20`, `PENALTY_TIMEOUT=5`); at/under `REP_BAN_BELOW=-50` the peer is banned.
+  `PENALTY_TIMEOUT=5`); at/under `REP_BAN_BELOW=-50` the peer is banned.
   `reward(ip)` raises it (`REWARD_VALID_BLOCK=5`). Both are **whitelist-immune** and bounded, so they
   can never isolate the node. Scores are the node's *own* observations — a peer cannot inflate its own.
 - Wired in: `digest.py` rewards a peer that delivers a valid block and penalizes one whose block fails
-  validation; `peers_consensus.consensus_add` penalizes a peer claiming a tip far above consensus.
-- **Reputation-weighted tip**: `consensus_reputation_weighted` tallies `peer_opinion_dict` heights
-  weighted by `reputation_weight(ip)` (≥1 per peer, so no single peer dictates the tip). It is the
-  "most common block" rule used in the sync path — when the tip is stale (`last_block_timestamp <
-  now-600`), `node.py`/`worker.py` set `block_req = peers.consensus_reputation_weighted` instead of the
-  flat plurality; the longest-chain rule (`consensus_max`) still applies when the tip is fresh. It
-  reduces to the plain plurality when reputations are uniform, and block validation backstops whatever
-  the node syncs to. `reputable_count` (peers with a positive score) gates deep auto-recovery rollbacks
+  validation, unless the failure was ours (a full disk, an unknown fork height) or the block was merely late. A claimed tip far above the others is not punished by itself, because the sender may simply be
+  ahead: `fork_resolution` checks that the peer really has the blocks, and the digester that they are valid.
+- **Reputation-weighted tip**: `consensus_reputation_weighted` is the median of the `peer_opinion_dict` heights,
+  weighted by `reputation_weight(ip)` (≥1 per peer): raising it takes more than half of the weight. It decides
+  whether we are synced enough to take a mined block. It does not decide whom to sync from: any peer ahead
+  of us may serve, because waiting for the highest claim would let one liar stop the sync, and every block is
+  validated anyway. A peer's height is forgotten when the connection that reported it last closes. `reputable_count` (peers with a positive score) gates deep auto-recovery rollbacks
   so a fresh sybil flood cannot force a reorg.
 
 ## Graceful shutdown

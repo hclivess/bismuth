@@ -152,8 +152,10 @@ def _make_handler(node):
     def _resolve_tx_row(db, txid):
         """12-field ledger row for a tx id (post-hf2 content txid via the txid index, else a >=4-char
         signature prefix), or None."""
-        t = txid[2:] if isinstance(txid, str) and txid.startswith("0x") else txid
-        return api_common.find_tx_row(_ledger(), t, fh(), min_prefix=4)
+        row = api_common.find_tx_row(_ledger(), txid, fh(), min_prefix=4)
+        if row is None and isinstance(txid, str) and txid.startswith("0x"):   # a base64 id may start with "0x" too
+            row = api_common.find_tx_row(_ledger(), txid[2:], fh(), min_prefix=4)
+        return row
 
     def _tx_obj(row):
         # row: 12-field ledger row -> minimal eth-style tx object (hex value, Bismuth from/to addresses).
@@ -188,7 +190,7 @@ def _make_handler(node):
                                    "error": {"code": -32600, "message": "request body too large"}})
             try:
                 req = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 return self._send({"jsonrpc": "2.0", "id": None,
                                    "error": {"code": -32700, "message": "parse error"}})
             # an empty or over-sized batch is ONE Invalid Request error (JSON-RPC 2.0 §6; size cap = DoS bound)
@@ -273,7 +275,7 @@ def _make_handler(node):
         def m_eth_syncing(self, db, p):
             cur = int(getattr(node, "last_block", _tip()) or 0)
             try:
-                high = int(node.peers.consensus_max or cur)
+                high = int(node.peers.consensus_reputation_weighted or cur)
             except Exception:
                 high = cur
             if high <= cur:
@@ -404,7 +406,7 @@ def _make_handler(node):
                 raise Exception("mempool not ready")
             peer_ip = self.client_address[0] if self.client_address else "127.0.0.1"
             api_common.check_tx_submit(node, peer_ip)   # same 'mpinsert' access gate as the socket path
-            result = mp.MEMPOOL.merge([[str(f) for f in tx]], peer_ip, db, True, True)
+            result = mp.MEMPOOL.merge([[str(f) for f in tx]], peer_ip, db, False, True)
             if "Success" not in " ".join(str(x) for x in (result or [])):
                 raise Exception("tx rejected: %s" % result)
             return "0x" + _mempool_txid(tx)   # POST-HF2 content txid (0x-prefixed); NOT a 32-byte eth hash

@@ -11,6 +11,7 @@ encoded. Depends only on ``pycryptodomex``, so the factory imports this eagerly
 import json
 import re
 from base64 import b64encode, b64decode
+from functools import lru_cache
 from hashlib import sha224
 from typing import Union
 
@@ -23,6 +24,9 @@ from polysign.signer import Signer, SignerType, SignerSubType
 # Compile once and for all
 PEM_BEGIN = re.compile(r"\s*-----BEGIN (.*)-----\s+")
 PEM_END = re.compile(r"-----END (.*)-----\s*$")
+
+# Parsing a key costs several times what verifying with it does, and miners and pools sign with the same one.
+_import_public = lru_cache(maxsize=1024)(RSA.importKey)
 
 
 class SignerRSA(Signer):
@@ -120,7 +124,7 @@ class SignerRSA(Signer):
         public_key_pem = b64decode(public_key).decode('utf-8')
         # Will raise if does not match
         cls.validate_pem(public_key_pem)
-        public_key_object = RSA.importKey(public_key_pem)
+        public_key_object = _import_public(public_key_pem)
         signature_decoded = b64decode(signature)
         verifier = PKCS1_v1_5.new(public_key_object)
         sha_hash = SHA.new(buffer)
@@ -149,7 +153,7 @@ class SignerRSA(Signer):
         # pem = "-----BEGIN PUBLIC KEY-----\n" + b64encode(public_key).decode() + "\n-----END PUBLIC KEY-----"
         pem = cls.normalize_key(b64encode(public_key).decode())
         cls.validate_pem(pem)
-        public_key_object = RSA.importKey(pem)
+        public_key_object = _import_public(pem)
         verifier = PKCS1_v1_5.new(public_key_object)
         sha_hash = SHA.new(buffer)
         if not verifier.verify(sha_hash, signature):

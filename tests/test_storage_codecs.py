@@ -287,7 +287,7 @@ def test_txrec_row_roundtrip():
         assert got[6] is None                              # block_hash hoisted -> placeholder
         assert got[9] == r[9] and got[10] == r[10]         # operation / openfield
         assert amounts.to_units(got[3]) == amounts.to_units(r[3])   # amount consensus-equivalent
-    assert txrec.openfield_of(txrec.pack_row(rows[0], 0, 1)) == "of"
+    assert txrec.free_fields_of(txrec.pack_row(rows[0], 0, 1))[1] == "of"
 
 
 def test_txrec_truncated_signature_raises():

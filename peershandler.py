@@ -32,6 +32,9 @@ __version__ = "0.0.19"
 # this single floor is the fix for the reverted attempt, where they were on two different counters.
 OUTBOUND_RECOVERY_FLOOR = 4
 
+# Inbound connections one address may hold at a time (whitelisted peers and the local Tor daemon: no limit).
+INBOUND_PER_IP = 10
+
 # ConnectionManager loop cadence. Normally 30s between dial passes; while is_isolated() the manager
 # polls every RECOVERY_LOOP_SECONDS so the redial-all pass repeats within seconds, not minutes. Defined
 # here (next to the floor) so the floor and both cadences are one source of truth that connectionmanager
@@ -50,6 +53,25 @@ PEERS_ANNOUNCE_MAX = 50
 INBOUND_CANDIDATES_MAX = 500
 
 
+def p2p_thread_count() -> int:
+    """Live peer threads, inbound (in_<ip>) plus outbound (out_<host>_<port>). The one count both sides of
+    the thread_limit budget use: outbound dials up to the whole budget, inbound only fills 2/3 of it, so a
+    flood of incoming connections always leaves room to dial out. REST, plugin and service threads are not
+    peer threads and do not eat the budget."""
+    return sum(1 for t in threading.enumerate() if t.name.startswith(("in_", "out_")))
+
+
+def inbound_slot_free(thread_limit, peer_ip=None) -> bool:
+    """Room for one more inbound connection, in total and from ``peer_ip`` (None = no limit per address)."""
+    if peer_ip is not None and sum(t.name == f"in_{peer_ip}" for t in threading.enumerate()) > INBOUND_PER_IP:
+        return False
+    return p2p_thread_count() <= thread_limit * 2 / 3     # the asking handler thread is already counted
+
+
+def outbound_slot_free(thread_limit) -> bool:
+    return p2p_thread_count() < thread_limit
+
+
 class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessMixin, PeersReputationMixin):
     """The peers manager. A thread safe peers manager"""
 
@@ -58,7 +80,7 @@ class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessM
                  'tried','peer_dict','peerfile','suggested_peerfile','banlist','whitelist','ban_threshold',
                  'ip_to_mainnet', 'peers', 'accept_peers', 'peerlist_updated', '_warning_counts',
                  '_connection_pool_set', '_c_class_cache', '_peer_dict_cache', '_cache_timestamp',
-                 '_reputation', '_inbound_candidates')
+                 '_reputation', '_inbound_candidates', '_opinion_owner')
 
     def __init__(self, app_log, config=None, logstats=True, node=None):
         self.app_log = app_log
@@ -72,7 +94,7 @@ class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessM
         # claimed "thread safe" but had only peersync_lock, and set/dict iterations (can_connect_to over
         # _connection_pool_set, consensus/reputation tallies over peer_opinion_dict/_reputation) could
         # raise "changed size during iteration" mid-consensus. RLock because the mutators nest within one
-        # thread (consensus_add -> penalize -> warning -> banlist; append_client -> del_try). INVARIANT:
+        # thread (append_client -> del_try; reputable_count inside a tally). INVARIANT:
         # never hold this across network or file I/O — probes stay in _probe_many (unlocked) and disk is
         # read BEFORE locking; the lock only ever wraps in-memory dict/list ops, so it can't stall.
         # Ordering vs peersync_lock: peersync takes peersync_lock THEN peers_lock (for the final
@@ -83,6 +105,7 @@ class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessM
         self.warning_list = []
         self.stats = []
         self.peer_opinion_dict = {}
+        self._opinion_owner = {}         # peer_ip -> the connection that recorded its opinion last
         self.consensus_percentage = 0
         self.consensus = None
         self.tried = {}
@@ -270,7 +293,7 @@ class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessM
                 if self.is_testnet:
                     port = 2829
 
-                if threading.active_count() / 3 < self.config.thread_limit and self.can_connect_to(host, port):
+                if outbound_slot_free(self.config.thread_limit) and self.can_connect_to(host, port):
                     self.app_log.info(f"Will attempt to connect to {host}:{port}")
                     self.add_try(host, port)
                     t = threading.Thread(target=this_target, args=(host, port, node),

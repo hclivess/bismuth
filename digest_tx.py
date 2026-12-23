@@ -13,6 +13,7 @@ from typing import Any
 
 import essentials
 import sigbytes
+import tx_replay
 from essentials import address_is_rsa, MAX_TX_SIGNATURE_LEN, MAX_TX_PUBKEY_LEN
 from fork import is_post_fork
 from polysign.signerfactory import SignerFactory
@@ -110,7 +111,7 @@ class Transaction:
             # pre-fork the nonce rides in the openfield; post-fork (doc/41) it rides in the freed signature
             # slot, leaving the openfield as free miner data.
             miner_tx.nonce = self.received_openfield[:128]
-            miner_tx.nonce_v2 = (self.received_signature_enc or "")[:128]
+            miner_tx.nonce_v2 = self.received_signature_enc or ""   # whole slot, bounded in validate()
             miner_tx.miner_address = self.received_address
             return miner_tx
 
@@ -138,12 +139,20 @@ class Transaction:
         # Amount validation
         if float(self.received_amount) < 0:
             raise ValueError("Negative balance spend attempt")
+        # "-0.00000000" is stored as 0, so it would be hashed and signed differently when read back
+        if str(self.received_amount).startswith("-") and (
+                block_height is None or tx_replay.content_check_active(node, block_height)):
+            raise ValueError("Signed zero amount")
 
         # Address validation
         if not essentials.address_validate(self.received_address):
             raise ValueError("Not a valid sender address")
         if not essentials.address_validate(self.received_recipient):
             raise ValueError("Not a valid recipient address")
+        # the address patterns end in "$", which also matches before a trailing newline
+        if is_post_fork(getattr(node, "fork_height", None), block_height) and (
+                self.received_address.endswith("\n") or self.received_recipient.endswith("\n")):
+            raise ValueError("address ends in a newline")
 
         # doc/41 coinbase field bounds (post-fork). The coinbase is sig-less and fee-free, so its wire slots
         # are free, unauthenticated miner data; the mining-header slots (nonce/commitment) are hashed into the

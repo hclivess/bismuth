@@ -209,9 +209,10 @@ class BlockStore:
         # notice a reorg made through another handler on this shared store
         self.generation = 0
         if not readonly:
-            with self.store.txn(write=True) as txn:
+            def mark_new(txn):
                 if txn.get(self.meta, b"schema") is None and txn.count(self.blocks) == 0:
                     txn.put(self.meta, b"schema", str(SCHEMA).encode())
+            self.store.write(mark_new)
 
     # ------------------------------------------------------------------ schema
     def schema(self):
@@ -220,8 +221,7 @@ class BlockStore:
         return int(v) if v is not None else None
 
     def set_schema(self, value=SCHEMA):
-        with self.store.txn(write=True) as txn:
-            txn.put(self.meta, b"schema", str(int(value)).encode())
+        self.store.write(lambda txn: txn.put(self.meta, b"schema", str(int(value)).encode()))
 
     # ------------------------------------------------------------------ body codec
     @staticmethod
@@ -382,7 +382,8 @@ class BlockStore:
         """Append one block atomically: body, hash index, difficulty, and every derived
         index (signature, address, balances, post-fork txid + pubkey registry). ``height`` must be tip+1."""
         height = int(height)
-        with self.store.txn(write=True) as txn:
+
+        def commit(txn):
             tip = self._tip_in(txn, self.blocks)
             if tip is not None and height != tip + 1:
                 raise ValueError(f"commit_block: height {height} does not extend the tip {tip}")
@@ -393,13 +394,15 @@ class BlockStore:
             self._index_rows(txn, height, [list(r) for r in rows], acc, fork_height)
             self._apply_balances(txn, acc)
             self._bump(txn, b"txcount", len(rows))
+        self.store.write(commit)
 
     def rollback(self, to_height, fork_height=None):
         """Drop every block above ``to_height`` with all its index entries, in ONE transaction. Returns the
         removed blocks' rows (ascending, typed) — the txs a reorg hands back to the mempool."""
         to_height = int(to_height)
-        removed = []
-        with self.store.txn(write=True) as txn:
+
+        def drop(txn):
+            removed = []
             heights = [_uh(k) for k, _v in txn.range(self.blocks, start=_hk(to_height + 1))]
             acc = {}
             for h in reversed(heights):
@@ -420,15 +423,20 @@ class BlockStore:
                 stale = [k for k, v in txn.iterate(self.txid) if _uh(v) > to_height]
                 for k in stale:
                     txn.delete(self.txid, k)
+            return heights, removed
+        heights, removed = self.store.write(drop)
         if heights:
             self.generation += 1
         return removed
 
     def put_difficulties(self, items):
         """Backfill ``(height, difficulty)`` pairs in one transaction (store upgrade)."""
-        with self.store.txn(write=True) as txn:
+        items = list(items)
+
+        def put(txn):
             for height, difficulty in items:
                 txn.put(self.diff, _hk(height), text(difficulty).encode())
+        self.store.write(put)
 
     def allocations(self):
         """{address: units} — fixed balance credits that no block row carries (``set_allocations``)."""
@@ -440,7 +448,8 @@ class BlockStore:
         """Set the fixed balance allocations ({address: units}), crediting the difference to the balances in
         the same transaction. Mainnet's are the concluded dev / hypernode reward totals (ledger_genesis)."""
         alloc = {str(k): int(u) for k, u in (alloc or {}).items()}
-        with self.store.txn(write=True) as txn:
+
+        def put(txn):
             v = txn.get(self.meta, b"alloc")
             old = {} if v is None else {str(k): int(u) for k, u in _unpack(v).items()}
             acc = {}
@@ -450,6 +459,7 @@ class BlockStore:
                     acc[a] = [0, d, 0, 0]
             self._apply_balances(txn, acc)
             txn.put(self.meta, b"alloc", _pack(alloc))
+        self.store.write(put)
 
     def reindex(self, fork_height=None, batch=2000, progress=None):
         """Rebuild every derived index (sig, addr, bal, txid, pkref, txcount) from the blocks.
@@ -458,34 +468,46 @@ class BlockStore:
         The rebuild spans many transactions, so the schema mark is withheld until it completes: a reindex
         that dies part-way leaves a store the node refuses to open (half-built indexes, no balances)
         instead of one it would run consensus on."""
-        with self.store.txn(write=True) as txn:
+        def clear(txn):
             schema = txn.get(self.meta, b"schema")
             for db in (self.sig, self.addr, self.bal, self.txid, self.pkref):
                 txn.drop(db)
             txn.delete(self.meta, b"txcount")
             txn.delete(self.meta, b"schema")
+            return schema
+        schema = self.store.write(clear)
         tip = self.tip() or 0
         acc, ntx = {}, 0
         h = 1
         while h <= tip:
             hi = min(tip, h + batch - 1)
-            with self.store.txn(write=True) as txn:
-                for k, v in txn.range(self.blocks, start=_hk(h), end=_hk(hi + 1)):
+
+            def index(txn, lo=h, hi=hi):
+                part, n = {}, 0
+                for k, v in txn.range(self.blocks, start=_hk(lo), end=_hk(hi + 1)):
                     bh = _uh(k)
                     rows = self._expand(txn, bh, _unpack(v))
-                    self._index_rows(txn, bh, rows, acc, fork_height)
-                    ntx += len(rows)
+                    self._index_rows(txn, bh, rows, part, fork_height)
+                    n += len(rows)
+                return part, n
+            part, n = self.store.write(index)
+            ntx += n
+            for a, d in part.items():
+                acc[a] = [x + y for x, y in zip(acc[a], d)] if a in acc else d
             if progress:
                 progress(hi, tip)
             h = hi + 1
-        with self.store.txn(write=True) as txn:
+
+        def finish(txn):
             v = txn.get(self.meta, b"alloc")
+            total = {a: list(d) for a, d in acc.items()}
             for a, u in ({} if v is None else _unpack(v)).items():
-                acc.setdefault(str(a), [0, 0, 0, 0])[1] += int(u)
-            self._apply_balances(txn, acc)
+                total.setdefault(str(a), [0, 0, 0, 0])[1] += int(u)
+            self._apply_balances(txn, total)
             txn.put(self.meta, b"txcount", _hk(ntx))
             if schema is not None:
                 txn.put(self.meta, b"schema", schema)
+        self.store.write(finish)
         return ntx
 
     # ------------------------------------------------------------------ block reads
@@ -571,7 +593,7 @@ class BlockStore:
         return None
 
     def recent_block_weights(self, tip_height, window, w_unit=1000, strict=False):
-        """Per-block WEIGHT (tx count + openfield bytes // w_unit) for the last ``window`` blocks up to
+        """Per-block WEIGHT (tx count + operation and openfield UTF-8 bytes // w_unit) for the last ``window`` blocks up to
         ``tip_height`` — the post-fork dynamic-fee congestion signal. ``strict`` (the consensus read) raises
         on a missing height instead of averaging over a short window. The window floors at block 2 (genesis
         is never digested) — pure height arithmetic, identical on every node."""
@@ -588,8 +610,9 @@ class BlockStore:
                             f"— cannot compute a consensus-consistent base_fee")
                     continue
                 rows = _unpack(v)["t"]
-                ofbytes = sum(len(str(txrec.openfield_of(r))) if isinstance(r, (bytes, bytearray, memoryview))
-                              else len(str(r[-1])) for r in rows)
+                ofbytes = sum(len(str(f).encode("utf-8", "surrogatepass")) for r in rows
+                              for f in (txrec.free_fields_of(r) if isinstance(r, (bytes, bytearray, memoryview))
+                                        else r[-2:]))
                 weights.append(len(rows) + ofbytes // unit)
         return weights
 

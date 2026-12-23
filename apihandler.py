@@ -18,6 +18,17 @@ from apihandler_tx import TxApiMixin
 __version__ = "0.0.9"
 
 
+# The config keys api_getconfig may answer with: public facts about the network, the ports and the services.
+# An explicit list, so a key added to options.py stays private until it is listed here. Never list paths, IP
+# lists (allowed / whitelist / banlist / mempool_allowed), upstream peers or tor details.
+PUBLIC_CONFIG_KEYS = (
+    "port", "testnet", "regnet", "heavy", "version", "version_allow", "rollback_depth", "accept_peers",
+    "egress", "reveal_address", "mandatory_message", "ledger_integer_amounts",
+    "rest_api", "rest_api_port", "rest_api_write", "rest_api_proxy", "rest_api_geo", "rest_api_market",
+    "snapshot_serve", "fork_resolution", "fork_signal", "fork_window", "fork_boundary", "fork_bury",
+)
+
+
 class ApiHandler(BlockApiMixin, AddressApiMixin, TxApiMixin):
     """
     The API commands manager. Extra commands, not needed for node communication, but for third party tools.
@@ -69,13 +80,14 @@ class ApiHandler(BlockApiMixin, AddressApiMixin, TxApiMixin):
 
     def api_getconfig(self, socket_handler, db_handler, peers):
         """
-        Returns configuration
+        Returns the public part of the configuration (PUBLIC_CONFIG_KEYS)
         :param socket_handler:
         :param db_handler:
         :param peers:
-        :return: list of node configuration options
+        :return: dict of node configuration options
         """
-        connections.send(socket_handler, self.config.__dict__)
+        connections.send(socket_handler, {key: getattr(self.config, key) for key in PUBLIC_CONFIG_KEYS
+                                          if hasattr(self.config, key)})
 
     def api_clearmempool(self, socket_handler, db_handler, peers):
         """

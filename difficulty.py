@@ -10,11 +10,13 @@ this calculation is consensus-critical and must be deterministic across nodes.
 """
 
 import block_store
+import mainnet_history
 from decimal import Decimal
 import regnet
 import math
 import time
 from fork import Fork, is_post_fork
+import tx_replay
 from quantizer import quantize_two, quantize_ten
 
 _FORK = Fork()   # legacy POW_FORK constants (stateless for the fields read here)
@@ -85,6 +87,23 @@ def window_timestamps(store, block_height, first=None):
     return ts_last, ts_before_last, ts_1441, ts_1440
 
 
+def next_difficulty(store, block_height, diff_block_previous, timestamps, fork_height):
+    """The difficulty the block after ``block_height`` must satisfy, by the rules of its era, before the floor.
+    Returns what ``retarget`` does."""
+    result = retarget(diff_block_previous, *timestamps)
+    # hf2: past the activation height the LWMA retarget replaces the legacy controller's output
+    # (symmetric, delicate, deterministically calculable — doc/18). Inert until a fork is signalled
+    # and reached (the fork height is None otherwise), so every historical block is unchanged;
+    # regnet never reaches here (it uses REGNET_DIFF).
+    if is_post_fork(fork_height, block_height + 1):
+        import difficulty_lwma
+        solvetimes = _recent_solvetimes(store, block_height, difficulty_lwma.WINDOW)
+        if solvetimes:
+            return (quantize_ten(difficulty_lwma.lwma_next_difficulty(
+                solvetimes, diff_block_previous, target=float(TARGET_BLOCK_TIME))),) + result[1:]
+    return result
+
+
 def recorded(difficulty):
     """The form a computed difficulty is recorded in (10 dp, as the PoW check stores it)."""
     return float('%.10f' % difficulty)
@@ -98,7 +117,9 @@ def difficulty(node, db_handler):
         block_height = store.tip()
         timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440 = window_timestamps(store, block_height)
 
-        node.last_block_timestamp = timestamp_last
+        # Compared with the next block's exact 2-decimal time. History was accepted against the raw float.
+        node.last_block_timestamp = (timestamp_last.quantize(Decimal("0.01"))
+                                     if tx_replay.content_check_active(node, block_height + 1) else timestamp_last)
         node.last_block_ago = int(time.time() - int(timestamp_last))
 
         _dh, _dtext = store.last_difficulty()
@@ -116,19 +137,16 @@ def difficulty(node, db_handler):
             return (float('%.10f' % _rd), float('%.10f' % (_rd - 8)), float(time_to_generate),
                     float(_rd), float(block_time), float(0), float(0), block_height)
 
-        difficulty, hashrate, diff_adjustment, block_time = retarget(
-            diff_block_previous, timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440)
+        if node.is_mainnet and block_height < mainnet_history.FIRST_DIFFICULTY_HEIGHT:
+            # Syncing from genesis: a wrong starting value never decays, so start from the recorded one.
+            first = float('%.10f' % mainnet_history.FIRST_DIFFICULTY)
+            return (first, first, float(time_to_generate), float(diff_block_previous), float(block_time),
+                    float(0), float(0), block_height)
 
-        # hf2: past the activation height the LWMA retarget replaces the legacy controller's output
-        # (symmetric, delicate, deterministically calculable — doc/18). Inert until a fork is signalled
-        # and reached (node.fork_height is None otherwise), so every historical block is unchanged;
-        # regnet never reaches here (it returns REGNET_DIFF above).
-        if is_post_fork(getattr(node, "fork_height", None), block_height + 1):
-            import difficulty_lwma
-            solvetimes = _recent_solvetimes(db_handler, block_height, difficulty_lwma.WINDOW)
-            if solvetimes:
-                difficulty = quantize_ten(difficulty_lwma.lwma_next_difficulty(
-                    solvetimes, diff_block_previous, target=float(TARGET_BLOCK_TIME)))
+        difficulty, hashrate, diff_adjustment, block_time = next_difficulty(
+            store, block_height, diff_block_previous,
+            (timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440),
+            getattr(node, "fork_height", None))
 
         #fork handling
         if node.is_mainnet:

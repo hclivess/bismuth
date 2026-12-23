@@ -18,7 +18,7 @@ import socks
 
 import dbhandler
 import mempool as mp
-from chain_ops import blocknf
+from chain_ops import blocknf, prefix_source_ok
 from connections import send, receive
 from digest import digest_block
 from libs import client
@@ -123,7 +123,11 @@ def worker(host, port, node):
     except:
         # Should not happen, extra safety
         node.logger.app_log.warning("Outbound: Transport endpoint was not connected")
+        s.close()
         return
+
+    received_block_height = None   # set by the "sync" exchange, as is
+    offered_tip = None             # our tip hash the peer was told, i.e. the block its "blocksfnd" builds on
 
     if this_client not in node.peers.connection_pool:
         node.peers.append_client(this_client)
@@ -148,13 +152,13 @@ def worker(host, port, node):
                 if not time.time() <= timer_operation + timeout_operation:
                     timer_operation = time.time()  # reset timer
 
-                try:
-                    while len(node.syncing) >= 3:
-                        if node.IS_STOPPING:
-                            return
-                        time.sleep(int(node.pause))
+                while len(node.syncing) >= 3:
+                    if node.IS_STOPPING:
+                        raise ValueError("node is stopping")
+                    time.sleep(node.pause)
 
-                    node.syncing.append(peer_ip)
+                node.syncing.append(peer_ip)
+                try:
                     # sync start
 
                     # send block height, receive block height
@@ -228,8 +232,9 @@ def worker(host, port, node):
                         else:
                             node.logger.app_log.warning(f"Outbound: We have a lower block ({node.hdd_block}) than {peer_ip} ({received_block_height}), hash will be verified")
 
-                        node.logger.app_log.info(f"Outbound: block_hash to send: {node.hdd_hash}")
-                        send(s, node.hdd_hash)
+                        offered_tip = node.hdd_hash
+                        node.logger.app_log.info(f"Outbound: block_hash to send: {offered_tip}")
+                        send(s, offered_tip)
 
                         #ensure_good_peer_version(host)
 
@@ -286,17 +291,12 @@ def worker(host, port, node):
                     node.logger.app_log.warning(f"Skipping sync from {peer_ip}, syncing already in progress")
 
                 else:
-                    if int(node.last_block_timestamp) < (time.time() - 600):
-                        block_req = node.peers.consensus_reputation_weighted   # reputation-weighted tip
-                        node.logger.app_log.warning("Reputation-weighted consensus block rule triggered")
-
-                    else:
-                        block_req = node.peers.consensus_max
-                        node.logger.app_log.warning("Longest chain rule triggered")
-
                     #ensure_good_peer_version(host)
 
-                    if int(received_block_height) >= block_req and int(received_block_height) > node.last_block:
+                    # Any peer ahead of us may serve: waiting for the highest claim would let one liar stop the
+                    # sync, and validation decides about the blocks anyway.
+                    if (offered_tip is not None and int(received_block_height) > node.last_block
+                            and prefix_source_ok(node, peer_ip, received_block_height, port)):
                         try:  # they claim to have the longest chain, things must go smooth or ban
                             node.logger.app_log.warning(f"Confirming to sync from {peer_ip}")
 
@@ -308,12 +308,12 @@ def worker(host, port, node):
                             if node.peers.warning(s, peer_ip, "Failed to deliver the longest chain", 2):
                                 raise ValueError(f"{peer_ip} is banned")
                         else:
-                            digest_block(node, segments, s, peer_ip, db_handler_instance)
+                            digest_block(node, segments, s, peer_ip, db_handler_instance, base_hash=offered_tip)
 
                             # receive theirs
                     else:
                         send(s, "blocksrj")
-                        node.logger.app_log.warning(f"Inbound: Distant peer {peer_ip} is at {received_block_height}, should be at least {max(block_req,node.last_block+1)}")
+                        node.logger.app_log.warning(f"Inbound: Distant peer {peer_ip} is at {received_block_height}, should be at least {node.last_block + 1}")
 
                 sendsync(s, peer_ip, "Block found", node)
 
@@ -367,7 +367,7 @@ def worker(host, port, node):
             # remove from active pool
 
             # remove from consensus 2
-            node.peers.consensus_remove(peer_ip)
+            node.peers.consensus_remove(peer_ip, None if node.peers.is_banned(peer_ip) else s)
             # remove from consensus 2
 
             node.logger.app_log.info(f"Connection to {this_client} terminated due to {e}")
@@ -383,12 +383,12 @@ def worker(host, port, node):
                 node.logger.app_log.info(f"Ending thread, because {e}")
                 return
 
-    # The loop also ends WITHOUT an exception (the peer was banned — by consensus_add's strike or by another
+    # The loop also ends WITHOUT an exception (the peer was banned — by a strike here or by another
     # thread — or we are stopping). Do the same cleanup as the exception path, or the ip:port stays in
     # connection_pool (inflating outbound_count; can_connect_to then refuses this peer until restart), its
     # height stays in the consensus pool, and the socket is left open.
     node.peers.remove_client(this_client)
-    node.peers.consensus_remove(peer_ip)
+    node.peers.consensus_remove(peer_ip, None if node.peers.is_banned(peer_ip) else s)
     try:
         s.close()
     except Exception:

@@ -43,25 +43,27 @@ duplicate, format), so the endpoint is a new transport, not a new consensus rule
 | `GET /api/blocks/since/{h}?limit=N` | positive-height blocks after `h` (`limit` ≤ 1000) — for parallel sync |
 | `GET /api/blocks/range/{start}/{end}` | blocks in `[start, end]` (span capped at 1000) — for parallel sync |
 | `GET /api/balance/{address}` | `{address, balance}` (O(1) from the ledger's `bal` index, `BlockStore.balance`) |
-| `GET /api/transaction/{txid}` | a transaction, **shape-dispatched** by the id: a 64-char lowercase-hex id resolves the post-fork content-hash txid (computed on read — no column; a **bounded recent-first scan**, see below); anything else matches by legacy signature prefix |
-| `GET /api/address/{address}/transactions?limit=N` | recent txs for an address (newest first; `limit` ≤ 500) |
+| `GET /api/transaction/{txid}` | a transaction, **shape-dispatched** by the id: a 64-char lowercase-hex id resolves the post-fork content-hash txid with one read of the ledger's `txid` index; anything else matches by legacy signature prefix (index range read) |
+| `GET /api/address/{address}/transactions?limit=N&offset=M` | txs of an address, newest first (`limit` ≤ 500; `offset` skips the first M, so a client can page through the whole history) |
 | `GET /api/mempool` | `{count, transactions[]}` of pending txs |
 | `GET /api/peers` | `{count, peers}` of known peers |
 | `GET /api/headers/range/{start}/{end}` | block headers in `[start, end]` (lightweight headers-first sync) |
 | `GET /api/nodes` | known nodes with reachable-API status + reputation (explorer node browser); deduplicated to one row per host (the connection set is normalized to bare host so a connected peer isn't listed twice) |
 | `GET /api/capabilities` | peer-sync capability descriptor: `version`, `node_version`, `rest_api`/`rest_port`, `compress` (transport codecs), `blocks`, `rest_api_write`, `testnet`/`regnet` — reachability of this endpoint is itself the REST-capable test |
 | `GET /api/fork` | hf2 readiness: signalling %, lock-in state, activation height |
-| `GET /api/fee` | current fee params: `base_fee` (demand-responsive post-fork), target/window |
+| `GET /api/fee` | current fee params: `base_fee` (demand-responsive post-fork), target/window; plus `next_height`, `fork_height`, `size_unit`, `size_divisor`, `free_operation_bytes`, `max_tx_bytes` for computing the exact fee |
 | `GET /api/snapshot/info` | snapshot manifest — DB-direct: `{available, db_direct, format:"lmdb", height, tip_hash}`, read O(1) from the live LMDB ledger (doc/43) |
-| `GET /api/snapshot` | streams a whole-chain snapshot **generated on demand** from the live LMDB ledger (`env.copyfd`, consistent + compacted, no pre-built file). Headers carry `X-Bismuth-Snapshot-{Height,Format,Tip-Hash}`; no `Content-Length` (compacted on the fly) so the body ends at connection close (doc/43) |
+| `GET /api/snapshot` | streams a whole-chain snapshot **generated on demand** from the live LMDB ledger (`env.copyfd`, consistent + compacted, no pre-built file; limits below). Headers carry `X-Bismuth-Snapshot-{Height,Format,Tip-Hash}`; no `Content-Length` (compacted on the fly) so the body ends at connection close (doc/43) |
 | `GET /api/supply` | circulating BIS supply (background-computed; returns `"computing"` until the first scan finishes) |
 | `GET /api/tokens` | issued tokens (from the token index) |
 | `GET /api/token/{name}` | a token's supply + holders |
 | `GET /api/token/tx/{address}?limit=N` | token transfers (sent or received) for an address, newest first; each a dict `{token, block_height, timestamp, sender, recipient, amount, signature}` (from the `tokens_aliases` plugin's LMDB token index) |
 | `GET /api/alias/{name}` | resolve an alias to its owner address: `{alias, address}` (`address` null if unclaimed/free) |
 | `GET /api/aliases/{address}` | all aliases owned by an address: `{address, count, aliases}` |
-| `GET /api/proxy?target={url}` | same-origin relay to another node's read-only `/api` (lets the https explorer browse an http node despite the browser's mixed-content block); read-only, GET-only, `/api`-paths-only, SSRF-guarded (IP-pinned, no-redirect, port-allowlisted, rate-limited); gated by `rest_api_proxy` (default on) |
-| `POST /api/transaction` | submit a signed tx (gated by `rest_api_write`; aliases: `POST /api/sendtx`, `POST /api/mempool`). The response echoes each tx's canonical id in `txids` (post-fork the content-hash txid; pre-fork the legacy signature prefix)¹ |
+| `GET /api/proxy?target={url}` | same-origin relay to another node's read-only `/api` (lets the https explorer browse an http node despite the browser's mixed-content block); read-only, GET-only, `/api`-paths-only, SSRF-guarded (IP-pinned, no-redirect, port-allowlisted, JSON replies only, 20 s deadline, no relaying to `/api/proxy` or `/api/snapshot`, rate-limited); gated by `rest_api_proxy` (default on) |
+| `POST /api/transaction` | submit a signed tx (gated by `rest_api_write`; aliases: `POST /api/sendtx`, `POST /api/mempool`). Returns `{submitted, accepted, txids, result}`: `200` means the node looked at it, `accepted` counts the txs the mempool admitted and `result` holds its messages. `txids` echoes each canonical id (post-fork the content-hash txid; pre-fork the legacy signature prefix)¹ |
+| `POST /api/block` | submit a mined block, body `{"block": [[tx, …, coinbase]]}` (gated by `rest_api_write`). `{accepted: true, block_height, block_hash}` or `{accepted: false, reason}`; the reason `node is digesting another block; retry` means it was not examined |
+| `GET /api/pubkey/{address}` | whether the address's public key is registered, so a post-fork tx may omit it (doc/40) |
 | `GET /api/stats/summary` | network dashboard: height, difficulty, recent avg block time, peers, consensus, mempool, token count (`rest_stats.network_summary`) |
 | `GET /api/stats/monthly` | per-month series in one cached scan: tx count, value transferred, fees, coin emission, cumulative `issued` (block-reward issuance, NOT exact circulating supply), and active (distinct-sender) addresses (`rest_stats.monthly`) |
 | `GET /api/stats/tx_per_month` | transactions-per-month histogram — served from the `monthly` cache; returns `status:"computing"` until the first scan finishes (`rest_stats.tx_per_month`) |
@@ -80,13 +82,11 @@ found, `429` rate-limited, `500` server error, plus `502`/`503` from the relay) 
 `Access-Control-Allow-Origin: *`. Transactions are formatted with `essentials.format_raw_tx` (the same
 shape as the socket `*json` commands), so amounts/fields match the legacy JSON responses; synced amounts
 go through `amounts.consensus_amount` (the exact, never-float value) so a REST-synced node derives the
-same hashes as a socket-synced one (`rest_api.py:1079-1082`).
+same hashes as a socket-synced one.
 
-¹ The echoed post-fork txid is `bismuth_serialize.tx_id` over the submitted wire fields
-(`rest_api.py:445`), and `tx_id`/`signature_buffer` use the **amount string exactly as it arrived on the
-wire** — they do not reformat it to canonical `'%.8f'` (`bismuth_serialize.py:25-28`). A wallet that signs
-a non-canonical amount string therefore gets an echoed id over that same raw string; the echo is a
-convenience commitment, not a re-canonicalization.
+¹ The post-fork txid is `bismuth_serialize.tx_id_v2` over the binary pre-image: the timestamp as integer
+centiseconds and the amount as integer atomic units. `"1"` and `"1.00000000"` therefore give the same id, the one
+the transaction has once mined.
 
 Example:
 
@@ -114,8 +114,7 @@ multicast / reserved / unspecified targets are refused (`403`) so the node can't
 pivot. Disable entirely with `rest_api_proxy=False`. Upstream status codes propagate (a target `404`
 returns `404`), and an unreachable target returns `502`.
 
-The SSRF guard was hardened against the bypasses a basic public-address check still leaves open
-(`rest_api.py:536-643`):
+The SSRF guard was hardened against the bypasses a basic public-address check still leaves open:
 
 - **IP-pinned fetch (no DNS rebind).** The host is resolved **exactly once**; *every* returned address
   must be public, and the single validated IP is then **pinned** for the actual connection
@@ -126,9 +125,8 @@ The SSRF guard was hardened against the bypasses a basic public-address check st
   host would never be re-validated, so a redirect is treated as a `403` rather than followed.
 - **Port allowlist.** The target port must be one of `80, 443, 5658, 5659` (`PROXY_DEFAULT_PORTS`) plus
   any `rest_api_proxy_ports` set on the node, so the relay can't be turned into an arbitrary-port scanner /
-  service oracle. A disallowed port is `403`. (`rest_api_proxy_ports`, like `rest_api_geo` and
-  `txid_scan_limit` below, is read via `getattr` with a built-in default and is **not yet declared in
-  `options.py`**, so today it takes its default unless set programmatically.)
+  service oracle. A disallowed port is `403`. (`rest_api_proxy_ports` is not a config
+  key; it is set programmatically.)
 - **Rate limit + concurrency cap.** A coarse per-client-IP token bucket (`PROXY_RATE_MAX = 30` per
   `PROXY_RATE_WINDOW = 10`s → `429`) and a global in-flight cap (`PROXY_MAX_CONCURRENCY = 8`, a
   `BoundedSemaphore` → `503` when saturated) bound the amplification surface. Bodies are capped at
@@ -139,18 +137,37 @@ The SSRF guard was hardened against the bypasses a basic public-address check st
 curl "http://127.0.0.1:5659/api/proxy?target=http%3A%2F%2F185.100.232.5%3A5659%2Fapi%2Fstatus"
 ```
 
-## Looking up a post-fork content-hash txid (bounded scan)
+## Transaction lookup
 
-The post-hf2 content-hash txid is `blake2b(signature_buffer)` computed **on read** — it deliberately has
-**no DB column** (`rest_api.py:1163-1203`). Resolving one therefore means re-hashing post-fork rows until a
-match. To stop an unauthenticated lookup of a random/absent 64-hex id from dragging the entire post-fork
-ledger through blake2b, the scan is **bounded and recent-first** (audit H-4): it streams the
-`transactions` index newest-first (`ORDER BY block_height DESC`) and short-circuits on the first match. By
-default the window is a recent slice — `max(fork_height, tip − txid_scan_limit)` — which covers the common
-case of a freshly-created id. `?from_height=N` moves the window's lower bound down to reach a deep
-historical id. The rows scanned are capped at `txid_scan_limit` (default 250 000); exceeding the cap
-returns `400` asking the caller to narrow with `?from_height`. (The legacy signature-prefix lookup is a
-single indexed `LIKE` query and is unaffected.)
+A 64-hex id is read directly from the ledger's `txid` index; anything else is a prefix search in the signature
+index. Neither scans blocks, so there is no window or limit to pass. A legacy id is base64 and may contain `/`,
+`+` or `=`: send it raw or percent-encoded, both resolve.
+
+## Requests and errors
+
+Path segments are percent-decoded. A malformed URL, a non-numeric height or a height out of range is `400`.
+`OPTIONS` answers `204` with the CORS headers, so a browser page on another origin (the wallet) can `POST` JSON.
+
+`GET /api/snapshot` streams at most 2 snapshots at a time and one per client IP; a request beyond that is `503`
+with `snapshot_busy`. A transfer must average 1 MiB/s over the size of the store (10 minutes at least), after
+which the connection is closed. The bootstrap client moves on to another peer in both cases.
+
+## Behind a reverse proxy
+
+The write gates, the snapshot limit and the relay's rate limit work per client IP. When the TCP peer is loopback
+the node takes the client from `X-Real-IP` (else the last hop of `X-Forwarded-For`); from any other peer those
+headers are ignored, so they cannot be forged. **The proxy must set the header**: without it every forwarded
+request looks like `127.0.0.1`, which the node trusts. For nginx:
+
+```nginx
+location /api/ {
+    limit_except GET { deny all; }               # a read-only site: also covers HEAD, refuses POST and OPTIONS
+    proxy_set_header X-Real-IP $remote_addr;     # overwrites whatever the client sent
+    proxy_pass http://127.0.0.1:5659;
+}
+```
+
+Leave out `limit_except` only on a host that is meant to accept transactions over HTTPS.
 
 ## Tested
 

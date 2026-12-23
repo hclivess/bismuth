@@ -57,9 +57,12 @@ EIP-1193-flavoured so it reads like MetaMask, but Bismuth-native methods:
 | `bismuth_requestAccounts` | — | `[address]` | yes (connect) |
 | `bismuth_accounts` | — | `[address]` (empty if not connected) | no |
 | `bismuth_getBalance` | `{address}` | `{balance, …}` (read via node REST) | no |
-| `bismuth_signTransaction` | `tx` (see §4) | `{…tx, signature, public_key}` | yes |
-| `bismuth_sendTransaction` | `tx` | `{txid}` (sign **and** POST to node) | yes |
-| `bismuth_signMessage` | `{message}` | `{signature, public_key}` | yes |
+| `bismuth_signTransaction` | `tx` (see §4) | `{tx}`, the signed 8-field array | yes |
+| `bismuth_sendTransaction` | `tx` | `{txid, result}` (sign **and** POST to node; an error if the mempool refuses it) | yes |
+| `bismuth_signMessage` | `{message}` (a string) | `{signature, public_key}` over the prefixed message, see §5 | yes |
+
+`tx` is `{recipient, amount, operation, openfield}`. `amount` is a plain decimal with at most 8 places,
+preferably as a string (`"1.5"`); anything else (`"1e3"`, `"1,5"`, a sign) is refused before the prompt.
 
 Events (subscribe via `window.bismuth.on(...)`): `accountsChanged`, `connect`, `disconnect`,
 `chainChanged` (network/ledger switch). Provider exposes `isBismuth = true` and `networkId`
@@ -96,12 +99,17 @@ Nonce/dup: Bismuth dedups on the signature/tx content, so the wallet must vary t
   (address, no key) for read-only views.
 * **Never exported:** no API returns the seed/private key. `signMessage` exists so dApps that need a key
   get a *signature/derived pubkey*, not the key.
+* **Message signatures cannot be transactions.** `signMessage` signs
+  `"\x18Bismuth Signed Message:\n" + <UTF-8 byte length> + "\n" + <message>` (RSASSA-PKCS1-v1_5, SHA-1), never the
+  bare text. A transaction pre-image starts with `(` or the v2 magic byte, so no message a site asks for can be
+  replayed as a spend. A verifier rebuilds the same bytes from the message.
 
 ## 8. Security model + threats
 1. **Origin isolation** — wallet app on its own origin/sandboxed iframe; `postMessage` origin-checked both
    ways; dApp page never in the same JS realm as the keys.
-2. **Per-call approval** — human-readable decode of the transaction (recipient, amount, operation, data)
-   in the modal; value-bearing transactions always prompt.
+2. **Per-call approval** — the modal shows the transaction in full: whole recipient, the exact 8-decimal amount
+   that is signed, the network fee, and all of operation, data or message in a scrollable box with its byte size.
+   Nothing is shortened, and every signature prompts.
 3. **Phishing/clickjacking** — approval modal frame-busts and shows the connected page origin.
 4. **Wrong chain** — `networkId` fingerprint; dApp and wallet both refuse a mismatch (avoids replaying a
    regnet-signed tx onto mainnet, cf. the fork-lockin pollution lesson).
@@ -112,7 +120,8 @@ Nonce/dup: Bismuth dedups on the signature/tx content, so the wallet must vary t
 
 `web/lib/_crosscheck/` cross-checks the JS signer against the node's own verifier headlessly: generate a
 throwaway RSA wallet, JS-sign a transaction with `bismuth-tx.js`, and have the node's real
-`SignerFactory.verify_tx_signature` accept it (`run_crosscheck.sh`). No ledger, node service, or network.
+`SignerFactory.verify_tx_signature` accept it (`run_crosscheck.sh`), for plain and for non-ASCII / control-character
+data. No ledger, node service, or network.
 
 ## 10. Open questions
 * Extension packaging (MV3) vs in-page iframe for production.

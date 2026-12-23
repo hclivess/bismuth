@@ -91,12 +91,6 @@ snapshot, else genesis + sync), and refuses to start on a store with an older sc
   Fix worth doing: persist a "scanned to height H, no lock-in yet" watermark so a restart resumes instead of
   rescanning from 1.
 
-- **`received_block_height` possibly-undefined** in the `blockheight` sync handler (`node.py`).
-  `pyflakes` flags it; it appears to be assigned on the live path before use, but the control
-  flow should be made explicit.
-- **No payload size cap on the Linux `receive()` path** (`connections.py`). The non-Linux path caps at
-  100 MB; the Linux `poll` path does not, so a malicious peer could request a huge allocation. A
-  symmetric cap should be added.
 - **`api_getblocksafterwhere` is hard-disabled** (`raise ValueError("Unsafe…")`): free-form
   where-conditions were never safe to evaluate; it needs a structured filter before re-exposure.
   `api_gettransaction_for_recipients` validates its recipient list but is a slow scan.

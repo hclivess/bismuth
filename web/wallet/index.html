@@ -26,12 +26,13 @@
   .danger{color:var(--warn)} .ok{color:var(--accent)}
   /* approval modal */
   #modal{position:fixed;inset:0;background:rgba(4,9,7,.86);display:flex;align-items:center;justify-content:center;z-index:50}
-  .card{max-width:440px;width:92%;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 18px 60px rgba(0,0,0,.6)}
+  .card{max-width:440px;width:92%;max-height:94vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 18px 60px rgba(0,0,0,.6)}
   .kv{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
   .kv b{font-weight:600} .kv .v{font-family:monospace;text-align:right;word-break:break-all;max-width:62%}
   .big{font-size:20px;font-weight:700} .origin{font-size:12px;color:var(--muted)}
+  .data{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 monospace;background:#0b1310;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:4px}
   .valwarn{background:#3a1d12;border:1px solid var(--warn);border-radius:8px;padding:8px;margin-top:10px;font-size:12px}
-  #log{white-space:pre-wrap;font:11px/1.4 monospace;color:var(--muted);max-height:120px;overflow:auto;margin-top:8px}
+  #log{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.4 monospace;color:var(--muted);max-height:120px;overflow:auto;margin-top:8px}
 </style>
 </head>
 <body>
@@ -90,7 +91,7 @@
       <button class="alt" onclick="refreshBalance()">refresh</button>
     </div>
     <label>Node (REST API) — reads + tx submission</label>
-    <input id="nodeUrl" value="http://127.0.0.1:3031"/>
+    <input id="nodeUrl" value="http://127.0.0.1:5659"/>
     <div class="muted" style="font-size:11px;margin-top:6px">Connected dApps may request your address and ask
       you to approve transactions. You approve each one below.</div>
   </div>
@@ -138,7 +139,22 @@ async function nodePostTx(tx){
     method:"POST", headers:{"Content-Type":"application/json"}, body: btx.submitBody(tx) });
   const j = await r.json();
   if (j.error) throw new Error(j.error);
+  // HTTP 200 only says the node looked at it: the mempool's verdict is the last line of `result`
+  const lines = [].concat(j.result || []).map(String);
+  if (j.accepted != null ? !j.accepted : !lines.some(l => l === "Success")) throw new Error(lines.pop() || "rejected by the node");
   return j;
+}
+// The fee this tx will pay (doc/09), from the node's live parameters; null when the node cannot be reached.
+async function txFee(operation, openfield){
+  try {
+    const f = await nodeGet("/api/fee");
+    const size = f.size_unit === "bytes"
+      ? btx.utf8Length(openfield) + Math.max(0, btx.utf8Length(operation) - f.free_operation_bytes)
+      : [...openfield].length;
+    const extra = operation === "token:issue" ? 10 : (openfield.startsWith("alias=") ? 1 : 0);
+    const fee = Number(f.base_fee) + size / f.size_divisor + extra;
+    return Number.isFinite(fee) ? fee.toFixed(8) : null;
+  } catch(e){ return null; }
 }
 async function networkId(){
   try { const d = await nodeGet("/api/fork"); return (d && (d.network || d.genesis || d.fork_height!=null)) ? ("fork@"+d.fork_height) : "node"; }
@@ -226,6 +242,9 @@ function approve(opts){
   return p;
 }
 function kv(k,v){ return '<div class="kv"><b>'+k+'</b><span class="v">'+v+'</span></div>'; }
+// Free text the user is about to sign, shown whole (scrollable) with its size: nothing may hide past a cut-off.
+function dataBox(k,text){
+  return '<label>'+k+' ('+btx.utf8Length(text)+' bytes)</label><div class="data">'+escapeHtml(text)+'</div>'; }
 
 // ---------------------------------------------------------------- provider protocol (wallet side)
 // Envelope shape (bismuth-provider.js): {__bismuth:1,id,method,params} -> {__bismuth:1,id,result|error}.
@@ -273,8 +292,9 @@ async function handleRpc(origin, source, msg){
       case "bismuth_signMessage": {
         if (wallet.locked) return reply(origin, source, id, null, {code:4100,message:"wallet locked"});
         if (!CONNECTED_ORIGINS.has(origin)) return reply(origin, source, id, null, {code:4100,message:"connect first"});
+        if (typeof p.message !== "string") return reply(origin, source, id, null, {code:4000,message:"message must be a string"});
         const ok = await approve({ title:"Sign message", origin,
-          bodyHtml: kv("Site", origin) + kv("Message", '<span class="mono">'+escapeHtml(String(p.message)).slice(0,200)+'</span>') });
+          bodyHtml: kv("Site", origin) + dataBox("Message", p.message) });
         if (!ok) return reply(origin, source, id, null, REJECTED());
         return reply(origin, source, id, wallet.account.signMessage(p.message));
       }
@@ -284,21 +304,28 @@ async function handleRpc(origin, source, msg){
         if (wallet.locked) return reply(origin, source, id, null, {code:4100,message:"wallet locked"});
         if (!CONNECTED_ORIGINS.has(origin)) return reply(origin, source, id, null, {code:4100,message:"connect first"});
         const recipient = String(p.recipient || "");
-        const value = p.amount != null ? p.amount : (p.value || 0);
         const operation = String(p.operation || "");
         const openfield = String(p.openfield || "");
+        // The amount shown must be the amount signed: a plain decimal or nothing, never a parsed guess.
+        const raw = p.amount != null ? p.amount : (p.value != null ? p.value : "0");
+        const value = String(raw).trim();
+        if (!/^\d+(\.\d{1,8})?$/.test(value))
+          return reply(origin, source, id, null, {code:4000,message:"amount must be a decimal string with at most 8 decimals"});
+        const amount = btx.fmtAmount(value);
+        const fee = await txFee(operation, openfield);
         const ok = await approve({
           title:"Approve transaction", origin,
           bodyHtml: kv("Site", origin) +
-                    kv("To", '<span class="mono">'+escapeHtml(recipient.slice(0,16)+"…"+recipient.slice(-6))+'</span>') +   // dApp-supplied: escape (HTML here runs in the key-holding origin)
-                    kv("Amount", (Number(value)||0) + " BIS") +
-                    (operation ? kv("Operation", '<span class="mono">'+escapeHtml(operation)+'</span>') : "") +
-                    (openfield ? kv("Data", '<span class="mono">'+escapeHtml(openfield).slice(0,40)+(openfield.length>40?"…":"")+'</span>') : ""),
-          valueWarn: Number(value) > 0 ? ("This transaction moves " + value + " BIS of your funds.") : "" });
+                    kv("To", escapeHtml(recipient)) +   // dApp-supplied: escape (HTML here runs in the key-holding origin)
+                    kv("Amount", amount + " BIS") +
+                    kv("Network fee", fee != null ? escapeHtml(fee) + " BIS" : "unknown (node unreachable)") +
+                    (operation ? dataBox("Operation", operation) : "") +
+                    (openfield ? dataBox("Data", openfield) : ""),
+          valueWarn: Number(amount) > 0 ? ("This transaction moves " + amount + " BIS of your funds.") : "" });
         if (!ok) return reply(origin, source, id, null, REJECTED());
 
         // Build + sign with the in-origin key (bismuth-tx.js owns the canonical buffer/framing).
-        const built = btx.buildTx(wallet.account, recipient, Number(value)||0, operation, openfield);
+        const built = btx.buildTx(wallet.account, recipient, amount, operation, openfield);
         if (method === "bismuth_signTransaction") return reply(origin, source, id, { tx: built.tx });
         // sendTransaction: submit to the node and return the txid echo.
         try {

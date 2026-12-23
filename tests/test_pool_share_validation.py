@@ -1,7 +1,7 @@
 """
 Optipoolware share validation + signing, hermetic (no node, no heavy file).
 
-* process_share rejects a share whose blockhash is not the CURRENT work hash (stale/foreign/empty) —
+* process_share rejects a share whose blockhash is not a job of the CURRENT tip (stale/foreign/empty) —
   an empty blockhash used to hang mining_heavy3.diffme_heavy3 and stale shares were credited.
 * post-fork the work package carries cb_prefix="" (doc/41 bare-nonce rule).
 * the payout + pre-fork coinbase now sign via essentials.sign_rsa: byte-identical to the old inline
@@ -19,6 +19,7 @@ import logging
 import os
 import shutil
 import sys
+import time
 
 import pytest
 
@@ -38,6 +39,17 @@ import mining_heavy3 as mh  # noqa: E402
 TIP = hashlib.sha224(b"pool-tip").hexdigest()
 
 
+def set_job(mod, tip=TIP, diff=10_000, new_pow=False, signal="", parent_ts="1700000000.00", txs=()):
+    """Make one job on ``tip`` the pool's current work (the default diff is unreachable: no block)."""
+    mod.new_hash, mod.new_pow = tip, new_pow
+    mod._add_job(mod.blocktemplate.Template(mod.address, list(txs), tip, 100, parent_ts, new_pow, signal), diff)
+    return mod._current_job().template
+
+
+def _no_node(path, timeout=10):
+    raise OSError("no node in this test")
+
+
 @pytest.fixture
 def pool(tmp_path, monkeypatch):
     saved_mh = (mh.heavy, mh.is_regnet, mh.MMAP, mh.RND_LEN)
@@ -54,11 +66,11 @@ def pool(tmp_path, monkeypatch):
     sys.modules.pop("optipoolware", None)
     mod = importlib.import_module("optipoolware")
     mh.heavy, mh.is_regnet = False, True          # regnet fake anneal: no 1 GB junction file
-    mod.new_hash = TIP
-    mod.new_diff = 10_000                         # unreachable -> never builds/submits a block
     mod.mdiff = 1
+    set_job(mod)
     posted = []
     monkeypatch.setattr(mod, "_node_post", lambda path, body, timeout=15: posted.append((path, body)) or {"accepted": True})
+    monkeypatch.setattr(mod, "_node_get", _no_node)
     mod._posted = posted
     try:
         yield mod
@@ -91,7 +103,8 @@ def test_share_with_wrong_blockhash_rejected(pool, bh):
 
 
 def test_share_rejected_before_any_work(pool):
-    pool.new_hash = None
+    pool._jobs.clear()
+    assert pool._build_work() is None
     res = pool.process_share(MINER, _share("abc123", ""))
     assert res["accepted"] is False
 
@@ -111,12 +124,13 @@ def test_current_share_credited_once(pool):
 
 
 def test_work_cb_prefix_is_bare_post_fork(pool):
-    pool.cb_prefix = "hf2"
-    pool.new_pow = False
-    assert pool._build_work()["cb_prefix"] == "hf2"
-    pool.new_pow = True
+    set_job(pool, signal="hf2")
     w = pool._build_work()
-    assert w["cb_prefix"] == "" and w["new_pow"] is True and w["blockhash"] == TIP
+    assert w["cb_prefix"] == "hf2" and w["blockhash"] == TIP and w["new_pow"] is False
+    t = set_job(pool, new_pow=True, signal="hf2")
+    w = pool._build_work()
+    assert w["cb_prefix"] == "" and w["new_pow"] is True and w["prev_hash"] == TIP
+    assert w["blockhash"] == t.work_hash == bismuth_serialize.mining_hash_v2(t.finish("anything"), TIP)
 
 
 def _old_inline_sig(key, fields):
@@ -133,37 +147,36 @@ def _coinbase(posted):
     return blk[-1]
 
 
-def test_coinbase_signing_byte_identical_pre_fork(pool, monkeypatch):
-    """Force block_found pre-fork and check the submitted coinbase equals the old inline construction."""
-    pool.new_pow = False
-    pool.new_diff = 0
-    monkeypatch.setattr(pool, "_node_get", lambda path, timeout=10: {"transactions": []})
+def test_coinbase_signing_byte_identical_pre_fork(pool):
+    """A pre-fork block: the coinbase equals the old inline construction, stamped by the POOL's clock."""
+    set_job(pool, diff=0)
     nonce = "abc123"
+    t0 = time.time()
     pool.process_share(MINER, _share(nonce))
     cb = _coinbase(pool._posted)
     a = pool.address[:56]
-    old_sig = _old_inline_sig(pool._signing_key, ("1700000000.00", a, a, "0.00000000", "0", nonce))
-    assert tuple(cb) == ("1700000000.00", a, a, "0.00000000", old_sig,
+    assert cb[0] != "1700000000.00" and t0 - 1 <= float(cb[0]) <= time.time() + 1
+    old_sig = _old_inline_sig(pool._signing_key, (cb[0], a, a, "0.00000000", "0", nonce))
+    assert tuple(cb) == (cb[0], a, a, "0.00000000", old_sig,
                          pool.public_key_hashed.decode("utf-8"), "0", nonce)
 
 
-def test_coinbase_post_fork_unsigned_layout(pool, monkeypatch):
-    pool.new_pow = True
-    pool.cb_prefix = "hf2"
-    pool.new_diff = 0
-    monkeypatch.setattr(pool, "_node_get", lambda path, timeout=10: {"transactions": []})
-    pool.process_share(MINER, _share("abc123"))
+def test_coinbase_post_fork_unsigned_layout(pool):
+    t = set_job(pool, diff=0, new_pow=True, signal="hf2")
+    pool.process_share(MINER, _share("abc123", t.work_hash))
     cb = _coinbase(pool._posted)
     a = pool.address[:56]
-    assert tuple(cb) == ("1700000000.00", a, a, "0.00000000", "abc123", "hf2", "", "")
+    assert tuple(cb) == (t.timestamp, a, a, "0.00000000", "abc123", "hf2", "", "")
 
 
 def test_payout_signing_byte_identical(pool, monkeypatch):
     def fake_get(path, timeout=10):
         if path == "/fee":
             return {"base_fee": 0.01}
+        if path == "/fork":
+            return {"tip": 100, "fork_height": None}
         if path.startswith("/address/"):
-            return {"transactions": [{"reward": "10", "timestamp": "9999999999"}]}
+            return {"transactions": [{"reward": "10", "timestamp": "9999999999", "block_height": 50}]}
         return {}
     monkeypatch.setattr(pool, "_node_get", fake_get)
     pool.get_store().add_share({"address": MINER, "shares": 1, "timestamp": "1.00", "paid": "0",

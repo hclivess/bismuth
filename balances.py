@@ -27,7 +27,8 @@ def balanceget(node, balance_address, db_handler):
     debit_mempool = 0
     for x in base_mempool or ():
         debit_tx = Decimal(x[0])
-        fee = fee_calculate(x[1], x[2], node.last_block)
+        fee = fee_calculate(x[1], x[2], (node.last_block or 0) + 1, base_fee=getattr(node, "base_fee", None),
+                            fork_height=getattr(node, "fork_height", None))
         debit_mempool = quantize_eight(debit_mempool + debit_tx + fee)
 
     store = block_store.as_ledger(db_handler)

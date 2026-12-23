@@ -40,7 +40,9 @@ MARKET_POOLS = (
      "0x16b9a82891338f9ba80e2d6970fdda79d1eb0dae", True, True, 18, "pancakeswap-v2"),  # wBIS/WBNB, USDT/WBNB
 )
 
-CACHE_VERSION = 2           # heavy caches built from the LMDB ledger in integer units; older files are rebuilt
+CACHE_VERSION = 3           # heavy caches in integer units, pinned to a block hash; older files are rebuilt
+SCAN_BURY = 30              # a scanned stat stays this many blocks behind the tip: an ordinary tip reorg then
+SCAN_BURY_MIN_TIP = 1000    # never reaches it, so it does not cost a rescan (short chains are scanned to the tip)
 SCAN_CHUNK = 2000           # blocks per read transaction during a scan (keeps LMDB read txns short)
 
 _B = block_store
@@ -99,6 +101,17 @@ def _load_heavy(node, name):
     if c is None or c.get("v") != CACHE_VERSION:
         return None
     return c
+
+
+def _on_chain(store, cache):
+    """Is the block a cache was built at still on the chain? A reorg replaces it (or removes it), and with it
+    rows the cache has counted."""
+    return bool(cache.get("hash")) and store.block_hash(int(cache.get("height", 0))) == cache["hash"]
+
+
+def _scan_tip(tip):
+    """The height the block-scanned stats are kept at for a ledger at ``tip``."""
+    return tip - SCAN_BURY if tip > SCAN_BURY_MIN_TIP else tip
 
 
 def _load_cache(node, name):
@@ -289,7 +302,7 @@ def _maintain(node):
     """The ONLY place heavy ledger work happens for stats. A single guarded background daemon brings every
     heavy stat cache up to the current tip in ONE shared ascending pass over the blocks the stalest cache is
     missing — each accumulator only folds the blocks above its own cached height (cold build from block 1 if
-    missing) — then refreshes the rich list from the maintained balances, and exits. The request path NEVER
+    missing, or if a reorg replaced the block it was built at) — then refreshes the rich list from the maintained balances, and exits. The request path NEVER
     does heavy work: it returns the current cached snapshot immediately (a few blocks stale at most) and just
     kicks this."""
     if getattr(node, "_stats_maintaining", False):
@@ -299,17 +312,21 @@ def _maintain(node):
     def work():
         try:
             store = node.ledger
-            tip = int(store.tip() or 0)
-            pending = []
+            tip = _scan_tip(int(store.tip() or 0))
+            tip_hash = store.block_hash(tip)
+            pending, bases = [], []
             for acc in (_Monthly(), _NewAddresses(), _Miners(), _BigTxs(getattr(node, "fork_height", None))):
                 attr = "_stats_%s_cache" % acc.name
                 cache = getattr(node, attr, None) or _load_heavy(node, acc.name)
+                if cache is not None and not _on_chain(store, cache):
+                    cache = None                         # it counts blocks a reorg removed: build it again
                 height = int(cache.get("height", 0)) if cache is not None else 0
                 if cache is not None and height >= tip:
                     setattr(node, attr, cache)           # at tip already -> just memoize
                     continue
                 acc.start(store, cache)
                 pending.append((acc, height, cache is None))
+                bases.append(cache)
             if pending:
                 lo = min(height for _a, height, _c in pending) + 1
                 try:
@@ -317,8 +334,11 @@ def _maintain(node):
                         for acc, height, _c in pending:
                             if h > height:
                                 acc.feed(h, rows)
+                    if tip_hash is None or store.block_hash(tip) != tip_hash or \
+                            not all(c is None or _on_chain(store, c) for c in bases):
+                        raise RuntimeError("the chain was reorganised during the scan")
                     for acc, _height, cold in pending:
-                        cache = acc.finish(tip)
+                        cache = dict(acc.finish(tip), hash=tip_hash)
                         setattr(node, "_stats_%s_cache" % acc.name, cache)
                         _save(node, acc.name, cache)
                         if cold:
@@ -334,10 +354,14 @@ def _maintain(node):
                         pass
             try:
                 rich = getattr(node, "_stats_rich_cache", None) or _load_heavy(node, "rich")
-                if rich is None:
-                    rich = _rich_cold(store)
+                tip = int(store.tip() or 0)              # balances are read, not scanned: no lag needed
+                tip_hash = store.block_hash(tip)
+                if rich is None or not _on_chain(store, rich):
+                    rich = dict(_rich_cold(store), height=tip, hash=tip_hash)
                 elif int(rich.get("height", 0)) < tip:
-                    rich = _rich_advance(store, rich, tip)
+                    rich = dict(_rich_advance(store, rich, tip), hash=tip_hash)
+                if tip_hash is None or store.block_hash(tip) != tip_hash:
+                    raise RuntimeError("the chain was reorganised during the pass")
                 setattr(node, "_stats_rich_cache", rich)
                 _save(node, "rich", rich)
             except Exception as e:
@@ -354,7 +378,9 @@ def _maintain(node):
 def _serve(node, name):
     """The cached snapshot for ``name`` (None while computing), kicking the maintainer when stale/missing."""
     cache = _load_cache(node, name)
-    if cache is None or int(cache.get("height", 0)) < int(getattr(node, "hdd_block", 0) or 0):
+    tip = int(getattr(node, "hdd_block", 0) or 0)
+    if cache is None or int(cache.get("height", 0)) < (tip if name == "rich" else _scan_tip(tip)) \
+            or not _on_chain(node.ledger, cache):
         _maintain(node)                          # build/advance in the background; serve the current snapshot
     return cache
 

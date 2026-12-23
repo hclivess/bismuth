@@ -18,11 +18,11 @@ entity that mines them:
 |---|---|---|
 | PoW (hash + anneal + difficulty) | `mining_heavy3.py` | shared by the node (validate) and miners (mine) |
 | **Solo miner / block-builder** | **`miner.py`** | assembles a full block (mempool txs + signed coinbase), mines Heavy3, digests it |
-| GPU nonce-finders | `gpuminer/` (CUDA `bis.cu`, OpenCL `bismuth.cl`) | brute-force nonces in parallel; pool-fed |
+| GPU miners | `gpuminer/` (CUDA `bis.cu`, OpenCL `heavy3.cl`) | brute-force nonces in parallel, for a pool or solo over a node's REST API |
 | Validator | `digest.py` → `mining_heavy3.check_block` | rejects a block whose PoW doesn't meet difficulty |
 
-`gpuminer/` miners are **pool** miners — they `getwork` and submit solved nonces; the pool builds the
-block. `miner.py` is the in-tree **block-builder/orchestrator** (a working CPU solo miner, and the
+`gpuminer/` miners normally work for a **pool**: they get work and submit nonces, and the pool builds the block.
+In solo mode they build it themselves (`pool/blocktemplate.py`) and send it to `POST /api/block`. `miner.py` is the in-tree **block-builder/orchestrator** (a working CPU solo miner, and the
 reference a pool patch follows).
 
 ## The solo miner (`miner.py`)
@@ -35,7 +35,8 @@ sync via `db_lock`. Each block:
    signal, or empty) + the nonce. **Post-fork** (→ doc/41) the nonce goes to the coinbase `signature`
    slot and `hf2` (or `""`) to the `public_key` slot; `openfield` is no longer assembled.
 2. acquire `db_lock`, **re-check the tip** (discard if it moved while mining),
-3. `_build_block` — `[pending mempool txs…, signed coinbase]` in the exact tuple shape the digester wants,
+3. `_build_block` — the block in the exact tuple shape the digester wants. Pre-fork: `[pending mempool txs…,
+   signed coinbase]`, assembled now. Post-fork: the block that was mined (see below) with its nonce filled in,
 4. `digest_block` — validate + commit (it manages `db_lock` release).
 
 The only mining-header payload besides the nonce (pre-fork the coinbase openfield prefix
@@ -44,8 +45,23 @@ The only mining-header payload besides the nonce (pre-fork the coinbase openfiel
 
 Pre-fork it rides (with the nonce) inside the single PoW-hashed `openfield` string, and the node
 detection **searches** for the marker. **Post-fork** (→ doc/41) the nonce sits in the `signature` slot
-and `hf2` (or `""`) in the `public_key` slot; both stay committed to the block-hash pre-image. The PoW
-pre-image FORMAT (`address + nonce + block_hash`) is unchanged — only WHERE the nonce is stored moved.
+and `hf2` (or `""`) in the `public_key` slot; both stay committed to the block-hash pre-image.
+
+### What the work covers
+
+The PoW pre-image is `address + nonce + H`. The annealed result must match the **previous block hash**, before
+and after the fork (`pattern` in `mining_heavy3.check_block`). It never has to match the post-fork `H`: a miner can
+vary that at will and could pick one that is easier to match. `H` itself is:
+
+- pre-fork `H` is the **previous block hash**. The work does not cover the block's own contents, so whoever
+  sees a mined block could swap its transactions or timestamp and keep the nonce;
+- post-fork `H` is `bismuth_serialize.mining_hash_v2(transactions, previous_hash)`: a blake2b-256 commitment
+  (64 hex characters) to **everything in the block except the nonce slot** — every transaction with its
+  signature, the coinbase timestamp, miner address, signal and free fields, and the parent.
+
+A post-fork miner therefore builds the block first (`_build_template`) and mines on it. It rebuilds the
+template every `TEMPLATE_REFRESH` = 10 s to pick up new transactions and a fresh timestamp. A pool hands its
+workers `H` as the work hash, and the previous block hash as the pattern ([39](39-pool-mining.md)).
 
 ## Dual-algo PoW — the modernisation (doc/18-D, bundled into hf2)
 
@@ -71,20 +87,18 @@ So the miner runs old→new across the fork automatically: below the height it m
 and above it mines/validates blake2b. The CPU paths already do this (`mining_heavy3.diffme_heavy3:87` —
 `blake2b(_data, digest_size=28)` vs `sha224(_data)`; `miner.py:88`).
 
-**⚠ GPU kernels are sha224-ONLY — port before any mainnet hf2 signal.** The in-tree kernels
-(`gpuminer/bis.cu`, `gpuminer/opencl_alt/kernels/bismuth.cl`) hard-code SHA-224: `bis.cu` defines
-`sha224_init`/`sha224_final` and launches `sha224_find` (no `blake` symbol anywhere); `bismuth.cl` is built
-on `SHA224_SIZE`/`SHA224_BLOCK` with no blake2b. They do NOT yet implement the `new_pow` branch of
-`diffme_heavy3`. They must be ported to swap sha224→blake2b in lockstep at the fork height — this is an
-**operational gate**: do NOT signal hf2 from a GPU setup whose kernels aren't blake2b-ready, because
-post-activation its blocks fail PoW.
+**GPU kernels.** `gpuminer/bis.cu` (CUDA) and `gpuminer/opencl_alt/kernels/heavy3.cl` (OpenCL) implement both inner
+hashes and both lengths of `H`; the work they are given says which. The tests compile them for the CPU and compare them
+with `diffme_heavy3` (`tests/test_cuda_kernel.py`, `tests/test_opencl_kernel.py`). They have **not** been run on a real GPU
+since the port, so that is still the **operational gate**: check a rig on real hardware before it signals hf2, because
+after activation a miner with a wrong kernel finds no blocks.
 
 ## Configuration
 
 | Key | Default | Meaning |
 |---|---|---|
 | `mine` | `False` | run the built-in solo miner (`miner.py`) |
-| `fork_signal` | `False` | stamp the `hf2` signal into mined coinbases — asserts whole-bundle readiness, incl. the blake2b Heavy3 (do NOT set on a GPU rig until `bis.cu`/`bismuth.cl` are blake2b-ported — see the ⚠ above) |
+| `fork_signal` | `False` | stamp the `hf2` signal into mined coinbases — asserts whole-bundle readiness, incl. the blake2b Heavy3 (on a GPU rig, first check the ported kernels on the real hardware — see above) |
 | `heavy` / `heavy3_path` | — | require/locate the 1 GB `heavy3a.bin` (generated on first boot, ~5 min, then cached) |
 
 ## Tested (regnet)

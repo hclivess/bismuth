@@ -70,7 +70,7 @@ python3 scripts/migrate_config.py --custom   # also convert config_custom.txt ->
 | `pause` | int | sleep interval used throughout the sync loops |
 | `ledger_path` | str | names the ledger (mainnet `static/ledger.db`); the LMDB environment is `blockstore-<name>` beside it (`static/blockstore-ledger.db`), and every per-ledger sidecar is namespaced by the same name |
 | `ban_threshold` | int | warning points before a peer is banned |
-| `nodes_ban_reset` | int | pool size under which the banlist auto-resets |
+| `nodes_ban_reset` | int | the banlist auto-resets when fewer outbound connections than this are up, or when it holds at least this many entries and outnumbers them |
 | `tor` | str | Tor mode `"off"` / `"external"` / `"managed"` (doc/38); a legacy boolean is still accepted |
 | `allowed` | str/list | IPs (or `any`) permitted to issue privileged commands |
 | `banlist` / `whitelist` | list | initial banned / never-banned IPs |
@@ -127,7 +127,7 @@ always in memory, and tokens/aliases are always indexed by the `tokens_aliases` 
 
 Two modernized subsystems have **no config knob by design**: the **dynamic base fee** (`fee_dynamics.py`)
 is computed algorithmically from recent block fullness post-fork, and the **peer-reputation** system
-(penalize/reward + the reputation-weighted sync tip) is always-on, tuned in `peers_reputation.py`.
+(penalize/reward + the reputation-weighted median tip) is always-on, tuned in `peers_reputation.py`.
 
 ## `mandatory_message.json`
 

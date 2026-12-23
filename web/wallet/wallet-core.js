@@ -10,7 +10,7 @@
 //   * At-rest encryption: passphrase -> PBKDF2-HMAC-SHA256 (high iteration) -> AES-GCM, stored in IndexedDB
 //     of the wallet origin only. The seed/key NEVER leave this module (no API exports them).
 //   * A signer object compatible with bismuth-tx.js (address, publicKeyB64, signRsaSha1(buffer)) plus a
-//     signMessage(message) for the deal's e2e holepart encryption / pubkey-derivation use.
+//     signMessage(message), which signs a prefixed form no transaction can have (messageBuffer).
 //
 // jsrsasign (web/lib/vendor/jsrsasign-all-min.js) is loaded as a classic <script> before this module, so
 // KJUR / KEYUTIL / RSAKey / hextob64 etc. are present as globals.
@@ -18,7 +18,7 @@
 // DEMO-GRADE [SEC-H1]: deterministic RSA-from-mnemonic + the demo SRA prime are not-for-real-money; a
 // production wallet would use the post-hf2 ECDSA/HD path. See doc/33 §8 threat 7.
 
-const KDF_ITERS = 200000;          // PBKDF2-HMAC-SHA256 rounds for the at-rest passphrase
+const KDF_ITERS = 600000;          // PBKDF2-HMAC-SHA256 rounds for the at-rest passphrase
 const DB_NAME = "bismuth-wallet";
 const DB_STORE = "vault";
 const DB_KEY = "encrypted-seed";
@@ -151,6 +151,13 @@ async function _rsaFromSeed(seedBytes) {
   return { prvPem, pubPem, address, prvKeyObj: kp.prvKeyObj };
 }
 
+// The bytes signMessage signs: a fixed prefix (0x18, then the scheme name), the UTF-8 length, the message.
+// A legacy tx pre-image starts with "(" and a post-fork one with its own version byte.
+export function messageBuffer(message) {
+  if (typeof message !== "string") throw new Error("message must be a string");
+  return utf8("\x18Bismuth Signed Message:\n" + utf8(message).length + "\n" + message);
+}
+
 // ----------------------------------------------------------------- the in-memory account / signer
 export class Account {
   constructor(rsa, mnemonic, seed) {
@@ -171,11 +178,12 @@ export class Account {
     return btoa(String.fromCharCode.apply(null, fromHex(sigHex)));
   }
 
-  // Deterministic per-message signature (used by the deal for e2e key derivation / authentication).
+  // Deterministic per-message signature (used for e2e key derivation / authentication).
   // Returns {signature(b64), public_key(b64)}; never the key. (doc/33 §5: signMessage, not key export.)
+  // What is signed is messageBuffer(message), which no transaction pre-image can equal: a site must not be
+  // able to obtain a spend by asking for a "message".
   signMessage(message) {
-    const buf = message instanceof Uint8Array ? message : utf8(String(message));
-    return { signature: this.signRsaSha1(buf), public_key: this.publicKeyB64 };
+    return { signature: this.signRsaSha1(messageBuffer(message)), public_key: this.publicKeyB64 };
   }
 
   mnemonic() { return this._mnemonic; }  // shown ONCE on creation; never sent off-origin
@@ -212,10 +220,10 @@ async function _dbDel(key) {
   });
 }
 
-async function _deriveAesKey(passphrase, salt) {
+async function _deriveAesKey(passphrase, salt, iterations) {
   const base = await crypto.subtle.importKey("raw", utf8(passphrase), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt, iterations: KDF_ITERS, hash: "SHA-256" },
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
     base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 
@@ -227,7 +235,7 @@ export async function destroyVault() { await _dbDel(DB_KEY); }
 async function _encryptAndStore(mnemonic, passphrase) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const aes = await _deriveAesKey(passphrase, salt);
+  const aes = await _deriveAesKey(passphrase, salt, KDF_ITERS);
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, utf8(mnemonic)));
   await _dbPut(DB_KEY, { v: 1, salt: hex(salt), iv: hex(iv), ct: hex(ct), iters: KDF_ITERS });
 }
@@ -265,7 +273,7 @@ export class Wallet {
     const rec = await _dbGet(DB_KEY);
     if (!rec) throw new Error("no wallet stored; create or restore first");
     const salt = fromHex(rec.salt), iv = fromHex(rec.iv), ct = fromHex(rec.ct);
-    const aes = await _deriveAesKey(passphrase, salt);
+    const aes = await _deriveAesKey(passphrase, salt, rec.iters || 200000);   // as stored
     let mnemonic;
     try {
       mnemonic = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aes, ct));

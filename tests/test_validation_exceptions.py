@@ -65,6 +65,8 @@ class _Store:
         return bool(self.dup_sig) and str(sig) == self.dup_sig
     def txid_height(self, txid):
         return None
+    def address_rows(self, *a, **k):
+        return []
 
 
 class _DB:
@@ -162,13 +164,13 @@ def test_trusted_prefix_skips_overspend():
     n = _node(last_block=699999, assume_valid_height=4000000)
     n.checkpoints = {4000000: "x"}
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
-    proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), {GEN: Decimal("5.0")})  # no raise
+    proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), {GEN: Decimal("5.0")}, {GEN: Decimal(0)})  # no raise
     # but ABOVE the horizon it still raises
     n2 = _node(last_block=5000000, assume_valid_height=4000000)
     n2.checkpoints = {4000000: "x"}
     proc2 = digest.BlockProcessor(n2, db_handler=None, peer_ip="t")
     with pytest.raises(ValueError, match="more than spendable"):
-        proc2._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), {GEN: Decimal("5.0")})
+        proc2._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), {GEN: Decimal("5.0")}, {GEN: Decimal(0)})
 
 
 def test_malformed_registry_fails_closed():
@@ -203,7 +205,7 @@ def test_overspend_raises_without_waiver():
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
     balances = {GEN: Decimal("5.0")}                      # cached -> no DB needed
     with pytest.raises(ValueError, match="more than spendable"):
-        proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), balances)
+        proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), balances, {GEN: Decimal(0)})
 
 
 def test_overspend_waived_at_registered_height():
@@ -211,7 +213,7 @@ def test_overspend_waived_at_registered_height():
     n = _node(last_block=699999, validation_exceptions=reg)   # block being validated == 700000
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
     balances = {GEN: Decimal("5.0")}
-    proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), balances)  # no raise
+    proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), balances, {GEN: Decimal(0)})  # no raise
     assert any("overspend" in w for w in n.logger.app_log.warnings)
 
 
@@ -220,12 +222,14 @@ def test_overspend_not_waived_at_other_height():
     n = _node(last_block=700000, validation_exceptions=reg)   # block 700001 -> not registered
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
     with pytest.raises(ValueError):
-        proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), {GEN: Decimal("5.0")})
+        proc._validate_balance(GEN, "10.00000000", Decimal("10"), Decimal("0"), {GEN: Decimal("5.0")}, {GEN: Decimal(0)})
 
 
 # ================================================================ WIRING: duplicate ====
 def _block_instance(height, tx_count):
-    return types.SimpleNamespace(block_height_new=height, tx_count=tx_count)
+    return types.SimpleNamespace(block_height_new=height, tx_count=tx_count,
+                                 transaction_list_converted=[("1700000000.00", GEN, GEN, "0.00000000", "s%d" % i, "p", "", "")
+                                                             for i in range(tx_count)])
 
 
 def test_in_block_duplicate_raises_without_waiver():
@@ -285,7 +289,7 @@ def test_bad_signature_raises_without_waiver(monkeypatch):
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
     bi = digest_tx.Block(n); bi.tx_count = 2
     with pytest.raises(ValueError, match="bad signature"):
-        proc.sort_and_validate_transactions(_sig_block(), bi)
+        proc.validate_transactions(proc.convert_transactions(_sig_block(), bi)[1], bi, coinbase=True)
 
 
 def test_bad_signature_waived_scoped(monkeypatch):
@@ -294,7 +298,7 @@ def test_bad_signature_waived_scoped(monkeypatch):
     n = _node(last_block=699999, validation_exceptions=reg)
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
     bi = digest_tx.Block(n); bi.tx_count = 2
-    proc.sort_and_validate_transactions(_sig_block(), bi)               # no raise
+    proc.validate_transactions(proc.convert_transactions(_sig_block(), bi)[1], bi, coinbase=True)               # no raise
     assert any("signature" in w for w in n.logger.app_log.warnings)
 
 
@@ -310,5 +314,5 @@ def test_assume_valid_skips_signature_check(monkeypatch):
     n.checkpoints = {1000000: "x"}                                      # anchors the trusted prefix
     proc = digest.BlockProcessor(n, db_handler=None, peer_ip="t")
     bi = digest_tx.Block(n); bi.tx_count = 2
-    proc.sort_and_validate_transactions(_sig_block(), bi)               # no raise
+    proc.validate_transactions(proc.convert_transactions(_sig_block(), bi)[1], bi, coinbase=True)               # no raise
     assert called["n"] == 0                                             # signature verify skipped entirely

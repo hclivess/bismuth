@@ -112,8 +112,8 @@ inflation, no chain split**), coinbase RSA-lock (the ecrecover path is unreachab
   inflation; the balance check governs), but the txid is not a unique key under signature malleability.
   Deferred to a consensus-adjacent batch (dedup-on-txid post-fork + truncate-before-dedup); best done
   together with the txid binary form (doc/29).
-- **GPU kernels** (`bis.cu`/`bismuth.cl`) are sha224-only — an **operational gate** on any mainnet hf2
-  signal (post-fork PoW is blake2b); they must be ported first. See doc/21.
+- **GPU kernels** (`bis.cu`/`heavy3.cl`) are ported to blake2b but not yet run on real GPUs — still an
+  **operational gate** on any mainnet hf2 signal. See doc/21.
 - The hf2 binary/integer serialization rework is specified in **doc/29**: Stages 0-2 (v2 tx pre-image
   codec, binary/integer block hash, binary signing pre-image for single-sig secp256k1) shipped; Stages 3-4
   (pubkey-by-reference, coinbase compaction) staged. **doc/41** refines the coinbase compaction: the freed

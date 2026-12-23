@@ -60,7 +60,7 @@ so the `api_*` methods live across `apihandler_blocks.py` / `apihandler_address.
 | Command | Returns |
 |---|---|
 | `api_ping` | `"api_pong"` |
-| `api_getconfig` | node config dict |
+| `api_getconfig` | the public config options (`apihandler.PUBLIC_CONFIG_KEYS`); everything else stays private |
 | `api_mempool` / `api_clearmempool` | mempool rows / clear |
 | `api_getaddressinfo` | `{known, pubkey}` for an address |
 | `api_getblockfromhash` / `api_getblockfromhashextra` | block by hash (legacy nested / enriched with prev/next/difficulty) |

@@ -28,9 +28,12 @@ Endpoints:
     GET  /api/balance/{address}                - address balance
     GET  /api/transaction/{txid}               - transaction by id (post-hf2 content txid, or the
                                                  legacy signature-prefix id)
-    GET  /api/address/{address}/transactions   - recent txs for an address (?limit=N, max 500)
+    GET  /api/address/{address}/transactions   - recent txs for an address (?limit=N, max 500; ?offset=N)
     GET  /api/mempool                          - pending transactions
+    GET  /api/fee                              - fee parameters of the next block
     GET  /api/peers                            - known peers
+    GET  /api/snapshot[/info]                  - the live ledger as one LMDB image (needs snapshot_serve)
+    POST /api/block                            - submit a mined block (needs rest_api_write)
     POST /api/transaction                      - submit a signed tx (needs rest_api_write); body:
                                                  {"transaction": [ts, address, recipient, amount,
                                                   signature, public_key, operation, openfield]}
@@ -39,16 +42,18 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import threading
 import time
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, urlsplit, unquote, parse_qs
 
 import amounts
 import api_common
+import block_limits
 import block_store
 import dbhandler
 import essentials
@@ -62,6 +67,10 @@ MEMPOOL_FIELDS = ("timestamp", "address", "recipient", "amount",
                   "signature", "public_key", "operation", "openfield")
 
 PROXY_TIMEOUT = 10            # seconds to wait on the upstream node when relaying
+PROXY_DEADLINE = 20           # seconds for one whole relayed exchange, however slowly the upstream sends
+PROXY_MAX_TARGET = 2048       # characters in ?target=
+# never relayed: a relay of a relay (two nodes could be made to call each other) and the multi-GB snapshot
+PROXY_DENIED_ROUTES = ("proxy", "snapshot")
 PROXY_MAX_BYTES = 8_000_000   # cap on a relayed response body (generous for any /api JSON page)
 # Bismuth REST is conventionally :5659 (mainnet) / :5658 socket; 80/443 cover plain explorers. Restricting
 # the relay to these (+ the node's own REST port) stops the proxy being used as an arbitrary-port scanner /
@@ -74,9 +83,36 @@ PROXY_MAX_REDIRECTS = 0      # the relay NEVER follows redirects (audit H-2): a 
                             # bypass the SSRF guard, which only validates the initial target
 
 # Bounded concurrency + a coarse per-IP token bucket for /api/proxy, shared across all handler threads.
+MAX_TX_OFFSET = 1_000_000          # /api/address/{a}/transactions: rows a request may skip (an index walk)
+MAX_HEIGHT = 2 ** 63 - 1
 _PROXY_SEM = threading.BoundedSemaphore(PROXY_MAX_CONCURRENCY)
 _proxy_rl_lock = threading.Lock()
 _proxy_rl = {}               # client_ip -> deque-ish list of recent request timestamps
+
+
+# /api/snapshot: each stream reads the whole ledger and holds an LMDB read transaction (which stops page reuse)
+# until it ends, so only a few run at once, one per client, and a client slower than the minimum rate is cut off.
+SNAPSHOT_MAX_STREAMS = 2
+SNAPSHOT_MIN_RATE = 1024 * 1024   # average bytes per second a client has to keep up
+SNAPSHOT_MIN_DEADLINE = 600       # seconds any stream gets, however small the ledger
+_SNAPSHOT_SEM = threading.BoundedSemaphore(SNAPSHOT_MAX_STREAMS)
+_snapshot_lock = threading.Lock()
+_snapshot_ips = set()
+
+
+def _snapshot_deadline(store):
+    try:
+        size = os.path.getsize(os.path.join(store.path, "data.mdb"))
+    except (OSError, AttributeError, TypeError):
+        size = 0
+    return max(SNAPSHOT_MIN_DEADLINE, size / SNAPSHOT_MIN_RATE)
+
+
+def _shutdown_socket(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
 
 
 def _proxy_rate_ok(ip):
@@ -112,6 +148,44 @@ class _Forbidden(Exception):
     pass
 
 
+_PROXY_HOST = re.compile(r"[A-Za-z0-9._-]{1,253}|[0-9A-Fa-f:.]{2,45}")   # a DNS name / IPv4, or an IPv6 literal
+
+
+def _proxy_target(target):
+    """Parse and vet a relay target: ``(scheme, host, port, path?query)``. The text goes into an outgoing request
+    line, so only plain URL characters pass (no CR/LF, spaces or backslashes); no credentials; the path has to
+    stay under /api when a front proxy decodes and normalises it."""
+    if not target:
+        raise _BadRequest("proxy requires ?target=<node /api url>")
+    if len(target) > PROXY_MAX_TARGET:
+        raise _BadRequest("proxy target too long")
+    if not all("!" <= c <= "~" and c != "\\" for c in target):
+        raise _BadRequest("proxy target contains characters that are not valid in a URL")
+    try:
+        u = urlsplit(target)
+        host, port = u.hostname, u.port
+    except ValueError:
+        raise _BadRequest("proxy target is not a valid URL")
+    if u.scheme not in ("http", "https"):
+        raise _BadRequest("proxy target must be an http(s) URL")
+    if not host:
+        raise _BadRequest("proxy target has no host")
+    if "@" in u.netloc or not _PROXY_HOST.fullmatch(host):
+        raise _BadRequest("proxy target host is not valid")
+    path = u.path
+    while "%" in path and unquote(path) != path:
+        path = unquote(path)
+    segments = path.replace("\\", "/").split("/")
+    if not (u.path == "/api" or u.path.startswith("/api/")) or "." in segments or ".." in segments:
+        raise _Forbidden("proxy only relays /api paths")  # never an arbitrary-URL fetcher
+    route = [p for p in segments if p][1:2]
+    if route and route[0].lower() in PROXY_DENIED_ROUTES:
+        raise _Forbidden("proxy does not relay /api/%s" % route[0].lower())
+    if port is None:
+        port = 443 if u.scheme == "https" else 80
+    return u.scheme, host, port, u.path + (("?" + u.query) if u.query else "")
+
+
 # --- circulating-supply cache persistence -------------------------------------------------------
 # Circulating supply = SUM(reward) - SUM(fee) over the whole chain. The cold figure is read from the
 # ledger's maintained per-address balance parts (one pass over the balance table, no block scan), then
@@ -119,7 +193,7 @@ class _Forbidden(Exception):
 # The cache is mirrored to a small JSON file next to the ledger so a restart reloads it and only the cheap
 # incremental top-up runs. Amounts are integer atomic units throughout (storage-mode agnostic).
 
-SUPPLY_CACHE_BASIS = "units-v2"   # cache files from an older basis are ignored and recomputed
+SUPPLY_CACHE_BASIS = "units-v3"   # cache files from an older basis are ignored and recomputed
 
 
 def _ledger_file(node):
@@ -159,6 +233,8 @@ def load_supply_cache(node, intmode):
         cache = {"height": int(raw["height"]),
                  "circ": Decimal(str(raw["circ"])),  # string -> Decimal, no float drift
                  "intmode": bool(raw["intmode"])}
+        if raw.get("hash"):
+            cache["hash"] = str(raw["hash"])
     except Exception as e:
         try:
             node.logger.app_log.warning("supply cache load failed ({}): {}".format(path, e))
@@ -178,10 +254,13 @@ def save_supply_cache(node, cache):
     try:
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
-            json.dump({"height": int(cache["height"]),
-                       "circ": str(cache["circ"]),
-                       "intmode": bool(cache["intmode"]),
-                       "basis": SUPPLY_CACHE_BASIS}, f)
+            raw = {"height": int(cache["height"]),
+                   "circ": str(cache["circ"]),
+                   "intmode": bool(cache["intmode"]),
+                   "basis": SUPPLY_CACHE_BASIS}
+            if cache.get("hash"):
+                raw["hash"] = cache["hash"]
+            json.dump(raw, f)
         os.replace(tmp, path)
     except Exception as e:
         try:
@@ -191,17 +270,24 @@ def save_supply_cache(node, cache):
 
 
 def supply_units_total(store):
-    """(tip, SUM(reward) - SUM(fee) in units) over the whole chain, from the per-address balance parts
-    (every reward is credited to its recipient and every fee debited from its sender). The tip is re-read
-    around the pass so the figure is pinned to one block boundary."""
+    """(tip, its block hash, SUM(reward) - SUM(fee) in units) over the whole chain, from the per-address
+    balance parts (every reward is credited to its recipient and every fee debited from its sender). The tip is
+    re-read around the pass so the figure is pinned to one block; it raises when the tip never holds still."""
     for _ in range(5):
-        tip = store.tip()
+        tip = int(store.tip() or 0)
+        tip_hash = store.block_hash(tip)
         total = 0
         for _a, (_credit, reward, _debit, fee) in store.iter_balances():
             total += reward - fee
-        if store.tip() == tip:
-            return int(tip or 0), total
-    return int(store.tip() or 0), total
+        if int(store.tip() or 0) == tip and store.block_hash(tip) == tip_hash:
+            return tip, tip_hash, total
+    raise RuntimeError("the tip moved during every pass")
+
+
+def supply_on_chain(node, cache):
+    """Is the block the cached figure was taken at still on the chain? A reorg replaces it (or removes it),
+    and with it rewards and fees the figure counts."""
+    return not cache.get("hash") or node.ledger.block_hash(cache["height"]) == cache["hash"]
 
 
 def supply_units_range(store, lo, hi):
@@ -226,8 +312,9 @@ def start_supply_compute(node, height=None, intmode=None):
 
     def work():
         try:
-            tip, units = supply_units_total(node.ledger)
-            node._supply_cache = {"height": tip, "circ": amounts.to_decimal(units), "intmode": intmode}
+            tip, tip_hash, units = supply_units_total(node.ledger)
+            node._supply_cache = {"height": tip, "hash": tip_hash, "circ": amounts.to_decimal(units),
+                                  "intmode": intmode}
             save_supply_cache(node, node._supply_cache)  # persist so a restart skips the compute
         except Exception as e:
             node.logger.app_log.warning("supply compute failed: {}".format(e))
@@ -393,6 +480,30 @@ def _make_handler(node):
             info = snapshot_p2p.db_snapshot_info(node)
             if info is None:
                 raise _NotFound("no snapshot available")
+            ip = self._peer_ip()
+            with _snapshot_lock:
+                busy = ip in _snapshot_ips or not _SNAPSHOT_SEM.acquire(blocking=False)
+                if not busy:
+                    _snapshot_ips.add(ip)
+            if busy:
+                return self._write(503, {"error": "snapshot_busy",
+                                         "detail": "snapshot streams at capacity (one per client); retry later"})
+            watchdog = threading.Timer(_snapshot_deadline(node.ledger), _shutdown_socket, (self.connection,))
+            watchdog.daemon = True
+            self.close_connection = True
+            try:
+                watchdog.start()
+                self._stream_snapshot(snapshot_p2p, info)
+            except Exception as e:
+                # the response has started: a second one would land inside the image, so just end it
+                node.logger.app_log.warning("snapshot stream to {} ended early: {}".format(ip, e))
+            finally:
+                watchdog.cancel()
+                with _snapshot_lock:
+                    _snapshot_ips.discard(ip)
+                _SNAPSHOT_SEM.release()
+
+        def _stream_snapshot(self, snapshot_p2p, info):
             # Size is unknown ahead of time (compacted on the fly), so signal end-of-body by closing the
             # connection instead of a Content-Length. Flush the header bytes BEFORE copyfd, which writes
             # the raw fd and would otherwise race ahead of still-buffered headers.
@@ -409,19 +520,35 @@ def _make_handler(node):
             # a kernel send timeout still bounds a client that stops reading.
             api_common.blocking_send_timeout(self.connection)
             snapshot_p2p.stream_db_snapshot(node, self.wfile)
-            self.close_connection = True
-            return
+
+        def _parse_url(self):
+            """(raw path, percent-decoded path segments, query) of the request line; the segments are split
+            before they are decoded, so an encoded slash stays inside its segment."""
+            self._compress_override = None
+            try:
+                parsed = urlparse(self.path)
+                return parsed.path, [unquote(p) for p in parsed.path.split("/") if p], parse_qs(parsed.query)
+            except ValueError as e:
+                raise _BadRequest("bad url: %s" % e)
+
+        def do_OPTIONS(self):
+            """CORS preflight: a page on another origin (the browser wallet) POSTs application/json."""
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Max-Age", "86400")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_GET(self):
-            parsed = urlparse(self.path)
-            parts = [p for p in parsed.path.split("/") if p]
-            query = parse_qs(parsed.query)
             # Explicit transport override (nado-style): ?compress=none forces plaintext (the documented
             # way to read the raw API), ?compress=gzip|br forces that codec; absent => gzip/br is the
             # default for any client that advertises Accept-Encoding (browsers, our rest_client).
-            self._compress_override = (query.get("compress") or [None])[0]
             db = None
             try:
+                path, parts, query = self._parse_url()
+                self._compress_override = (query.get("compress") or [None])[0]
                 # parts[0] must be "api"
                 # Self-describing welcome page, served at both "/" and "/api".
                 if not parts:
@@ -469,8 +596,8 @@ def _make_handler(node):
                 if route[:1] == ["balance"] and len(route) == 2:
                     return self._write(200, self._balance(db, route[1]))
                 if route[:1] == ["transaction"] and len(route) >= 2:
-                    # a legacy id is a base64 signature prefix and may contain "/", so rejoin the tail
-                    return self._write(200, self._transaction(db, "/".join(route[1:]), query))
+                    # a legacy id is a base64 signature prefix and may contain "/" or "//": take the raw tail
+                    return self._write(200, self._transaction(db, unquote(path.split("/transaction/", 1)[-1]), query))
                 if route[:1] == ["address"] and len(route) == 3 and route[2] == "transactions":
                     return self._write(200, self._address_txs(db, route[1], query))
                 if route == ["fork"]:
@@ -512,12 +639,11 @@ def _make_handler(node):
             the REST API; this is that endpoint. Disabled unless ``rest_api_write`` is set (the GET API
             stays consensus-neutral by default). A submitted tx goes through the SAME mempool.merge
             validation the socket ``mpinsert`` uses — the API is just the new transport, no new rules."""
-            parsed = urlparse(self.path)
-            parts = [p for p in parsed.path.split("/") if p]
-            self._compress_override = (parse_qs(parsed.query).get("compress") or [None])[0]
             self._body_read = False
             db = None
             try:
+                _path, parts, query = self._parse_url()
+                self._compress_override = (query.get("compress") or [None])[0]
                 if parts[:1] != ["api"]:
                     raise _NotFound("use /api")
                 route = parts[1:]
@@ -556,7 +682,7 @@ def _make_handler(node):
                         pass
 
         def _peer_ip(self):
-            return self.client_address[0] if self.client_address else "127.0.0.1"
+            return api_common.client_ip(self)
 
         def _guard(self, check):
             """Run an api_common write guard for this client, mapping a refusal to 403 (access) / 400."""
@@ -603,13 +729,16 @@ def _make_handler(node):
                 raise Exception("mempool not ready")
             peer_ip = self._peer_ip()
             self._guard(api_common.check_tx_submit)    # same 'mpinsert' access gate as the socket path
-            # stringify to the canonical wire form merge expects, then merge (size_bypass + wait, like mpinsert)
+            # stringify to the canonical wire form merge expects, then merge (wait, no size_bypass: a full
+            # mempool admits only higher-fee txs, whatever the transport)
             txs = [[str(f) for f in tx] for tx in txs]
-            result = mp.MEMPOOL.merge(txs, peer_ip, db, True, True)
+            result = mp.MEMPOOL.merge(txs, peer_ip, db, False, True)
             # Echo each tx's canonical id: post-hf2 (the next block is at/after fork_height) the binary
             # pre-image content txid (normalised wire ts/amount, audit L-3), else the signature[:56] slice.
             txids = [api_common.mempool_txid(node, tx) for tx in txs]
-            return {"submitted": len(txs), "txids": txids, "result": result}
+            # merge reports one "Success" per admitted tx; anything else in the list says why one was not
+            accepted = sum(1 for line in result or () if line == "Success")
+            return {"submitted": len(txs), "accepted": accepted, "txids": txids, "result": result}
 
         def _submit_block(self, db, payload):
             """Submit a MINED block over REST — the consensus-neutral REST transport for the legacy socket
@@ -626,10 +755,12 @@ def _make_handler(node):
             self._guard(api_common.check_block_submit)
             try:
                 # sdef is vestigial in the digest path (peers.warning ignores it); pass None.
-                digest_block(node, segments, None, peer_ip, db)
+                block_hash = digest_block(node, segments, None, peer_ip, db)
             except ValueError as e:
                 return {"accepted": False, "reason": str(e)}
-            return {"accepted": True, "block_height": node.last_block, "block_hash": node.last_block_hash}
+            if block_hash is None:      # digest_block skips when another digest holds the lock
+                return {"accepted": False, "reason": "node is digesting another block; retry"}
+            return {"accepted": True, "block_height": node.last_block, "block_hash": block_hash}
 
         # --- helpers -------------------------------------------------------
         def _db(self):
@@ -668,8 +799,9 @@ def _make_handler(node):
                         "/api/balance/{address}": "confirmed balance of an address",
                         "/api/transaction/{txid}": "transaction by id (post-hf2 content txid, or the "
                                                    "legacy signature-prefix id)",
-                        "/api/address/{address}/transactions": "recent txs for an address (?limit=N, max 500)",
+                        "/api/address/{address}/transactions": "recent txs for an address (?limit=N, max 500; ?offset=N)",
                         "/api/mempool": "pending (unconfirmed) transactions",
+                        "/api/fee": "fee parameters of the next block (base fee, size rule, transaction limit)",
                         "/api/peers": "known peers",
                         "/api/nodes": "browse the peer network: per-node height, version, reputation, "
                                       "connected/banned/whitelisted status",
@@ -693,6 +825,12 @@ def _make_handler(node):
                         "/api/aliases/{address}": "all aliases owned by an address: {address, count, aliases}",
                         "/api/fork": "hf2 auto-fork readiness: signalling run, lock-in, activation height",
                         "/api/pubkey/{address}": "hf2 pubkey-by-reference: is the address's key registered (safe to omit on the wire)",
+                        "/api/snapshot/info": "height and tip hash of the snapshot this node serves (needs "
+                                              "snapshot_serve=True)",
+                        "/api/snapshot": "the live ledger as one consistent LMDB image, streamed (needs "
+                                         "snapshot_serve=True; one stream per client)",
+                        "POST /api/block": "submit a mined block (needs rest_api_write=True); body "
+                                           "{\"block\": [[tx, ..., coinbase]]}",
                         "POST /api/transaction": "submit a signed tx (needs rest_api_write=True); body "
                                                  "{\"transaction\": [ts, address, recipient, amount, "
                                                  "signature, public_key, operation, openfield]} — the "
@@ -756,33 +894,49 @@ def _make_handler(node):
             """Fetch `path_qs` from the validated, PINNED public IP (closes DNS-rebind H-3), REFUSING any
             redirect (closes the redirect SSRF bypass H-2 — a 3xx Location to an internal host would never
             be re-validated). For https the TLS handshake still uses the hostname for SNI + certificate
-            validation while the underlying socket connects to the pinned IP. Returns (status, raw bytes)."""
+            validation while the underlying socket connects to the pinned IP. PROXY_TIMEOUT bounds every
+            socket operation and PROXY_DEADLINE the whole exchange, so an upstream that drips bytes cannot
+            pin a relay slot. Returns (status, raw bytes)."""
             headers = {"Accept": "application/json", "User-Agent": "bismuth-explorer-proxy",
                        "Connection": "close"}     # no Accept-Encoding -> upstream replies plaintext JSON
-            if scheme == "https":
-                raw_sock = socket.create_connection((ip, port), PROXY_TIMEOUT)
+            started = time.monotonic()
+            sock = socket.create_connection((ip, port), PROXY_TIMEOUT)
+            expired = threading.Event()
+
+            def _expire():
+                expired.set()
                 try:
-                    tls = ssl.create_default_context().wrap_socket(raw_sock, server_hostname=host)
-                except Exception:
-                    raw_sock.close()
-                    raise
-                conn = http.client.HTTPSConnection(host, port, timeout=PROXY_TIMEOUT)
-                conn.sock = tls
-            else:
-                conn = http.client.HTTPConnection(host, port, timeout=PROXY_TIMEOUT)
-                conn.sock = socket.create_connection((ip, port), PROXY_TIMEOUT)
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)   # the plain shutdown, on a TLS socket too
+                except OSError:
+                    pass
+            timer = None
             try:
+                if scheme == "https":
+                    sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host,
+                                                                    do_handshake_on_connect=False)
+                timer = threading.Timer(max(0.0, PROXY_DEADLINE - (time.monotonic() - started)), _expire)
+                timer.daemon = True
+                timer.start()
+                if scheme == "https":
+                    sock.do_handshake()
+                conn = (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(
+                    host, port, timeout=PROXY_TIMEOUT)
+                conn.sock = sock
                 conn.request("GET", path_qs, headers=headers)
                 resp = conn.getresponse()
                 status = resp.status
-                if status in (301, 302, 303, 307, 308):
+                if 300 <= status < 400:
                     raise _Forbidden("proxy does not follow redirects (target returned %d)" % status)
-                return status, resp.read(PROXY_MAX_BYTES + 1)
+                if resp.headers.get_content_type() != "application/json" or not 200 <= status < 600:
+                    raise ValueError("target did not answer with JSON")
+                raw = resp.read(PROXY_MAX_BYTES + 1)
+                if expired.is_set():
+                    raise TimeoutError("relay deadline exceeded")    # a cut body may look complete
+                return status, raw
             finally:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                if timer is not None:
+                    timer.cancel()
+                sock.close()
 
         def _proxy(self, query):
             """Same-origin relay so an HTTPS-hosted explorer (explorer.bismuth.cz) can browse an HTTP peer
@@ -790,39 +944,27 @@ def _make_handler(node):
             own HTTPS origin via nginx); this node fetches the *target* node's read-only ``/api`` itself
             (node->node HTTP — no browser policy involved) and returns the JSON. Read-only and locked down:
             GET only, target scheme must be http(s), target path must be under ``/api``, the target PORT
-            must be allowed, and the host must resolve to a public address — to which we PIN the connection
+            must be allowed, the reply must be JSON, and the host must resolve to a public address — to which we PIN the connection
             (no rebind) and from which we refuse redirects (no SSRF pivot). Per-IP rate-limited and globally
             concurrency-capped. Returns ``(status, payload)`` so an upstream 404 propagates to the explorer
             instead of masquerading as a 200."""
             if not getattr(node, "rest_api_proxy", True):
                 raise _Forbidden("node-browsing relay is disabled (set rest_api_proxy=True to enable)")
-            client_ip = self.client_address[0] if self.client_address else "?"
-            if not _proxy_rate_ok(client_ip):
+            if not _proxy_rate_ok(self._peer_ip()):
                 return 429, {"error": "rate_limited", "detail": "too many relay requests; slow down"}
-            target = (query.get("target") or [None])[0]
-            if not target:
-                raise _BadRequest("proxy requires ?target=<node /api url>")
-            u = urlparse(target)
-            if u.scheme not in ("http", "https"):
-                raise _BadRequest("proxy target must be an http(s) URL")
-            if not u.hostname:
-                raise _BadRequest("proxy target has no host")
-            if not (u.path == "/api" or u.path.startswith("/api/")):
-                raise _Forbidden("proxy only relays /api paths")  # never an arbitrary-URL fetcher
-            port = u.port or (443 if u.scheme == "https" else 80)
+            scheme, host, port, path_qs = _proxy_target((query.get("target") or [None])[0])
             if port not in self._proxy_allowed_ports():
                 raise _Forbidden("proxy target port %d is not allowed" % port)
-            ip = self._proxy_guard_host(u.hostname)          # one resolution -> validated public IP, pinned
-            path_qs = u.path + (("?" + u.query) if u.query else "")
             if not _PROXY_SEM.acquire(blocking=False):
                 return 503, {"error": "proxy_busy", "detail": "relay at capacity; retry shortly"}
             try:
-                status, raw = self._proxy_fetch(u.scheme, u.hostname, ip, port, path_qs)
-            except _Forbidden:
-                raise                                         # redirect refusal -> 403
+                ip = self._proxy_guard_host(host)             # one resolution -> validated public IP, pinned
+                status, raw = self._proxy_fetch(scheme, host, ip, port, path_qs)
+            except (_Forbidden, _BadRequest):
+                raise                                         # guard / redirect refusal
             except Exception as e:                            # DNS/connection/timeout/TLS — generic (no oracle)
                 try:
-                    node.logger.app_log.warning("proxy fetch failed (%s): %s" % (u.hostname, e))
+                    node.logger.app_log.warning("proxy fetch failed (%s): %s" % (host, e))
                 except Exception:
                     pass
                 return 502, {"error": "proxy_unreachable"}
@@ -865,6 +1007,7 @@ def _make_handler(node):
             result = fork.fork_status(lambda h: int(h) in sigset, tip, window,
                                       getattr(node, "fork_boundary", fork.FORK2_BOUNDARY),
                                       getattr(node, "fork_bury", fork.FORK2_BURY))
+            result["coinbase_maturity"] = essentials.coinbase_maturity(node.is_regnet)   # doc/42, post-fork
             node._rest_fork_cache = (tip, result)
             return result
 
@@ -877,7 +1020,7 @@ def _make_handler(node):
                     "difficulty": diff, "connections": len(node.peers.connection_pool),
                     "consensus": node.peers.consensus, "threads": threading.active_count(),
                     "uptime": int(time.time() - node.startup_time),
-                    "server_timestamp": "%.2f" % time.time()}
+                    "server_timestamp": round(time.time(), 2)}
 
         def _capabilities(self):
             # Capability descriptor a peer fetches to decide whether to sync from us over the REST API
@@ -978,18 +1121,27 @@ def _make_handler(node):
 
         def _fee(self):
             """Current fee parameters. Post-fork the base fee is CONGESTION-responsive (fee_dynamics):
-            it scales with recent block WEIGHT (tx count + openfield bytes // w_unit) over a window,
-            clamped — wallets should read `base_fee` here for the live minimum. Plus
-            +len(openfield)/100000 per tx."""
+            it scales with recent block WEIGHT (tx count + operation and openfield bytes // w_unit) over a
+            window, clamped — wallets should read `base_fee` here for the live minimum. A tx pays that plus
+            size / `size_divisor`; for a block at/after `fork_height` size = openfield UTF-8 bytes + the
+            operation bytes above `free_operation_bytes`, before it openfield characters. `size_unit` is the
+            rule of the next block. Post-fork a tx above `max_tx_bytes` fits no block."""
             import fee_dynamics
             bf = getattr(node, "base_fee", None)
+            next_post_fork = api_common.next_block_post_fork(node)
             return {"base_fee": str(bf) if bf is not None else str(essentials.BASE_FEE),
                     "static_base_fee": str(essentials.BASE_FEE),
                     "post_fork": bool(getattr(node, "fee_post_fork", False)),
                     "congestion": "weight", "target_weight": fee_dynamics.TARGET_WEIGHT,
                     "weight_unit_bytes": fee_dynamics.W_UNIT, "window": fee_dynamics.WINDOW,
                     "min_mult": str(fee_dynamics.MIN_MULT), "max_mult": str(fee_dynamics.MAX_MULT),
-                    "target_txs": fee_dynamics.TARGET_TXS}
+                    "target_txs": fee_dynamics.TARGET_TXS,
+                    "next_height": int(getattr(node, "last_block", 0) or 0) + 1,
+                    "fork_height": getattr(node, "fork_height", None),
+                    "size_unit": "bytes" if next_post_fork else "chars",
+                    "size_divisor": int(essentials.DECIMAL_HUNDRED_THOUSAND),
+                    "free_operation_bytes": essentials.FREE_OPERATION_BYTES,
+                    "max_tx_bytes": block_limits.MAX_TX_BYTES if next_post_fork else None}
 
         def _stats(self, db, which, query=None):
             """Explorer statistics (doc/15). Heavy aggregates (tx-per-month, new-addresses, rich-list) are
@@ -1036,13 +1188,18 @@ def _make_handler(node):
             cache = getattr(node, "_supply_cache", None)
             if cache is None:  # cold start (e.g. just restarted): try the on-disk cache before computing
                 cache = load_supply_cache(node, intmode)
-            if cache is not None and cache.get("intmode") == intmode:
+            if cache is not None and cache.get("intmode") == intmode and supply_on_chain(node, cache):
                 if height <= cache["height"]:
                     return {"height": cache["height"], "status": "ok",
                             "circulating": str(quantize_eight(cache["circ"]))}
                 try:  # tip advanced -> cheap incremental top-up over just the new blocks
+                    tip_hash = db.store.block_hash(height)
                     add = amounts.to_decimal(supply_units_range(db.store, cache["height"], height))
-                    node._supply_cache = {"height": height, "circ": cache["circ"] + add, "intmode": intmode}
+                    if tip_hash is None or not supply_on_chain(node, cache) \
+                            or db.store.block_hash(height) != tip_hash:
+                        raise ValueError("reorg during the top-up")
+                    node._supply_cache = {"height": height, "hash": tip_hash, "circ": cache["circ"] + add,
+                                          "intmode": intmode}
                     save_supply_cache(node, node._supply_cache)  # keep the on-disk cache at the new tip
                     return {"height": height, "status": "ok",
                             "circulating": str(quantize_eight(node._supply_cache["circ"]))}
@@ -1113,12 +1270,19 @@ def _make_handler(node):
             """Every row of the blocks in [start, end], ascending."""
             return [r for _h, rows in self._ledger().blocks_in_range(start, end) for r in rows]
 
-        def _block_by_height(self, db, raw_height):
+        @staticmethod
+        def _height(raw, what="height", lowest=0):
             try:
-                height = int(raw_height)
+                height = int(raw)
             except ValueError:
-                raise _BadRequest("height must be an integer")
-            rows = self._ledger().get_block(height) if height >= 0 else None
+                raise _BadRequest("%s must be an integer" % what)
+            if not lowest <= height <= MAX_HEIGHT:
+                raise _BadRequest("%s out of range" % what)
+            return height
+
+        def _block_by_height(self, db, raw_height):
+            height = self._height(raw_height)
+            rows = self._ledger().get_block(height)
             if not rows:
                 raise _NotFound("no block at height {}".format(height))
             return {"block_height": height, "transactions": self._block_rows_to_json(rows)}
@@ -1168,10 +1332,7 @@ def _make_handler(node):
             # best chain, THEN fetches full bodies in parallel and checks each body re-hashes to its
             # header. block_hash chains to the previous block (consensus), so a contiguous, hash-verified
             # body sequence IS the validated chain — the header pass makes catch-up bandwidth-cheap first.
-            try:
-                start, end = int(raw_start), int(raw_end)
-            except ValueError:
-                raise _BadRequest("start and end must be integers")
+            start, end = self._height(raw_start, "start"), self._height(raw_end, "end")
             if end < start:
                 raise _BadRequest("end must be >= start")
             end = min(end, start + 5000)  # headers are tiny; allow a much wider span than full blocks
@@ -1185,10 +1346,7 @@ def _make_handler(node):
 
         def _blocks_since(self, db, raw_since, query):
             # Blocks after `since`. Designed for parallel range fetching by new sync clients.
-            try:
-                since = int(raw_since)
-            except ValueError:
-                raise _BadRequest("height must be an integer")
+            since = self._height(raw_since, lowest=-1)      # -1: from genesis
             try:
                 limit = int(query.get("limit", ["100"])[0])
             except ValueError:
@@ -1199,10 +1357,7 @@ def _make_handler(node):
             return {"since": since, "limit": limit, "blocks": self._grouped_blocks(rows or [])}
 
         def _blocks_range(self, db, raw_start, raw_end, query=None):
-            try:
-                start, end = int(raw_start), int(raw_end)
-            except ValueError:
-                raise _BadRequest("start and end must be integers")
+            start, end = self._height(raw_start, "start"), self._height(raw_end, "end")
             if end < start:
                 raise _BadRequest("end must be >= start")
             end = min(end, start + 1000)  # cap the span
@@ -1226,14 +1381,16 @@ def _make_handler(node):
             # O(1) read of the ledger's maintained balance parts (credited amount + rewards - debited
             # amount - fees, integer units) — the same figure consensus spends against.
             credit, rewards, debit, fees = db.store.balance_parts(address)
-            balance = amounts.to_decimal(credit + rewards - debit - fees)
-            return {"address": address, "balance": str(quantize_eight(balance))}
+            balance = amounts.from_units(credit + rewards - debit - fees)      # never "0E-8"
+            return {"address": address, "balance": balance}
 
         def _transaction(self, db, txid, query=None):
             # a post-hf2 content txid resolves O(1) through the ledger's txid index; anything else is the
             # legacy id (a signature prefix) -> signature-prefix index seek (api_common.find_tx_row)
             fh = getattr(node, "fork_height", None)
             row = api_common.find_tx_row(self._ledger(), txid, fh)
+            if row is None and txid.endswith("/"):       # a trailing slash of the URL, not of the id
+                row = api_common.find_tx_row(self._ledger(), txid.rstrip("/"), fh)
             if row is None:
                 raise _NotFound("no transaction matching {}".format(txid))
             return essentials.format_raw_tx(row, fh)
@@ -1245,11 +1402,17 @@ def _make_handler(node):
                 limit = int(query.get("limit", ["50"])[0])
             except ValueError:
                 raise _BadRequest("limit must be an integer")
+            try:
+                offset = int(query.get("offset", ["0"])[0])
+            except ValueError:
+                raise _BadRequest("offset must be an integer")
+            if not 0 <= offset <= MAX_TX_OFFSET:
+                raise _BadRequest("offset must be between 0 and {}".format(MAX_TX_OFFSET))
             limit = max(1, min(limit, 500))
-            # Newest N where the address is sender OR recipient: an ordered walk of the ledger's address
+            # Newest N (after skipping ``offset``) where the address is sender OR recipient: an ordered walk of the ledger's address
             # index (self-sends de-duplicated), stopping at the limit.
-            rows = self._ledger().address_rows(address, role="any", reverse=True, limit=limit)
-            return {"address": address, "limit": limit,
+            rows = self._ledger().address_rows(address, role="any", reverse=True, skip=offset, limit=limit)
+            return {"address": address, "limit": limit, "offset": offset,
                     "transactions": self._block_rows_to_json(rows or [])}
 
         def _mempool(self):

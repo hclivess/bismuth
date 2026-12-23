@@ -15,7 +15,7 @@ from worker import worker
 # and the loop-timing (here) share ONE source of truth. Importing them -- rather than re-deriving the
 # threshold from a second counter -- is what keeps the faster cadence coupled to the redial-all bypass;
 # decoupling them on two different counters is precisely what regressed the reverted attempt.
-from peershandler import NORMAL_LOOP_SECONDS, RECOVERY_LOOP_SECONDS
+from peershandler import NORMAL_LOOP_SECONDS, RECOVERY_LOOP_SECONDS, p2p_thread_count
 
 
 class ConnectionManager (threading.Thread):
@@ -65,7 +65,7 @@ class ConnectionManager (threading.Thread):
                 if self._dials_out():
                     # regnet never tries to connect (unless the multi-node harness enables regnet_peering)
                     self.node.peers.client_loop(self.node, this_target=worker)
-                self.node.logger.app_log.warning(f"Status: Threads at {threading.active_count()} / {self.node.thread_limit}")
+                self.node.logger.app_log.warning(f"Status: Peer threads at {p2p_thread_count()} / {self.node.thread_limit}")
                 self.node.logger.app_log.info(f"Status: Syncing nodes: {self.node.syncing}")
                 self.node.logger.app_log.info(f"Status: Syncing nodes: {len(self.node.syncing)}/3")
 

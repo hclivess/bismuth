@@ -36,7 +36,6 @@ SCHEMA = {
     "mining_threads": ("mining_threads_conf", "str"),
     "diff_recalc": ("diff_recalc_conf", "int"),
     "mining_pool": ("pool_conf", "int"),
-    "pool_address": ("pool_address_conf", "str"),
     "opencl_hash_count": ("opencl_hash_count_conf", "int"),
     "opencl_timeout": ("opencl_timeout_conf", "int"),
     "opencl_thread_multiplier": ("opencl_thread_multiplier_conf", "int"),
@@ -50,6 +49,7 @@ SCHEMA = {
     "banlist": ("banlist", "list"),
     "nodes_ban_reset": ("nodes_ban_reset", "int"),
     "whitelist": ("whitelist", "str"),
+    "fork_signal": ("fork_signal_conf", "int"),
 }
 
 

@@ -2,6 +2,7 @@
 Common helpers for Bismuth - Optimized Version
 """
 import block_store
+import fork
 import base64
 import math
 import re
@@ -188,8 +189,7 @@ def most_common_dict(a_dict: dict):
     """Returns the most common value (mode) from a dict. Used by consensus.
 
     Must NOT be max(): the consensus height is the majority-agreed tip, so a single
-    peer reporting an inflated height cannot hijack it — and the height-lie ban in
-    peers_consensus.consensus_add relies on this being the mode, not the maximum.
+    peer reporting an inflated height cannot hijack it.
     """
     if not a_dict:
         raise ValueError("most_common_dict on empty dict")
@@ -271,15 +271,23 @@ def immature_coinbase(address, validate_height, store, maturity, app_log=None):
     return amounts.to_decimal(store.reward_units_since(address, cutoff))
 
 
+FREE_OPERATION_BYTES = 30      # post-fork: `operation` bytes above the legacy field size are charged like openfield
+
+
 def fee_calculate(openfield: str, operation: str = '', block: int = 0,
-                  base_fee=None) -> Decimal:
+                  base_fee=None, fork_height=None) -> Decimal:
     # base_fee: the post-fork DYNAMIC base fee (fee_dynamics); None -> the static BASE_FEE (pre-fork, and
-    # any caller that doesn't supply it). ``block`` is IGNORED (kept only so legacy positional callers such
-    # as balances.py keep working); the fee depends on the fields and base_fee alone. Consensus: the
-    # openfield is charged per CHARACTER and `operation` is free (only "token:issue" adds a surcharge) at
-    # every height — doc/18/doc/41 specify no operation byte fee, so none is charged.
+    # any caller that doesn't supply it). ``block`` is the height the tx is mined INTO; with ``fork_height``
+    # it selects the size charge. Consensus: pre-fork the openfield is charged per CHARACTER and `operation`
+    # (capped at 30 chars there) is free. Post-fork both are uncapped, so both are charged, in UTF-8 BYTES:
+    # the whole openfield plus the operation bytes above FREE_OPERATION_BYTES.
     base = BASE_FEE if base_fee is None else Decimal(base_fee)
-    fee = base + (Decimal(len(openfield)) / DECIMAL_HUNDRED_THOUSAND)
+    if fork.is_post_fork(fork_height, block):
+        size = len(openfield.encode("utf-8", "surrogatepass")) + max(
+            0, len(operation.encode("utf-8", "surrogatepass")) - FREE_OPERATION_BYTES)
+    else:
+        size = len(openfield)
+    fee = base + (Decimal(size) / DECIMAL_HUNDRED_THOUSAND)
 
     # Check operation first (faster than string.startswith)
     if operation == "token:issue":

@@ -30,7 +30,9 @@ Per transaction (inside `self.lock`):
    buffer + explicit-pubkey check (multisig: N-of-M over the frozen buffer, never the txid). This is
    only a pre-filter — the digester re-verifies and is authoritative;
 6. not already in mempool (`sig_check`) nor in the ledger (`BlockStore.signature_rows` over the `sig`
-   index);
+   index). Pre-fork the same *content* with another signature is refused too, because a signature can be
+   re-encoded (`tx_replay.py`, see [03](03-consensus-blocks-digest.md)). Post-fork the content txid does this,
+   and a tx too large for any block is refused (`block_limits.MAX_TX_BYTES`);
 7. balance: the confirmed balance (`BlockStore.balance`, O(1) from the `bal` index) minus this
    address's still-valid pending sends + fees; `amount <= confirmed balance` **and** `balance - fee >= 0`
    (fee via `essentials.fee_calculate(..., block=last_block)`; see fee note below);
@@ -42,19 +44,19 @@ Per transaction (inside `self.lock`):
 
 ## Fees (`essentials.fee_calculate`, `fee_dynamics.py`)
 
-`fee = base + len(openfield)/100000`, plus +1 BIS for an `alias=` openfield and +10 BIS for a
-`token:issue` operation, quantized to 8 dp. `base` is the static `BASE_FEE` pre-fork. Post-fork
+`fee = base + data/100000`, plus +1 BIS for an `alias=` openfield and +10 BIS for a
+`token:issue` operation, quantized to 8 dp. `data` is the character count of `openfield` pre-fork; post-fork it
+is the UTF-8 bytes of `openfield` plus the bytes of `operation` above 30. `base` is the static `BASE_FEE` pre-fork. Post-fork
 (`hf2`) the base becomes the **dynamic base
 fee** from `fee_dynamics.base_fee(BASE_FEE, recent_block_weights)`: a smooth, calculable, EIP-1559-style
 analogue of the LWMA difficulty. The congestion signal is per-block **WEIGHT**, not tx count — each
-block's load is `tx count + openfield_bytes // W_UNIT` (`W_UNIT=1000`), a gas/vbyte-style measure, so a
+block's load is `tx count + (operation + openfield bytes) // W_UNIT` (`W_UNIT=1000`), a gas/vbyte-style measure, so a
 block of large-openfield txs prices in its real footprint, not merely how many txs it holds. `base_fee`
 scales the base over a `WINDOW=20`-block demand window toward `TARGET_WEIGHT=30`, clamped to `[0.5×, 10×]`
 — it is deterministic and stateless (a pure function of recent block weights, no saved fee state across
 restarts). The weight window is read from the post-fork **block store (LMDB)**
-(`block_store.recent_block_weights`, computed once per block in `digest.py`). The
-mempool's own fee checks call `fee_calculate` with the static base today; the dynamic
-value is gated on the fork (set per block as `node.base_fee` in `digest.py`).
+(`block_store.recent_block_weights`, computed once per block in `digest.py`). The mempool charges the same
+rules for the block the tx would be mined into.
 
 ## Size tiers (`space_left_for_tx`, MB of valid txs)
 
@@ -72,8 +74,8 @@ Sybil-trivial). The earlier `amount > 5 BIS` / `config.mempool_allowed` tiers ar
 | 0.5–0.6 | fee ≥ 10 BIS (token-issue tier — the highest deterministic fee) |
 | ≥ 0.6 | nothing |
 
-`size_bypass=True` skips the gate (used for local wallet submissions via `mpinsert` and for rollback
-re-insertion). The hard protections — every tx pays a fee out of a *funded* balance, and total pool
+`size_bypass=True` skips the gate. Only the re-insertion of transactions from a rolled-back block uses it; every
+submission route (`mpinsert`, REST, the RPC adapters) goes through the gate. The hard protections — every tx pays a fee out of a *funded* balance, and total pool
 size is bounded — live in `merge()`; this routine only orders admission under congestion.
 
 ## Interaction with consensus

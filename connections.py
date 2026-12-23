@@ -17,40 +17,82 @@ Two implementations of :func:`receive` are defined depending on the platform:
 Both block (``setblocking(1)``) and raise on EOF / socket error. This module is
 imported very widely (the foundation of the legacy networking stack), so the
 framing and error behaviour here are kept byte-for-byte stable.
+
+Every message also has a TOTAL deadline (:func:`message_deadline`): a peer that
+stops reading, or that drips one byte per poll, would otherwise pin its handler
+thread forever.
 """
 import select
+import socket
 import json
 import platform
+import time
 
 # Logical timeout
 LTIMEOUT = 45
 # Fixed header length
 SLEN = 10
-# Upper bound on a single framed payload. A peer declares the payload length in
-# the 10-byte header before any bytes are read; without this cap a hostile (or
-# corrupt) header forces an arbitrarily large ``bytearray`` allocation on the
-# receiving node — a single-message memory-exhaustion DoS. 100 MB comfortably
-# exceeds any legitimate legacy message (largest is a block-sync segment batch).
+# Upper bound on a single framed payload. A peer declares the length in the 10-byte header before any bytes are
+# read. 100 MB comfortably exceeds any legitimate legacy message (largest is a block-sync segment batch).
 MAX_PAYLOAD = 100 * 1024 * 1024
+# Bound for everything that is not a batch of blocks or transactions: commands, heights, hashes, addresses.
+MAX_SMALL = 1024 * 1024
+CHUNK = 64 * 1024
 
 
-def _validate_data_len(data_len: int) -> None:
-    """Reject a framed payload length that is negative or exceeds ``MAX_PAYLOAD``."""
+# Slowest transfer rate a peer may sustain on one message, on top of a fixed grace period. Low enough for
+# Tor; high enough that holding a thread costs the peer real bandwidth.
+MIN_RATE = 16 * 1024
+SEND_GRACE = 60
+
+
+def message_deadline(size: int, grace: float) -> float:
+    """Total seconds one message of `size` bytes may take."""
+    return grace + size / MIN_RATE
+
+
+def _remaining(deadline: float, timeout: float) -> float:
+    """Seconds to wait for the next chunk: the per-chunk timeout, cut short by the message's deadline."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Peer too slow, message deadline exceeded")
+    return min(timeout, left)
+
+
+def _receive_grace(timeout: float) -> float:
+    return max(2 * timeout, 10)
+
+
+def _validate_data_len(data_len: int, max_len: int = MAX_PAYLOAD) -> None:
+    """Reject a framed payload length that is negative or exceeds ``max_len``."""
     if data_len < 0:
         raise ValueError(f"Invalid data length: {data_len}")
-    if data_len > MAX_PAYLOAD:
+    if data_len > max_len:
         raise ValueError(f"Data too large: {data_len} bytes")
 
 
 def send(sdef, data, slen: int = SLEN) -> None:
-    """Send JSON data with fixed-length header."""
-    sdef.setblocking(1)
+    """Send JSON data with fixed-length header. Raises TimeoutError when the peer does not take it in time."""
     # Serialize data once and encode
     json_data = json.dumps(data).encode("utf-8")
     # Create header with length
     header = str(len(json_data)).encode("utf-8").zfill(slen)
-    # Send header + data in one call
-    sdef.sendall(header + json_data)
+    # Send header + data in one call. A socket timeout bounds sendall() as a whole, not each segment.
+    sdef.settimeout(message_deadline(len(json_data), SEND_GRACE))
+    try:
+        sdef.sendall(header + json_data)
+    except TimeoutError:
+        # An unknown part of the frame went out, so the stream is unusable: make every later use fail at once.
+        try:
+            sdef.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        raise TimeoutError("Peer is not reading, send deadline exceeded") from None
+    finally:
+        try:
+            sdef.setblocking(1)
+        except OSError:
+            pass
 
 
 if "Linux" in platform.system():
@@ -60,7 +102,7 @@ if "Linux" in platform.system():
     READ_FLAGS = select.POLLIN | select.POLLPRI
 
 
-    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT):
+    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT, max_len: int = MAX_PAYLOAD):
         """Receive JSON data with fixed-length header using poll (Linux)."""
         poller = select.poll()
         poller.register(sdef, READ_OR_ERROR)
@@ -87,13 +129,14 @@ if "Linux" in platform.system():
                 # or a hostile peer dribbling it one byte at a time). Because the header is zero-padded,
                 # a short read parses via int() to a WRONG, smaller length and corrupts framing.
                 header = bytearray()
+                deadline = time.monotonic() + _receive_grace(timeout)
                 while len(header) < slen:
                     chunk = sdef.recv(slen - len(header))
                     if not chunk:
                         raise RuntimeError("Socket EOF")
                     header += chunk
                     if len(header) < slen:
-                        ready = poller.poll(timeout_ms)
+                        ready = poller.poll(_remaining(deadline, timeout) * 1000)
                         if not ready:
                             raise RuntimeError("Socket Timeout header")
                         fd, flag = ready[0]
@@ -102,19 +145,17 @@ if "Linux" in platform.system():
                         if not (flag & READ_FLAGS):
                             raise RuntimeError(f"Socket Unexpected Error: {flag}")
                 data_len = int(bytes(header))
-                # Bound the declared length before allocating (see MAX_PAYLOAD).
-                _validate_data_len(data_len)
+                _validate_data_len(data_len, max_len)
             else:
                 raise RuntimeError(f"Socket Unexpected Error: {flag}")
 
-            # Pre-allocate bytearray for better performance
-            result = bytearray(data_len)
-            view = memoryview(result)
-            bytes_recd = 0
+            # Grows with what arrives: the declared length alone must not cost us memory
+            result = bytearray()
+            deadline = time.monotonic() + message_deadline(data_len, _receive_grace(timeout))
 
             # Receive data in chunks
-            while bytes_recd < data_len:
-                ready = poller.poll(timeout_ms)
+            while len(result) < data_len:
+                ready = poller.poll(_remaining(deadline, timeout) * 1000)
                 if not ready:
                     raise RuntimeError("Socket Timeout2")
 
@@ -124,12 +165,10 @@ if "Linux" in platform.system():
                     raise RuntimeError("Socket POLLHUP2")
 
                 if flag & READ_FLAGS:
-                    # Receive directly into the buffer
-                    chunk_size = min(data_len - bytes_recd, 8192)  # Increased buffer size
-                    bytes_read = sdef.recv_into(view[bytes_recd:bytes_recd + chunk_size], chunk_size)
-                    if bytes_read == 0:
+                    chunk = sdef.recv(min(data_len - len(result), CHUNK))
+                    if not chunk:
                         raise RuntimeError("Socket EOF2")
-                    bytes_recd += bytes_read
+                    result += chunk
                 else:
                     raise RuntimeError(f"Socket Error {flag}")
 
@@ -146,7 +185,7 @@ if "Linux" in platform.system():
                 pass
 
 else:
-    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT):
+    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT, max_len: int = MAX_PAYLOAD):
         """Receive JSON data with fixed-length header using select (non-Linux)."""
         try:
             sdef.setblocking(1)
@@ -161,13 +200,14 @@ else:
                 # fragmented segment (or a byte-dribbling peer), and the zero-padded header would then
                 # parse to a wrong, smaller length and corrupt framing.
                 header = bytearray()
+                deadline = time.monotonic() + _receive_grace(timeout)
                 while len(header) < slen:
                     chunk = sdef.recv(slen - len(header))
                     if not chunk:
                         raise ConnectionError("Connection closed by remote host")
                     header += chunk
                     if len(header) < slen:
-                        ready = select.select([sdef], [], [sdef], timeout)
+                        ready = select.select([sdef], [], [sdef], _remaining(deadline, timeout))
                         if ready[2]:
                             raise ConnectionError("Socket in error state")
                         if not ready[0]:
@@ -178,29 +218,27 @@ else:
                 except ValueError:
                     raise ValueError(f"Invalid header received: {bytes(header)!r}")
 
-                _validate_data_len(data_len)
+                _validate_data_len(data_len, max_len)
             else:
                 return "*"  # Logical timeout
 
-            # Pre-allocate bytearray for better performance
-            result = bytearray(data_len)
-            view = memoryview(result)
-            bytes_recd = 0
+            # Grows with what arrives: the declared length alone must not cost us memory
+            result = bytearray()
+            deadline = time.monotonic() + message_deadline(data_len, _receive_grace(timeout))
 
             # Receive data in chunks
-            while bytes_recd < data_len:
-                ready = select.select([sdef], [], [sdef], timeout)
+            while len(result) < data_len:
+                ready = select.select([sdef], [], [sdef], _remaining(deadline, timeout))
                 if ready[2]:  # Error condition
-                    raise ConnectionError(f"Socket error while receiving (got {bytes_recd}/{data_len} bytes)")
+                    raise ConnectionError(f"Socket error while receiving (got {len(result)}/{data_len} bytes)")
 
                 if ready[0]:
-                    chunk_size = min(data_len - bytes_recd, 8192)
-                    bytes_read = sdef.recv_into(view[bytes_recd:bytes_recd + chunk_size], chunk_size)
-                    if bytes_read == 0:
-                        raise ConnectionError(f"Connection broken (got {bytes_recd}/{data_len} bytes)")
-                    bytes_recd += bytes_read
+                    chunk = sdef.recv(min(data_len - len(result), CHUNK))
+                    if not chunk:
+                        raise ConnectionError(f"Connection broken (got {len(result)}/{data_len} bytes)")
+                    result += chunk
                 else:
-                    raise TimeoutError(f"Timeout receiving data (got {bytes_recd}/{data_len} bytes)")
+                    raise TimeoutError(f"Timeout receiving data (got {len(result)}/{data_len} bytes)")
 
             # Decode and parse JSON
             try:

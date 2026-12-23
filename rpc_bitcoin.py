@@ -105,9 +105,15 @@ def _make_handler(node):
     def _tx_by_id(db, txid):
         """Resolve a tx by its canonical id (post-hf2 content txid via the txid index, else a >=4-char
         signature prefix) to its formatted dict, or None."""
-        t = txid[2:] if isinstance(txid, str) and txid.startswith("0x") else txid
-        row = api_common.find_tx_row(_ledger(), t, fh(), min_prefix=4)
+        row = api_common.find_tx_row(_ledger(), txid, fh(), min_prefix=4)
+        if row is None and isinstance(txid, str) and txid.startswith("0x"):   # a base64 id may start with "0x" too
+            row = api_common.find_tx_row(_ledger(), txid[2:], fh(), min_prefix=4)
         return essentials.format_raw_tx(row, fh()) if row is not None else None
+
+    def _host(peer):
+        """The host of a connection-pool entry ("host:port"); an IPv6 address without a port is left alone."""
+        host, _sep, port = str(peer).rpartition(":")
+        return host if host and port.isdigit() and ":" not in host else str(peer)
 
     def _base_fee():
         bf = getattr(node, "base_fee", None)
@@ -141,7 +147,7 @@ def _make_handler(node):
                                    "id": None})
             try:
                 req = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 return self._send({"result": None, "error": {"code": -32700, "message": "parse error"},
                                    "id": None})
             # JSON-RPC batch: an array of calls -> an array of responses (bitcoind supports this). An empty
@@ -308,9 +314,10 @@ def _make_handler(node):
             return {"time": row[0], "address": row[1], "recipient": row[2], "amount": str(row[3]),
                     "operation": row[6],
                     # exact 8-dp string (a Decimal is not JSON-serialisable: it crashed the reply), at the
-                    # node's live base fee like estimatesmartfee / mempoolminfee
-                    "fees": {"base": str(essentials.fee_calculate(str(row[7]), str(row[6]),
-                                                                  base_fee=getattr(node, "base_fee", None)))}}
+                    # node's live base fee like estimatesmartfee / mempoolminfee, for the next block
+                    "fees": {"base": str(essentials.fee_calculate(
+                        str(row[7]), str(row[6]), block=int(getattr(node, "last_block", 0) or 0) + 1,
+                        base_fee=getattr(node, "base_fee", None), fork_height=getattr(node, "fork_height", None)))}}
 
         # ---- mining ----
         def rpc_getmininginfo(self, db, p):
@@ -344,9 +351,11 @@ def _make_handler(node):
             self._guard(api_common.check_block_submit)
             from digest import digest_block
             try:
-                digest_block(node, segments, None, peer_ip, db)
+                block_hash = digest_block(node, segments, None, peer_ip, db)
             except ValueError as e:
                 return str(e)   # bitcoind returns a reject-reason string (or null on accept)
+            if block_hash is None:      # digest_block skips when another digest holds the lock
+                return "node is digesting another block; retry"
             return None
 
         # ---- network ----
@@ -363,7 +372,7 @@ def _make_handler(node):
             out = []
             for ip in pool:
                 out.append({"addr": ip, "inbound": False,
-                            "startingheight": int(opinions.get(ip, 0) or 0),
+                            "startingheight": int(opinions.get(_host(ip), 0) or 0),
                             "subver": "/Bismuth/"})
             return out
 
@@ -377,7 +386,7 @@ def _make_handler(node):
 
         def rpc_getaddednodeinfo(self, db, p):
             known = list((getattr(node.peers, "peer_dict", {}) or {}).keys())
-            connected = set(getattr(node.peers, "connection_pool", []) or [])
+            connected = {_host(ip) for ip in (getattr(node.peers, "connection_pool", []) or [])}
             return [{"addednode": ip, "connected": ip in connected} for ip in known]
 
         # ---- raw tx ----
@@ -409,7 +418,7 @@ def _make_handler(node):
             peer_ip = self._peer_ip()
             self._guard(api_common.check_tx_submit)    # same 'mpinsert' access gate as the socket path
             txs = [[str(f) for f in tx]]
-            result = mp.MEMPOOL.merge(txs, peer_ip, db, True, True)
+            result = mp.MEMPOOL.merge(txs, peer_ip, db, False, True)
             joined = " ".join(str(x) for x in (result or []))
             if "Success" not in joined:
                 raise _RpcError(-26, "tx rejected: %s" % joined)
@@ -455,7 +464,9 @@ def _make_handler(node):
             address = p[0]
             return str(db.store.balance(address))
 
-        rpc_getreceivedbyaddress = rpc_getbalance
+        def rpc_getreceivedbyaddress(self, db, p):
+            credit, rewards, _debit, _fees = db.store.balance_parts(p[0])
+            return amounts.from_units(credit + rewards)
 
         def rpc_getbalances(self, db, p):
             address = p[0]

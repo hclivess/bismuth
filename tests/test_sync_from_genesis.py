@@ -7,7 +7,7 @@ Two layers:
     a checkpoint height; B starts at GENESIS and catches A's chain over REST with a checkpoint
     + assume_valid_height set, so it skips per-item validation below the horizon and must
     reproduce the canonical block hash at the checkpoint. Positive: B reaches A's tip and logs
-    "checkpoint OK". Negative: a WRONG checkpoint hash halts B at the checkpoint height.
+    "checkpoint OK". Negative: a WRONG checkpoint hash keeps B below the checkpoint height.
 
 Run hermetic: python3 -m pytest tests/test_sync_from_genesis.py -v
 Run E2E too:  BISMUTH_RUN_TWONODE=1 python3 -m pytest tests/test_sync_from_genesis.py -v -s
@@ -161,7 +161,7 @@ def _tail(path, n=40):
                     reason="heavy two-node harness; run explicitly with BISMUTH_RUN_TWONODE=1")
 def test_from_genesis_checkpoint_sync(tmp_path):
     """B and C both start at genesis and catch A's chain over REST. B has the CORRECT checkpoint
-    (reaches A's tip, logs 'checkpoint OK'); C has a WRONG checkpoint (halts at the checkpoint)."""
+    (reaches A's tip, logs 'checkpoint OK'); C has a WRONG checkpoint (never gets past it)."""
     if not os.path.exists(os.path.join(ROOT, "config_custom.toml")):
         shutil.copy(os.path.join(ROOT, "tests/config_custom.toml"), os.path.join(ROOT, "config_custom.toml"))
     H_CP = 8                                                    # pre-fork checkpoint height
@@ -174,7 +174,11 @@ def test_from_genesis_checkpoint_sync(tmp_path):
         assert _await(lambda: _port_open(4060), 90), "A socket never opened\n" + _tail(os.path.join(dir_a, "node.log"))
         assert _await(lambda: _tip(4061) >= 1, 90), "A REST never came up\n" + _tail(os.path.join(dir_a, "node.log"))
         from _lite_client import LiteClient
-        LiteClient(os.path.join(ROOT, "wallet.der"), port=4060).mine(16)
+        miner = LiteClient(os.path.join(ROOT, "wallet.der"), port=4060)
+        for _ in range(10):                                     # one command may stop early on a loaded machine
+            miner.mine(max(1, 16 - _tip(4061)))
+            if _tip(4061) >= 16:
+                break
         a_tip = _tip(4061)
         assert a_tip >= H_CP + 4, "A only reached %s" % a_tip
         cp_hash = _block_hash_at(os.path.join(dir_a, "regmode.db"), H_CP)

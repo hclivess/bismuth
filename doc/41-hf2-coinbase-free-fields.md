@@ -16,10 +16,8 @@ Gated on `node.fork_height` (folds into the single hf2 fork — no new signal). 
 > Validated on live regnet: test_hf2_fork_transition, test_regnet_dual_pow,
 > test_fork_wiring, test_pool_integration.
 >
-> **Follow-up (NOT in this change):** the GPU miner HOST drivers. `gpuminer/optihash.py` (CUDA, pool
-> miner) submits a BARE nonce and the pool builds the coinbase — already doc/41-compatible; it only needs
-> the background agent's blake2b-Heavy3 `new_pow` port. `gpuminer/opencl_alt/miner.py` (solo miner) builds
-> its OWN coinbase, so it needs the doc/41 construction — but it cannot be GPU-tested in CI.
+> **GPU miners:** the host drivers and kernels in `gpuminer/` are ported (blake2b, the 64-hex work hash, the
+> coinbase layout above for solo mining); they still need a run on real GPUs.
 
 ## Goal
 
@@ -122,6 +120,16 @@ This is what makes [doc/31](31-accuser.md)'s equivocation proof non-forgeable po
 has no signature to bind (this doc removed it), so the binding admission moves to this separate,
 optional, key-attributable attestation — which exists *because* doc/41 freed the openfield. Unstaked
 PoW miners attach nothing. (Design only; gated on hf2 + a staking module, neither active yet.)
+
+## Block limits and the work commitment
+
+"Uncapped" is per field. The block as a whole is bounded (`block_limits.py`, consensus, post-fork): at most
+**5,000** transactions and **2,000,000** bytes, counted as the UTF-8 length of every field plus 32 bytes per
+transaction. The coinbase and its free fields count too. The mempool refuses a transaction that could never
+fit in a block.
+
+The nonce is the whole signature slot and is never shortened. The proof of work covers the complete block
+except that slot, including the coinbase free fields ([21](21-mining.md), "What the work covers").
 
 ## Safety / invariants
 

@@ -6,8 +6,8 @@ Review-2 pool fixes (hermetic; reuses the optipoolware fixture from test_pool_sh
 * miner-reported rate/workers are coerced to finite numbers and names bounded (a "nan" rate broke the
   dashboard's /api/stats; unbounded names bloated the store).
 * the share-reuse guard is keyed on (work hash, nonce).
-* mark_paid only flags the shares in the payout's snapshot (a share recorded mid-payout stays unpaid).
-* a payout whose amount does not cover the fee is deferred, not sent negative / written off.
+* distribute only uses up the shares in the payout's snapshot (a share recorded mid-payout stays unpaid).
+* a payout whose amount does not cover the fee stays owed, not sent negative / written off.
 * the share endpoint refuses oversized bodies.
 """
 import http.client
@@ -15,7 +15,7 @@ import threading
 
 import pytest
 
-from test_pool_share_validation import MINER, TIP, _share, pool  # noqa: F401  (fixture)
+from test_pool_share_validation import MINER, TIP, _share, pool, set_job  # noqa: F401  (fixture)
 import mining_heavy3 as mh
 
 
@@ -30,19 +30,15 @@ def test_new_time_defined_and_worker_uses_tip_block_timestamp(pool, monkeypatch)
         if path == "/status":
             return {"last_block_hash": TIP, "server_timestamp": "1800000000.00", "blocks": 7}
         if path == "/difficulty":
-            return {"difficulty": 100.5}
+            return {"difficulty": 100.5, "block_height": 7}
         if path == "/block/height/7":
             return {"transactions": [{"timestamp": "1.00"}, {"timestamp": "1700000000.50"}]}
+        if path == "/fork":
+            return {"fork_height": None}
         return {}
     monkeypatch.setattr(pool, "_node_get", fake_get)
-    calls = []
-    def one_tick(_s):
-        if calls:
-            raise SystemExit
-        calls.append(1)
-    monkeypatch.setattr(pool.time, "sleep", one_tick)
-    with pytest.raises(SystemExit):
-        pool.worker(0)
+    pool.new_hash = None
+    assert pool.refresh() is True
     assert pool.new_time == 1700000000.5 and pool.new_hash == TIP and pool.new_diff == 100
     float('%.2f' % 1.0) - pool.new_time     # paydb's arithmetic no longer raises
 
@@ -61,12 +57,12 @@ def test_share_guard_keyed_on_work_hash(pool):
     assert pool.process_share(MINER, _share(n))["accepted"] is True
     assert pool.process_share(MINER, _share(n))["duplicate"] is True
     # a new tip: the same nonce string is a different PoW and must be judged on its own merit (not a dup)
-    pool.new_hash = hashlib.sha224(b"next-tip").hexdigest()
+    set_job(pool, hashlib.sha224(b"next-tip").hexdigest())
     res = pool.process_share(MINER, _share(n, pool.new_hash))
     assert res["duplicate"] is False
 
 
-def test_mark_paid_respects_snapshot(pool):
+def test_distribute_respects_snapshot(pool):
     st = pool.get_store()
     rec = {"address": MINER, "shares": 1, "timestamp": "1.00", "paid": "0",
            "rate": "0", "name": "w", "workers": "1", "subname": "w1"}
@@ -74,7 +70,7 @@ def test_mark_paid_respects_snapshot(pool):
     unpaid, seq = st.unpaid_snapshot()
     assert len(unpaid) == 1
     st.add_share(rec)                              # recorded while the payout runs
-    st.mark_paid(MINER, upto=seq)
+    st.distribute({MINER: 5}, [MINER], 1, seq)
     assert len(st.unpaid()) == 1
 
 
@@ -82,15 +78,17 @@ def test_payout_below_fee_deferred(pool, monkeypatch):
     def fake_get(path, timeout=10):
         if path == "/fee":
             return {"base_fee": 0.01}
+        if path == "/fork":
+            return {"tip": 100, "fork_height": None}
         if path.startswith("/address/"):
-            return {"transactions": [{"reward": "0.005", "timestamp": "9999999999"}]}
+            return {"transactions": [{"reward": "0.005", "timestamp": "9999999999", "block_height": 50}]}
         return {}
     monkeypatch.setattr(pool, "_node_get", fake_get)
     pool.get_store().add_share({"address": MINER, "shares": 1, "timestamp": "1.00", "paid": "0",
                                 "rate": "0", "name": "w", "workers": "1", "subname": "w1"})
     pool.payout(0.00000001, 0, 0)
     assert not [b for p, b in pool._posted if p == "/transaction"]
-    assert len(pool.get_store().unpaid()) == 1
+    assert pool.get_store().owed() == {MINER: 500_000} and not pool.get_store().unpaid()
 
 
 def test_share_endpoint_refuses_oversized_body(pool):

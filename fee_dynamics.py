@@ -7,7 +7,7 @@ with recent block CONGESTION over a window and is clamped, so it rises gently un
 the chain is idle — and you can predict the next block's fee from the recent chain, no surprise spikes.
 
 CONGESTION = WEIGHT, not just count. The signal the digester averages is per-block WEIGHT
-(``block_store.BlockStore.recent_block_weights`` = tx count + openfield-bytes // W_UNIT), a gas/vbyte-style
+(``block_store.BlockStore.recent_block_weights`` = tx count + operation and openfield bytes // W_UNIT), a gas/vbyte-style
 measure, so a block of large data-carrying txs registers as more congested than the same number of tiny
 transfers — the fee reflects how FULL blocks are, not merely how many txs they hold. (``base_fee`` is
 generic over any per-block load list.)
@@ -29,7 +29,7 @@ from quantizer import quantize_eight
 
 WINDOW = 20                       # blocks of recent congestion to average
 TARGET_TXS = 30                   # count-only target (legacy signal): txs/block at the comfortable load
-W_UNIT = 1000                     # bytes of openfield per 1 weight unit (the gas/vbyte granularity)
+W_UNIT = 1000                     # bytes of operation + openfield per 1 weight unit (the gas/vbyte granularity)
 TARGET_WEIGHT = 30                # WEIGHT/block at the comfortable load (== TARGET_TXS for all-tiny blocks,
 #                                   so the baseline is unchanged; large txs add weight above it)
 MIN_MULT = Decimal("0.5")         # base fee floor multiplier (cheaper when idle)

@@ -185,11 +185,12 @@ def test_postfork_debit_sum_uses_canonical_address():
     class N:
         base_fee = None
         last_block = 0
+        is_mainnet = False
     proc = digest.BlockProcessor(N(), None, "t")
     R = "a" * 56
     conv = [("1700000000.00", R, OTHER, "5.00000000", "s", "p", "", ""),
             ("1700000000.00", "c" * 56, "c" * 56, "0.00000000", "n", "", "", "")]
-    debit, fees = proc._calculate_address_totals(conv, R, "", "", post_fork=True)
+    debit, fees = proc._block_address_totals(conv, 10, post_fork=True)[R]
     assert debit == Decimal("5") and fees == Decimal("0.01")
 
 

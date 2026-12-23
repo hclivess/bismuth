@@ -51,19 +51,38 @@ No pre-built file, no doubled ledger, never stale:
 ## Fetching (`bootstrap_p2p`, in `chain_ops.bootstrap`)
 
 On a fresh install (no `data.mdb`), unless `sync_from_genesis` is set: ask each candidate peer's
-`/api/snapshot/info`, pick the **highest height**, stream `/api/snapshot` into
+`/api/snapshot/info`, try them from the **highest height** down (a few at most), stream `/api/snapshot` into
 `<ledger env>.snapshot`, verify it, and move it into place as the ledger env. On any failure/mismatch the
-download is discarded and the node seeds genesis and syncs from peers instead. Candidates come from `bootstrap_p2p_peers` (`["host:rest_port", …]`) or, failing that, the
+download is discarded; when no source is left the node seeds genesis and syncs from peers instead. Candidates come from `bootstrap_p2p_peers` (`["host:rest_port", …]`) or, failing that, the
 known peers paired with this node's REST port.
 
-Verification (`_verify_db_snapshot`) reopens the streamed env and fast-rejects it unless its tip height and
-tip block hash match the advertised **tip_hash**, before the digester's full forward re-validation.
+Verification (`_verify_db_snapshot`) runs before the env is moved into place, in a child process, because a
+malformed env can crash liblmdb:
+
+1. the tip height and tip hash match what the peer advertised;
+2. other peers are asked for their hash 60 blocks below the snapshot tip. The snapshot is refused when they
+   contradict it, and also when fewer than two confirm it, unless the operator named the source in
+   `bootstrap_p2p_peers`;
+3. `prove_snapshot` re-hashes every block from genesis and compares the hardcoded checkpoints, holds the fee and
+   reward columns to the consensus formulas, checks the hash and public-key indexes, and derives the hf2 lock-in
+   from the chain itself;
+4. on mainnet, every block above the last checkpoint must also have the difficulty the rules give (recomputed from
+   the hardcoded `mainnet_history.CHECKPOINT_DIFFICULTY`), the proof of work for it, a newer timestamp than its
+   parent, and valid signatures. This is a few milliseconds a block;
+5. every derived index, balances included, is rebuilt from the proven blocks. None is taken from the peer.
+
+The download itself is bounded in size, disk space and time.
 
 ## Trust
 
-The source is **untrusted-safe**. The advertised hash catches a corrupt or forged image, and the snapshot is
-only a *starting point* — the digester re-validates every block (PoW, signatures, balances, hash linkage) as
-the node syncs forward from the snapshot height. A malicious peer can at worst waste a download.
+Up to the last hardcoded checkpoint the peer is not trusted at all: the block hashes commit the whole history.
+
+Between the last checkpoint and the snapshot tip a forged chain needs as much work as the real one, and every
+payment in it a real signature. Overspends and repeated transactions are **not** looked for there, and which of two
+worked chains is the network's rests on the other peers confirming the near-tip hash. A node that must not rely on
+that uses `sync_from_genesis` ([30](30-genesis-sync-exceptions.md)), which validates every block above the trusted
+prefix in full. New blocks after the snapshot tip are always fully
+validated.
 
 ## Config
 
@@ -95,4 +114,5 @@ built block by block from genesis or itself installed from a complete snapshot.
 Composes with a future **rolling** node (serves recent ranges; bootstraps its window from peers).
 
 Tests: `tests/test_snapshot_db_direct.py` (on-demand stream, fetch + tip verification, tamper rejection,
-highest-height selection).
+highest-height selection), `tests/test_snapshot_verify.py` (what must be proven) and
+`tests/test_review3_network.py` (blocks above the last checkpoint).

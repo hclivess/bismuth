@@ -160,6 +160,7 @@ if [[ $DEPS_ONLY -eq 1 ]]; then log "deps-only: done."; exit 0; fi
 # ---- 4. config + runtime dirs ---------------------------------------------
 cd "$REPO_DIR"
 mkdir -p static
+[[ "$RUN_USER" != "root" ]] && chown "$RUN_USER" static   # the service writes its ledger here
 # config.toml is the node's live config (gitignored). A pre-TOML config.txt is migrated by the node itself
 # on first start (verified identical, kept as config.txt.migrated); otherwise start from the template.
 if [[ -f config.toml ]]; then
@@ -178,7 +179,9 @@ fi
 LEDGER_DIR="static/blockstore-ledger.db"
 [[ -n "$NODE_ARGS" ]] && LEDGER_DIR="static/blockstore-regmode.db"
 if [[ -f "$LEDGER_DIR/data.mdb" ]]; then
-  SCHEMA_STATE="$("$PYTHON" - "$LEDGER_DIR" <<'PYSCHEMA' 2>/dev/null || echo "unreadable"
+  AS_USER=()                                  # opening the store creates its lock file: not as root
+  [[ "$RUN_USER" != "root" ]] && AS_USER=(runuser -u "$RUN_USER" --)
+  SCHEMA_STATE="$("${AS_USER[@]}" "$PYTHON" - "$LEDGER_DIR" <<'PYSCHEMA' 2>/dev/null || echo "unreadable"
 import sys
 import block_store
 s = block_store.BlockStore(sys.argv[1], readonly=True)

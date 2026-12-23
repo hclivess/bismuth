@@ -15,6 +15,7 @@ import random
 import sys
 import threading
 import types
+from decimal import Decimal
 from hashlib import blake2b, sha224
 
 import pytest
@@ -133,6 +134,36 @@ def test_diffme_known_vector(heavy_state):
     assert max(got) >= 8
 
 
+def _reference_threshold(diff0, ts, parent_ts):
+    """check_block's requirement as it was spelled out before mining_heavy3.required_difficulty existed."""
+    from quantizer import quantize_ten
+    if Decimal(ts) <= parent_ts + 180:
+        return int(diff0)
+    gap = Decimal(ts) - parent_ts
+    dropped = quantize_ten(diff0) + quantize_ten(1) - quantize_ten(gap / Decimal(180))
+    if Decimal(ts) > parent_ts + 360:
+        dropped = quantize_ten(diff0) - quantize_ten(1) - quantize_ten(10 * (gap - 360) / Decimal(180))
+    return min(int(diff0), int(max(dropped, 50)))
+
+
+@pytest.mark.parametrize("diff0", [49, 50.5, 60, 99.9999999, 111.25])
+def test_required_difficulty_is_what_check_block_accepts(heavy_state, monkeypatch, capsys, diff0):
+    """The external miners (pool/) use required_difficulty; consensus must accept exactly from there on."""
+    mh.is_regnet = False
+    parent = Decimal("1700000000.10")
+    for gap in ("0.01", "180", "180.01", "359.99", "360", "360.01", "361", "500.5", "1500", "86400"):
+        ts = parent + Decimal(gap)
+        need = mh.required_difficulty(diff0, str(ts), str(parent))
+        assert need == _reference_threshold(diff0, str(ts), parent)
+        for got in (need - 1, need):
+            monkeypatch.setattr(mh, "diffme_heavy3", lambda *a, **k: got)
+            if got < need:
+                with pytest.raises(ValueError):
+                    mh.check_block(5, "a", "b", "c", diff0, str(ts), ts, parent)
+            else:
+                assert mh.check_block(5, "a", "b", "c", diff0, str(ts), ts, parent) == diff0
+
+
 # ---------------------------------------------------------------- miner.mine_nonce win condition
 
 class _Log:
@@ -155,6 +186,12 @@ def _fake_node(blockhash, regnet_mode, fork_height=None):
     return n
 
 
+def _work(blockhash, template):
+    """The hash the PoW covers: the parent hash pre-fork, the whole block post-fork."""
+    import bismuth_serialize
+    return blockhash if template is None else bismuth_serialize.mining_hash_v2(template, blockhash)
+
+
 @pytest.fixture
 def miner_mod(heavy_state, monkeypatch):
     _use_regnet_anneal()        # both the pre-filter (node.heavy False) and diffme use the fake anneal
@@ -171,9 +208,9 @@ def test_mine_nonce_regnet_result_meets_check_block(miner_mod, fork_height):
     for _ in range(5):
         found = miner_mod.mine_nonce(node, None)
         assert found is not None
-        blockhash, mined = found
+        blockhash, mined, template = found
         assert blockhash == bh
-        assert mh.diffme_heavy3(ADDR, mined, bh, new_pow=new_pow) >= regnet.REGNET_DIFF - 8
+        assert mh.diffme_heavy3(ADDR, mined, _work(bh, template), new_pow=new_pow, pattern=bh) >= regnet.REGNET_DIFF - 8
 
 
 @pytest.mark.parametrize("fork_height", [None, 0])
@@ -189,7 +226,7 @@ def test_mine_nonce_mainnet_requires_full_difficulty(miner_mod, monkeypatch, for
     for _ in range(3):
         found = miner_mod.mine_nonce(node, None)
         assert found is not None
-        assert mh.diffme_heavy3(ADDR, found[1], bh, new_pow=new_pow) >= 24
+        assert mh.diffme_heavy3(ADDR, found[1], _work(bh, found[2]), new_pow=new_pow, pattern=bh) >= 24
     # and the gate matters: the pre-filter alone accepts nonces that check_block would reject
     weak = 0
     for i in range(3000):

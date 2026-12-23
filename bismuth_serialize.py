@@ -150,9 +150,8 @@ def _v2_tx_bytes(tx, is_coinbase=False) -> bytes:
     hf2 §2.C / doc/41 COINBASE: the last tx (``is_coinbase``) is PoW-authorized, never signed, so its
     signature + public_key wire slots are repurposed as the MINING HEADER and committed here — slot[4] =
     PoW nonce, slot[5] = mining commitment (the optional "hf2" fork-readiness vote, doc/41). Both are
-    u8-length-prefixed and committed to the block hash, so a relayer cannot alter them without changing the
-    hash. (The PoW itself binds only the miner address, nonce and previous hash — NOT the commitment or the
-    free fields — so they are integrity-protected by the hash, not "unforgeable" by the PoW.) This frees operation+openfield to be free-form, optional, uncapped miner data (omit-when-empty via
+    u8-length-prefixed and committed to the block hash. The PoW is computed over mining_hash_v2, which commits
+    to everything here but the nonce, so none of it can be altered without redoing the work. This frees operation+openfield to be free-form, optional, uncapped miner data (omit-when-empty via
     _v2_opof). (Pre-fork uses the frozen legacy block_hash, so this only affects post-fork.)"""
     head = (_v2_ts_cs(tx[0]).to_bytes(8, "little")
             + _v2_units(tx[3]).to_bytes(8, "little")
@@ -176,6 +175,32 @@ def _v2_tx_bytes(tx, is_coinbase=False) -> bytes:
     return head + mid + _v2_opof(tx[6], tx[7])           # doc/41: omit-when-empty operation + openfield
 
 
+def _block_preimage_v2(transaction_list_converted, previous_hash: str) -> bytes:
+    n = len(transaction_list_converted)
+    pre = n.to_bytes(4, "little") + b"".join(
+        _v2_tx_bytes(tx, is_coinbase=(i == n - 1)) for i, tx in enumerate(transaction_list_converted))
+    prev = str(previous_hash)
+    if len(prev) == 64:
+        try:
+            return pre + bytes.fromhex(prev)
+        except ValueError:
+            pass
+    return pre + prev.encode("utf-8")              # pre-fork 56-hex parent at the boundary
+
+
+def mining_hash_v2(transaction_list_converted, previous_hash: str) -> str:
+    """What the post-fork Heavy3 PoW is computed over IN PLACE of the previous block hash: a commitment to the
+    previous hash and the WHOLE block except the nonce itself (the coinbase signature slot, blanked here). So
+    a proof of work is valid for exactly one block content: swapping, adding or reordering transactions, or
+    changing the timestamp, the miner address or the coinbase fields, needs new work. (Pre-fork the PoW binds
+    only miner address + nonce + previous hash.) 64 lowercase hex; the ``person`` tag keeps it disjoint from
+    block_hash_v2. The coinbase slot is ignored on input, so miners may pass any placeholder nonce."""
+    *txs, coinbase = [tuple(tx) for tx in transaction_list_converted]
+    blanked = coinbase[:4] + ("",) + coinbase[5:]
+    return hashlib.blake2b(_block_preimage_v2(txs + [blanked], previous_hash),
+                           digest_size=32, person=b"bis-hf2-pow").hexdigest()
+
+
 def block_hash_v2(transaction_list_converted, previous_hash: str) -> str:
     """Post-hf2 block hash (doc/29 §2.B): blake2b-256 over a canonical BINARY per-tx encoding with native
     integer amount + integer timestamp, replacing sha224(str(8-tuples)+prev). Deterministic and stronger
@@ -184,19 +209,8 @@ def block_hash_v2(transaction_list_converted, previous_hash: str) -> str:
     the last pre-fork 56-hex sha224 hash -> encoded as UTF-8 (one-time boundary case).
     The LAST tx is the coinbase (doc/41): its signature + public_key slots carry the mining header (nonce,
     commitment) and ARE hashed, u8-length-prefixed (see _v2_tx_bytes)."""
-    n = len(transaction_list_converted)
-    pre = n.to_bytes(4, "little")
-    for i, tx in enumerate(transaction_list_converted):
-        pre += _v2_tx_bytes(tx, is_coinbase=(i == n - 1))
-    prev = str(previous_hash)
-    if len(prev) == 64:
-        try:
-            prev_b = bytes.fromhex(prev)
-        except ValueError:
-            prev_b = prev.encode("utf-8")
-    else:
-        prev_b = prev.encode("utf-8")              # pre-fork 56-hex parent at the boundary
-    return hashlib.blake2b(pre + prev_b, digest_size=32).hexdigest()
+    return hashlib.blake2b(_block_preimage_v2(transaction_list_converted, previous_hash),
+                           digest_size=32).hexdigest()
 
 
 # --- fork-aware dispatchers: legacy below fork_height (byte-identical), v2 at/after (doc/29 §4) ---------

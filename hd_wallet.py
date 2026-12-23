@@ -26,6 +26,7 @@ and is NOT an official SLIP-44 assignment — it only namespaces accounts within
 """
 import hashlib
 import hmac
+import unicodedata
 from base64 import b64encode
 
 from coincurve import PrivateKey
@@ -40,6 +41,14 @@ _N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141   # secp
 HARDENED = 0x80000000
 DEFAULT_COIN_TYPE = 0                                                    # app-local; not official SLIP-44
 _SEED_DOMAIN = b"Bismuth seed"
+
+# Passphrase -> seed derivations. A version is part of the backup: another version gives other addresses, so
+# each one is FROZEN (golden vectors in tests/test_review3_api_wallet.py) and a stronger one gets a new number.
+KDF_PBKDF2 = 1            # PBKDF2-HMAC-SHA512, 2048 iterations unless given: every wallet made before v2
+KDF_SCRYPT = 2            # scrypt, 128 MB per guess
+KDF_LATEST = KDF_SCRYPT   # what new_from_passphrase uses
+_V1_ITERATIONS = 2048
+_V2_SCRYPT = {"n": 2 ** 17, "r": 8, "p": 4, "maxmem": 2 ** 28, "dklen": 64}
 
 
 class InvalidKeyError(ValueError):
@@ -136,12 +145,35 @@ class HDWallet:
         self.subtype = subtype
 
     @classmethod
-    def from_passphrase(cls, passphrase: str, salt: str = "bismuth", iterations: int = 2048, **kw) -> "HDWallet":
-        """Stretch a raw human passphrase into a 64-byte seed (a brain-wallet; PBKDF2-HMAC-SHA512). This is
-        NOT BIP39 — for the standard 12/24-word mnemonic backup use ``from_mnemonic``/``new_mnemonic``."""
-        seed = hashlib.pbkdf2_hmac("sha512", passphrase.encode("utf-8"),
-                                   ("bismuth-hd:" + salt).encode("utf-8"), iterations, dklen=64)
+    def from_passphrase(cls, passphrase: str, salt: str = "bismuth", iterations: int = None,
+                        version: int = KDF_PBKDF2, **kw) -> "HDWallet":
+        """Stretch a raw human passphrase into a 64-byte seed (a brain-wallet). This is NOT BIP39 — for the
+        standard 12/24-word mnemonic backup use ``from_mnemonic``/``new_mnemonic``.
+
+        ``version`` picks the derivation. The default stays 1, so an existing passphrase keeps opening the
+        wallet it always opened; a wallet made by ``new_from_passphrase`` is restored with its version."""
+        if version == KDF_PBKDF2:
+            seed = hashlib.pbkdf2_hmac("sha512", passphrase.encode("utf-8"),
+                                       ("bismuth-hd:" + salt).encode("utf-8"),
+                                       _V1_ITERATIONS if iterations is None else iterations, dklen=64)
+        elif version == KDF_SCRYPT:
+            if iterations is not None:
+                raise ValueError("iterations applies to KDF version 1 only")
+            if not passphrase:
+                raise ValueError("empty passphrase")
+            # NFKD like BIP39: the same passphrase typed on another system must give the same bytes
+            seed = hashlib.scrypt(unicodedata.normalize("NFKD", passphrase).encode("utf-8"),
+                                  salt=("bismuth-hd-v2:" + unicodedata.normalize("NFKD", salt)).encode("utf-8"),
+                                  **_V2_SCRYPT)
+        else:
+            raise ValueError("unknown passphrase KDF version: %r" % (version,))
         return cls(seed, **kw)
+
+    @classmethod
+    def new_from_passphrase(cls, passphrase: str, salt: str = "bismuth", **kw):
+        """A NEW passphrase wallet on the strongest derivation: ``(version, wallet)``. Back up the version
+        (and a custom salt) with the passphrase: ``from_passphrase(p, salt, version=version)`` restores it."""
+        return KDF_LATEST, cls.from_passphrase(passphrase, salt, version=KDF_LATEST, **kw)
 
     @classmethod
     def from_mnemonic(cls, mnemonic: str, passphrase: str = "", **kw) -> "HDWallet":

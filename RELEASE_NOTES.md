@@ -39,11 +39,36 @@ regnet test harness can no longer inherit an operator's `api_sync`. Validated on
 (identical tip hash); 8,321 of 8,337 balances match a reference node exactly (7 malformed early-chain
 addresses are not queryable there; 9 dormant addresses carry historical manual corrections).
 
+**4.7.0.2** — security release, upgrade recommended.
+
+- **Pre-fork exploit fixes** ✅ — a sender address padded beyond 56 characters is now debited like the address it
+  is stored as, and a confirmed payment can no longer be repeated with a re-encoded signature. These reject
+  blocks an older node would accept, but only blocks that use one of the two holes.
+- **Work over the whole block** 🕒 — after hf2 the proof of work covers every transaction, the timestamp and the
+  miner address, not only the previous hash. The pattern to match stays the previous hash. Miners and pools must run this version before they signal hf2.
+- **Block limits and data fee** 🕒 — after hf2 a block holds at most 5,000 transactions and 2,000,000 bytes, and
+  `operation` above 30 bytes is charged like `openfield`.
+- **Pool** ✅ — builds its own block templates, counts each reward once, and after hf2 pays only matured rewards.
+  `/work` changed: upgrade pool and miners together.
+- **GPU miners** — the CUDA and OpenCL kernels compute both the current and the post-fork work. They are checked
+  against the node's verifier on a CPU; test them on your own card before signalling hf2.
+- **API and wallet** ✅ — `api_getconfig` returns public options only, no submission route bypasses the mempool
+  size limit, `/api/proxy` has stricter target checks, and encrypted wallets use scrypt.
+
+- **Snapshots** ✅ — a downloaded ledger is proven before use: every block is re-hashed from genesis against the
+  checkpoints, fees and rewards are recomputed, balances are rebuilt, and two other peers must confirm the tip.
+  Above the last checkpoint proof of work, difficulty and signatures are checked too.
+- **Sync from genesis** ✅ — the early mainnet rules (rewards, fees, block order) are now reproduced exactly, and a
+  checkpoint mismatch bans the peer and repairs the local chain instead of stopping the sync for good.
+- **Networking and storage** ✅ — connections have a handshake gate and read deadlines, a full LMDB map grows instead of
+  failing the commit, peers that leave no longer count toward consensus, and one peer lying about its
+  height can no longer stop the sync.
+
 **Upgrading an existing node** (block store from 4.6.x):
 
 ```bash
 sudo systemctl stop bismuth-node
-git pull && git checkout v4.7.0.0
+git pull
 python3 scripts/upgrade_ledger.py static/blockstore-ledger.db --anchor http://<a synced REST node>:5659
 sudo systemctl start bismuth-node
 ```

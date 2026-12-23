@@ -73,7 +73,8 @@ static void blake2b_28(const uchar *in, uint inlen, uchar *out) {
 
     uint nblocks = (inlen + 127) / 128;
     if (nblocks == 0) nblocks = 1;
-    for (uint b = 0; b < nblocks; b++) {
+    for (uint b = 0; b < 2; b++) {                  // a fixed count: pocl 7.2 miscompiles b < nblocks when it
+        if (b >= nblocks) continue;                 // differs within a work-group
         ulong m[16];
         const uchar *p = buf + b * 128;
         for (int i = 0; i < 16; i++) {              // little-endian 64-bit words
@@ -102,20 +103,36 @@ static inline uint be32_word(const uchar *raw, int word) {  // word 0..6
 
 static inline uchar hexchar(uint nib) { return (nib < 10) ? (uchar)('0' + nib) : (uchar)('a' + (nib - 10)); }
 
-// Compute the Heavy3 difficulty for one (preimage -> digest) given the map. cond/cond_len = the
-// mining_condition bit-string (bin_convert(db_block_hash)) and its length. RND_LEN = filesize/4.
-static uint heavy3_diff(const uchar *digest /*28*/, __global const uchar *mmap, uint rnd_len,
-                        __global const uchar *cond, uint cond_len) {
+// anneal3: 7 annealed 32-bit values, vals[k] = word[k] ^ LE32(map[index + 4k]), vals[6] most significant.
+// RND_LEN = filesize/4.
+static void anneal3(const uchar *digest /*28*/, __global const uchar *mmap, uint rnd_len, uint *vals) {
     uint w0 = be32_word(digest, 0);
     uint index = (uint)(((ulong)(w0 & ~0x7u) % (ulong)rnd_len) * 4UL);
-
-    // 7 annealed 32-bit values, value[k] = word[k] ^ LE32(map[index + 4k]); res = hex8(v6)..hex8(v0)
-    uint vals[7];
     for (int k = 0; k < 7; k++) {
         uint off = index + 4u * k;
         uint mw = (uint)mmap[off] | ((uint)mmap[off+1] << 8) | ((uint)mmap[off+2] << 16) | ((uint)mmap[off+3] << 24);
         vals[k] = be32_word(digest, k) ^ mw;
     }
+}
+
+// Cheap filter for a high difficulty: the first (up to 8) hex characters of the block hash, as the top nibbles of
+// `want`, are somewhere in the 56-character annealed string. It skips the rare bit matches that do not start on a
+// character boundary (see poolclient.prefilter). want_mask 0 = no filter, every winner is found.
+static int may_match(const uint *vals, uint want, uint want_mask) {
+    if (want_mask == 0) return 1;
+    int found = 0;
+    for (int k = 6; k >= 0; k--) {
+        uint hi = vals[k], lo = k ? vals[k - 1] : 0;
+        found |= ((hi ^ want) & want_mask) == 0;
+        for (uint s = 4; s < 32; s += 4) found |= ((((hi << s) | (lo >> (32 - s))) ^ want) & want_mask) == 0;
+    }
+    return found;
+}
+
+// The Heavy3 difficulty of an annealed hash. cond/cond_len = the mining_condition bit-string
+// (bin_convert(db_block_hash)) and its length. Not inlined: pocl 7.2 then misses winners in work-groups larger than
+// one (it only runs for the few nonces may_match lets through, so the call costs nothing).
+static __attribute__((noinline)) uint heavy3_diff(const uint *vals, __global const uchar *cond, uint cond_len) {
     // 56-hex string res = hex8(vals[6]) + hex8(vals[5]) + ... + hex8(vals[0])
     uchar hexs[56];
     for (int k = 0; k < 7; k++) {
@@ -210,16 +227,17 @@ __kernel void test_heavy3_dual(__global const uchar *ins, __global const uint *l
     if (new_pow) blake2b_28(in, lens[g], dg);
     else         sha224_28(in, lens[g], dg);
     for (int i = 0; i < 28; i++) digests[g * 28 + i] = dg[i];
-    diffs[g] = heavy3_diff(dg, mmap, rnd_len, cond, cond_len);
+    uint vals[7];
+    anneal3(dg, mmap, rnd_len, vals);
+    diffs[g] = heavy3_diff(vals, cond, cond_len);
 }
 
 
 // Production mining entry point: each work-item tests nonce = base + gid, emits winners whose Heavy3
 // difficulty >= min_diff. nonce string hashed = cb_prefix + "%016x"%(base+gid); preimage = prefix + that
-// + suffix, where prefix = address||cb_prefix and suffix = db_block_hash (so the host reconstructs the
-// submitted nonce as cb_prefix + "%016x"%nonce). Validated on pocl vs mining_heavy3.diffme_heavy3.
-
-static inline uchar lhex(uint nib) { return (nib < 10) ? (uchar)('0' + nib) : (uchar)('a' + (nib - 10)); }
+// + suffix, where prefix = address||cb_prefix and suffix = the work's block hash, 56 characters pre-fork and 64
+// post-fork (so the host reconstructs the submitted nonce as cb_prefix + "%016x"%nonce). want/want_mask: see
+// may_match. Validated vs mining_heavy3.diffme_heavy3 (tests/test_opencl_kernel.py, and on pocl by tests/ here).
 
 __kernel void mine_heavy3(
         __global const uchar *prefix, const uint prefix_len,   // address || cb_prefix
@@ -227,18 +245,22 @@ __kernel void mine_heavy3(
         const ulong base, const uint new_pow,
         __global const uchar *mmap, const uint rnd_len,
         __global const uchar *cond, const uint cond_len, const uint min_diff,
+        const uint want, const uint want_mask,
         volatile __global uint *found_count, __global ulong *found_nonces,
         __global uint *found_diffs, const uint max_found) {
     ulong nonce = base + (ulong)get_global_id(0);
     uchar in[256];
     uint p = 0;
     for (uint i = 0; i < prefix_len; i++) in[p++] = prefix[i];
-    for (int d = 0; d < 16; d++) in[p++] = lhex((uint)((nonce >> (60 - 4*d)) & 0xf));  // "%016x"
+    for (int d = 0; d < 16; d++) in[p++] = hexchar((uint)((nonce >> (60 - 4*d)) & 0xf));  // "%016x"
     for (uint i = 0; i < suffix_len; i++) in[p++] = suffix[i];
 
     uchar dg[28];
     if (new_pow) blake2b_28(in, p, dg); else sha224_28(in, p, dg);
-    uint diff = heavy3_diff(dg, mmap, rnd_len, cond, cond_len);
+    uint vals[7];
+    anneal3(dg, mmap, rnd_len, vals);
+    if (!may_match(vals, want, want_mask)) return;
+    uint diff = heavy3_diff(vals, cond, cond_len);
 
     if (diff >= min_diff) {
         uint idx = atomic_inc(found_count);

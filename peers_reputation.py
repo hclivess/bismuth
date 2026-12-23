@@ -3,12 +3,12 @@ Peer reputation / penalization (mixin) — hardens consensus ESTABLISHMENT (doc/
 
 The legacy consensus is a flat 1-peer-1-vote `most_common` height with ad-hoc warnings. This adds a
 reputation score per peer:
-  * a peer that **lies about its height** or **feeds an invalid block** LOSES reputation (→ ban);
+  * a peer that **feeds an invalid block** or whose fork claim is disproved LOSES reputation (→ ban);
   * a peer that **delivers a valid block** GAINS it;
-  * the agreed sync tip IS a reputation-**WEIGHTED** vote (wired into the "most common block" rule in
-    node.py / worker.py via `consensus_reputation_weighted`), so a flaky or adversarial peer counts for
-    less than a proven one. It reduces to the flat plurality when reputations are uniform, and validation
-    still backstops whatever the node syncs to.
+  * the height mined blocks are measured against ("is this node synced?") is the reputation-**WEIGHTED
+    MEDIAN** of the claimed heights (`consensus_reputation_weighted`), so a flaky or adversarial peer counts
+    for less than a proven one and no minority can move it. Syncing does not depend on it: any peer ahead of
+    us may serve blocks, and validation decides.
 
 ATTACK-VECTOR SAFETY (standing rule):
   * scores are the node's OWN observations — a peer cannot inflate its own;
@@ -23,7 +23,6 @@ REP_BAN_BELOW = -50          # score at/under which a peer is banned
 
 # penalty / reward weights for specific behaviours
 PENALTY_INVALID_BLOCK = 40   # served a block that failed validation — serious
-PENALTY_HEIGHT_LIE = 20      # claimed a tip far above consensus it cannot back
 PENALTY_TIMEOUT = 5          # dropped / timed out mid-exchange
 REWARD_VALID_BLOCK = 5       # delivered a valid block
 
@@ -34,15 +33,16 @@ def clamp_score(current, delta):
 
 
 def weighted_tip(opinions, weight_of):
-    """Reputation-weighted agreed height. ``opinions``: {ip: height}; ``weight_of(ip)`` -> positive
-    weight. Returns the height carrying the most total weight (0 if none). A flood of low-weight peers
-    lying about the tip is outvoted by fewer high-weight (proven) peers."""
-    tally = {}
-    # Snapshot first: peer_opinion_dict is mutated (add/pop) by other peer threads with no lock,
-    # and iterating the live dict raises "dictionary changed size during iteration".
-    for ip, height in list(opinions.items()):
-        tally[height] = tally.get(height, 0) + weight_of(ip)
-    return max(tally, key=tally.get) if tally else 0
+    """Reputation-weighted median height. ``opinions``: {ip: height}; ``weight_of(ip)`` -> positive weight.
+    Returns the lowest height that peers holding at least half of the total weight are at or below (0 if
+    there are none), so raising it takes more than half of the weight."""
+    votes = sorted((height, weight_of(ip)) for ip, height in opinions.items())
+    total, below = sum(weight for _, weight in votes), 0
+    for height, weight in votes:
+        below += weight
+        if below * 2 >= total:
+            return height
+    return 0
 
 
 class PeersReputationMixin:
@@ -83,7 +83,7 @@ class PeersReputationMixin:
 
     @property
     def consensus_reputation_weighted(self):
-        """The agreed tip weighted by reputation — resists a flood of low-rep peers lying about it."""
+        """The weighted median of the peers' heights — resists a flood of low-rep peers lying about it."""
         # Under the lock the whole tally (which iterates peer_opinion_dict and reads _reputation via
         # reputation_weight) sees a stable snapshot — no "changed size during iteration".
         with self.peers_lock:

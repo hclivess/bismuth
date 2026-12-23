@@ -69,6 +69,16 @@ def _party_prefix(token: str, party: str = None) -> bytes:
     return token.encode() + _SEP + party.encode() + _SEP
 
 
+def has_nul(*names) -> bool:
+    """NUL separates the fields of a key, so a name carrying one could pass for another party's rows."""
+    return any("\0" in str(n) for n in names)
+
+
+# Bumped when the projection rules change; a store without this version is checked once at open and,
+# if it holds rows today's rules refuse, emptied so the plugin rebuilds it from the ledger.
+INDEX_VERSION = 2
+
+
 class TokenIndex:
     """LMDB token + alias projection for ONE ledger. Single writer, many readers (LMDB MVCC); each mutating
     method is its own atomic write txn, so a crash mid-pass just re-scans from the anchor (idempotent via
@@ -92,6 +102,33 @@ class TokenIndex:
         self.ajournal = self.store.open_db("ajournal")
         # kept for back-compat with callers/tests that introspect the env directly (lmdb backend only)
         self.env = getattr(self.store, "env", None)
+        if not readonly:
+            self._upgrade()
+
+    def _upgrade(self):
+        with self.store.txn(write=True) as txn:
+            if self._get_int(txn, self.meta, b"version", 0) >= INDEX_VERSION:
+                return
+            if not txn.count(self.meta):        # nothing projected yet
+                return
+            if self._has_refused_rows(txn):
+                for db in (self.meta, self.tokreg, self.seen, self.cred, self.deb, self.addrtok, self.tokset,
+                           self.journal, self.alias_fwd, self.alias_rev, self.ajournal):
+                    txn.drop(db)
+            txn.put(self.meta, b"version", str(INDEX_VERSION).encode())
+
+    def _has_refused_rows(self, txn) -> bool:
+        """Does the store hold a negative supply, or a token, address or alias with a NUL in its name?"""
+        for k, v in txn.iterate(self.tokreg):
+            if _SEP in bytes(k) or int(json.loads(v)["supply"]) < 0:
+                return True
+        for k, _v in txn.iterate(self.addrtok):          # address \0 token
+            if bytes(k).count(_SEP) != 1:
+                return True
+        for k, v in txn.iterate(self.alias_fwd):
+            if _SEP in bytes(k) or has_nul(json.loads(v)["a"]):
+                return True
+        return False
 
     # ---- meta helpers ----------------------------------------------------
     def _get_int(self, txn, db, key, default=0):
@@ -150,6 +187,8 @@ class TokenIndex:
         total = 0
         with self.store.txn() as txn:
             for k, v in txn.iterate(db, prefix=prefix):
+                if len(k) != len(prefix) + 16:            # another party's row
+                    continue
                 h = struct.unpack(">QQ", k[-16:])[0]
                 if (h <= height) if inclusive else (h < height):
                     total += int(v)
@@ -167,11 +206,14 @@ class TokenIndex:
     def register_issue(self, height, ts, token: str, issuer: str, txid: str, supply) -> bool:
         """Register a new token (issuance). First name wins; idempotent (already-registered or
         already-seen-txid → no-op). The issuance row credits ``issuer`` with the full supply (legacy stores
-        recipient=issuer, address='issued'), and counts as one ``tokset`` row (matches GROUP BY token)."""
+        recipient=issuer, address='issued'), and counts as one ``tokset`` row (matches GROUP BY token).
+        A negative supply, or a NUL in a name, registers nothing."""
         try:
             supply = int(supply)
         except (TypeError, ValueError):
             supply = 0
+        if supply < 0 or has_nul(token, issuer):
+            return False
         tb, xb = token.encode(), txid.encode()
         with self.store.txn(write=True) as txn:
             if txn.get(self.tokreg, tb) is not None or txn.get(self.seen, xb) is not None:
@@ -194,6 +236,8 @@ class TokenIndex:
     def apply_transfer(self, height, ts, token: str, sender: str, recipient: str, txid: str, amount) -> bool:
         """Record a VALID transfer (caller already checked the balance). Debits sender, credits recipient,
         links both addresses to the token, counts one ``tokset`` row. Idempotent on txid."""
+        if has_nul(token, sender, recipient):
+            return False
         amount = int(amount)
         xb = txid.encode()
         with self.store.txn(write=True) as txn:
@@ -270,6 +314,8 @@ class TokenIndex:
                 prefix = _party_prefix(token, address)
                 for db in (self.cred, self.deb):
                     for k, _v in txn.iterate(db, prefix=prefix):
+                        if len(k) != len(prefix) + 16:      # another party's row
+                            continue
                         hq = bytes(k[-16:])                 # == _hq(height, seq) == the journal key
                         if hq in rows:
                             continue
@@ -293,6 +339,8 @@ class TokenIndex:
         with self.store.txn() as txn:
             for k, v in txn.iterate(db, prefix=prefix):
                 party = k[len(prefix):-17].decode()      # strip token\0 ... and the \0 + 16-byte tail
+                if len(k) < len(prefix) + 17 or has_nul(party):
+                    continue
                 sums[party] = sums.get(party, 0) + int(v)
         return sums
 
@@ -372,6 +420,8 @@ class TokenIndex:
 
     def register_alias(self, height, address: str, alias: str) -> bool:
         """Register ``alias -> address`` (first claimant wins; idempotent if already registered)."""
+        if has_nul(address, alias):
+            return False
         ab = alias.encode()
         with self.store.txn(write=True) as txn:
             if txn.get(self.alias_fwd, ab) is not None:
@@ -393,6 +443,8 @@ class TokenIndex:
     def transfer_alias(self, height, sender: str, recipient: str, alias: str) -> bool:
         """Move ``alias`` ownership sender -> recipient (alias:transfer). No-op unless ``sender`` is the
         current owner. Records a reorg-undo entry carrying the prior owner + height so a rollback restores it."""
+        if has_nul(recipient, alias):
+            return False
         ab = alias.encode()
         with self.store.txn(write=True) as txn:
             cur = txn.get(self.alias_fwd, ab)

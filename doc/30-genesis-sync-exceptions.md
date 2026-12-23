@@ -26,7 +26,7 @@ tip from genesis.
 > dev/HN reward cutoff (height `4380000`). What needs handling is the small set
 > of blocks that broke a rule **by hand**.
 
-## The mechanism — two complementary, opt-in pieces
+## The mechanism — two complementary pieces
 
 Both live in [`validation_exceptions.py`](../validation_exceptions.py) and are
 **mainnet-only**. They are **inert for any live node**: a synced or
@@ -46,7 +46,7 @@ the previous block hash, the canonical block hash at height H recursively commit
 the **entire** chain 1..H. A from-genesis node still recomputes every block's hash
 and, on reaching a checkpoint height, must reproduce the hardcoded canonical
 value — any tampering anywhere in the skipped prefix changes the chained hash and
-halts the sync. This is the "a single CRC at height ~4M replaces a thousand
+is detected there: the serving peer is banned and the wrong part rolled back. This is the "a single CRC at height ~4M replaces a thousand
 signature validations" idea, realised with the (stronger) recursive block-hash
 chain.
 
@@ -55,13 +55,19 @@ history can't pass today's stricter signature/timestamp rules — see *Findings*
 and **practical** (no millions of memory-hard PoW + RSA re-verifications).
 
 * Config: `assume_valid_height` (or env `BISMUTH_ASSUME_VALID_HEIGHT`).
-* Default `0` ⇒ **off** ⇒ every check runs on every block, exactly as before.
-* Recommended: set it to a checkpoint height (e.g. `4000000`) so the trusted
-  prefix is anchored at its top edge.
+* Default `4000000`, a checkpoint height, so the trusted prefix is anchored at its
+  top edge. `0` ⇒ **off** ⇒ every check runs on every block.
 * Checkpoints (`MAINNET_CHECKPOINTS`) are **verified always** — independent of
   `assume_valid_height`. This is pure added safety: inert for a synced node
   (which never re-digests historical heights), it fires only as a catch-up passes
-  a checkpoint height. A mismatch halts (the prefix is not the canonical chain).
+  a checkpoint height. On a mismatch the prefix is not the canonical chain: the serving
+  peer is banned, the wrong part is measured against other peers and rolled back
+  (`chain_ops.recover_prefix`), and the sync goes on.
+* Blocks below the horizon are only taken from a peer that knows the next
+  checkpoint's hash (`chain_ops.prefix_source_ok`).
+* Every checkpoint added here needs its difficulty in
+  `mainnet_history.CHECKPOINT_DIFFICULTY`, from which a snapshot's difficulty records
+  are recomputed ([43](43-p2p-snapshot.md)).
 * Wired in `digest.py` (timestamp / duplicate / PoW / overspend skips +
   `verify_checkpoint` after the block hash is computed) and
   `digest_tx.Transaction.validate(verify_signature=...)`.
@@ -190,12 +196,31 @@ computed and re-verified from the copy), not a list of per-height waivers — th
 **empty**; the registry remains available for any *future* discrete anomaly that
 appears **above** the horizon (where full validation still runs).
 
+## Early mainnet rules the code has to reproduce
+
+Skipping the checks is not enough: fees and rewards of the trusted prefix still
+feed the balances, and the block hashes still have to match the checkpoints.
+[`mainnet_history.py`](../mainnet_history.py) holds what the early network did:
+
+* the base reward schedule below 1,200,000 and the fee rules below 700,000 (below
+  296,028 a transfer also paid 1/1000 of its amount, computed in floats), with a
+  table of the few hundred fees that follow no rule;
+* blocks 1–16, whose miners were not credited the fees;
+* 30 blocks that are stored and served coinbase first, although their hash was
+  computed with the coinbase last.
+
+`validation_exceptions.MAINNET_HASH_QUIRKS` lists the blocks whose recorded hash
+differs from the one their content hashes to today. Each entry is bound to the exact
+computed hash, so any other content is still refused.
+
 ## Safety properties
 
 * **Checkpoint-anchored.** The trusted prefix is only skipped when a checkpoint
   commits it (no checkpoints, or a horizon past the last checkpoint ⇒ no skip).
-  A from-genesis node recomputes every block hash and halts on any checkpoint
-  mismatch, so a forged early prefix cannot be accepted.
+  A from-genesis node recomputes every block hash and rejects the block on any
+  checkpoint mismatch, so a forged early prefix cannot be accepted. The peer that
+  served it is banned, and a background recovery rolls back the part of the local
+  chain that is wrong, so the sync can go on with other peers.
 * **Inert for live nodes.** A synced (or snapshot-bootstrapped) node never
   re-digests historical heights, so neither the prefix skip nor the checkpoint
   check changes its behaviour. The horizon only affects a genuine from-genesis
@@ -213,7 +238,7 @@ appears **above** the horizon (where full validation still runs).
 [`tests/test_validation_exceptions.py`](../tests/test_validation_exceptions.py)
 — 21 hermetic tests: the registry logic (height/check/signature scoping,
 assume-valid threshold, external-file load/merge, fail-closed, inert-by-default);
-the checkpoint logic (match / mismatch-halts / not-a-checkpoint, mainnet set
+the checkpoint logic (match / mismatch / not-a-checkpoint, mainnet set
 present, anchor-required so an unanchored or no-checkpoint horizon never skips);
 and the real `BlockProcessor` wiring (overspend / duplicate / signature each
 suppressed only when registered, the trusted prefix skipping overspend, and
@@ -225,5 +250,5 @@ guard seeding instead of downloading) plus an **end-to-end regnet two-node test*
 (env-gated `BISMUTH_RUN_TWONODE`): node A mines a chain past a checkpoint; node B
 starts at genesis and catches A's chain over REST with the checkpoint +
 `assume_valid_height` set — it reaches A's tip and logs `checkpoint OK`, while a
-third node given a WRONG checkpoint **halts at the checkpoint height** with
+third node given a WRONG checkpoint **never gets past the checkpoint height** and logs
 `checkpoint MISMATCH`. (Verified: passes in ~73s.)
