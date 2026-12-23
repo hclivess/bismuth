@@ -22,6 +22,7 @@ dbhandler/essentials/mempool (same as rpc_bitcoin.py).
 """
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 
 import amounts
@@ -36,12 +37,27 @@ _CHAIN_ID = 0xB15  # "BIS"
 _WEI = 10 ** 18
 _WEI_PER_UNIT = _WEI // amounts.SATOSHIS_PER_BIS   # 1 atomic unit (1e-8 BIS) = 1e10 wei — exact integer scaling
 
-# Optional keccak256 for web3_sha3 (Ethereum's Keccak, NOT NIST sha3). Resolved best-effort at import.
-try:
-    from Crypto.Hash import keccak as _kc
+# Polling filters (eth_newBlockFilter / eth_newPendingTransactionFilter) are held in memory, so the registry
+# is bounded: a filter not polled for _FILTER_TTL seconds expires (geth's 5-minute filter timeout), and past
+# _MAX_FILTERS the least-recently-polled one is evicted — a client looping eth_newFilter can't grow it forever.
+_MAX_FILTERS = 1024
+_FILTER_TTL = 300
+_now = time.monotonic
+
+
+# Optional keccak256 for web3_sha3 (Ethereum's Keccak, NOT NIST sha3). Resolved best-effort at import. The
+# tree depends on pycryptodomex (``Cryptodome``); ``Crypto`` is the pycryptodome spelling, tried second.
+_kc = None
+for _mod in ("Cryptodome.Hash", "Crypto.Hash"):
+    try:
+        _kc = __import__(_mod, fromlist=["keccak"]).keccak
+        break
+    except Exception:
+        pass
+if _kc is not None:
     def _keccak256(b):
         h = _kc.new(digest_bits=256); h.update(b); return h.digest()
-except Exception:
+else:
     try:
         import sha3 as _sha3   # pysha3 exposes keccak_256
         def _keccak256(b):
@@ -175,20 +191,30 @@ def _make_handler(node):
             except ValueError:
                 return self._send({"jsonrpc": "2.0", "id": None,
                                    "error": {"code": -32700, "message": "parse error"}})
+            # an empty or over-sized batch is ONE Invalid Request error (JSON-RPC 2.0 §6; size cap = DoS bound)
             if isinstance(req, list):
+                if not req or len(req) > api_common.MAX_RPC_BATCH:
+                    return self._send({"jsonrpc": "2.0", "id": None, "error": {
+                        "code": -32600, "message": "invalid request: batch must hold 1..%d calls"
+                                                   % api_common.MAX_RPC_BATCH}})
                 return self._send([self._one(r) for r in req])
             self._send(self._one(req))
 
         def _one(self, req):
             rid = req.get("id") if isinstance(req, dict) else None
+            if not isinstance(req, dict) or not isinstance(req.get("method"), str):
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "invalid request"}}
             db = None
             try:
-                method = req.get("method") if isinstance(req, dict) else None
-                params = (req.get("params") if isinstance(req, dict) else None) or []
+                method = req.get("method")
+                params = req.get("params") or []
                 if method in _UNSUPPORTED:
                     return {"jsonrpc": "2.0", "id": rid,
                             "error": {"code": -32601, "message": "%s unsupported (%s)"
                                       % (method, _UNSUPPORTED[method])}}
+                if getattr(self, "m_" + method, None) is None:
+                    return {"jsonrpc": "2.0", "id": rid,
+                            "error": {"code": -32601, "message": "method not found: %s" % method}}
                 db = self._db()
                 return {"jsonrpc": "2.0", "id": rid, "result": self._dispatch(db, method, params)}
             except Exception as e:
@@ -424,29 +450,41 @@ def _make_handler(node):
             return True   # no backing store; accept and acknowledge (no-op)
 
         # ---- polling filters (block / pending-tx; NOT log filters) ----
+        @staticmethod
+        def _install_filter(f):
+            # caller holds _flock. Drop expired filters, then evict the least-recently-polled past the cap.
+            now = _now()
+            for k in [k for k, v in _filters.items() if now - v["polled"] > _FILTER_TTL]:
+                del _filters[k]
+            while len(_filters) >= _MAX_FILTERS:
+                del _filters[min(_filters, key=lambda k: _filters[k]["polled"])]
+            _fseq[0] += 1
+            fid = _hex(_fseq[0])
+            f["polled"] = now
+            _filters[fid] = f
+            return fid
+
         def m_eth_newBlockFilter(self, db, p):
             with _flock:
-                _fseq[0] += 1
-                fid = _hex(_fseq[0])
-                _filters[fid] = {"type": "block", "last": _tip()}
-            return fid
+                return self._install_filter({"type": "block", "last": _tip()})
 
         def m_eth_newPendingTransactionFilter(self, db, p):
             seen = set()
             if mp.MEMPOOL is not None:
                 seen = {_mempool_txid(r) for r in (mp.MEMPOOL.wire_transactions() or [])}
             with _flock:
-                _fseq[0] += 1
-                fid = _hex(_fseq[0])
-                _filters[fid] = {"type": "pending", "seen": seen}
-            return fid
+                return self._install_filter({"type": "pending", "seen": seen})
 
         def m_eth_getFilterChanges(self, db, p):
             fid = p[0]
             with _flock:
                 f = _filters.get(fid)
+                if f is not None and _now() - f["polled"] > _FILTER_TTL:
+                    del _filters[fid]
+                    f = None
                 if f is None:
                     raise Exception("filter not found")
+                f["polled"] = _now()
                 if f["type"] == "block":
                     tip = _tip()
                     out = [_hash_for_height(db, h) for h in range(f["last"] + 1, tip + 1)]

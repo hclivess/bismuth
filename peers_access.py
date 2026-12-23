@@ -1,8 +1,23 @@
 """Peer access control: bans, weighted warnings, whitelist, and mainnet-version gating (mixin)."""
 
 
+# Identity given to every inbound peer that arrived through our onion service. tor forwards those from
+# 127.0.0.1, so their socket address would pass every localhost/whitelist check (stop, mpclear, addpeers...).
+# Not an IP: never whitelisted, never dialled back.
+ONION_PEER = "onion"
+
+
 class PeersAccessMixin:
     __slots__ = ()
+
+    def inbound_peer_ip(self, sock):
+        """The peer identity for an inbound socket: its IP, or ONION_PEER when it came in on the dedicated
+        loopback port the onion service forwards to (node.tor_onion_target_port, see tor_manager)."""
+        ip = sock.getpeername()[0]
+        onion_port = getattr(getattr(self, "node", None), "tor_onion_target_port", None)
+        if onion_port and sock.getsockname()[1] == onion_port:
+            return ONION_PEER
+        return ip
 
     def store_mainnet(self, ip, version):
         """Stores the mainnet version of a peer. Can't change unless reconnects"""
@@ -60,7 +75,17 @@ class PeersAccessMixin:
             return True
         if command in ('stop', 'addpeers'):
             return peer_ip == '127.0.0.1'
-        return peer_ip in self.config.allowed or "any" in self.config.allowed
+        allowed = self._allowed_set()
+        return peer_ip in allowed or "any" in allowed
+
+    def _allowed_set(self):
+        """The `allowed` config (a comma-separated string, or a TOML list) as a set of exact entries.
+        Membership must be per entry: a substring test on the raw string let 2.168.0.1 through when
+        192.168.0.10 was allowed."""
+        allowed = self.config.allowed
+        if isinstance(allowed, str):
+            allowed = allowed.split(",")
+        return {str(item).strip() for item in (allowed or ())}
 
     def is_whitelisted(self, peer_ip, command=''):
         return peer_ip in self.whitelist or peer_ip == "127.0.0.1"

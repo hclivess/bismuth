@@ -83,8 +83,19 @@ class ApiHandler(BlockApiMixin, AddressApiMixin, TxApiMixin):
         :param socket_handler:
         :param db_handler:
         :param peers:
-        :return: 'ok'
+        :return: 'ok' (or 'not allowed' for a peer that is not whitelisted)
         """
+        # State-changing: the generic api_ gate in node.py is the 'allowed' list, which ships with "any"
+        # (every peer may call read-only api_* commands) — so wiping the mempool additionally requires a
+        # whitelisted peer (localhost is always whitelisted), like the socket 'stop'/'addpeers' commands.
+        try:
+            peer_ip = peers.inbound_peer_ip(socket_handler)
+        except Exception:
+            peer_ip = ""
+        if peers is None or not peers.is_whitelisted(peer_ip):
+            self.app_log.warning(f"api_clearmempool refused for non-whitelisted peer {peer_ip}")
+            connections.send(socket_handler, 'not allowed')
+            return
         mp.MEMPOOL.clear()
         connections.send(socket_handler, 'ok')
 

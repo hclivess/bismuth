@@ -22,7 +22,7 @@ the pool components **from the repo root** so they resolve the node's modules (`
 `mining_heavy3`, `options`, `essentials`, `fork`):
 
 ```bash
-pip install -r pool/requirements.txt          # pycryptodome, simple-crypt, PySocks, requests (no flask/tornado)
+pip install -r pool/requirements.txt          # = the node runtime deps (requirements-node.txt); no flask/tornado
 python3 pool/optipoolware.py                   # pool server on :8525  (Ctrl-C stops it cleanly)
 python3 pool/optiexplorer.py                   # dashboard on http://0.0.0.0:9080
 ```

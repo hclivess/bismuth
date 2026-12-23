@@ -290,7 +290,7 @@ async function handleRpc(origin, source, msg){
         const ok = await approve({
           title:"Approve transaction", origin,
           bodyHtml: kv("Site", origin) +
-                    kv("To", recipient.slice(0,16)+"…"+recipient.slice(-6)) +
+                    kv("To", '<span class="mono">'+escapeHtml(recipient.slice(0,16)+"…"+recipient.slice(-6))+'</span>') +   // dApp-supplied: escape (HTML here runs in the key-holding origin)
                     kv("Amount", (Number(value)||0) + " BIS") +
                     (operation ? kv("Operation", '<span class="mono">'+escapeHtml(operation)+'</span>') : "") +
                     (openfield ? kv("Data", '<span class="mono">'+escapeHtml(openfield).slice(0,40)+(openfield.length>40?"…":"")+'</span>') : ""),
@@ -320,7 +320,7 @@ async function handleRpc(origin, source, msg){
   }
 }
 
-function escapeHtml(s){ return s.replace(/[&<>"]/g, (c)=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c])); }
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, (c)=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
 
 window.addEventListener("message", (ev) => {
   const d = ev.data;

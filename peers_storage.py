@@ -10,6 +10,7 @@ there is no longer a torn-read window on peer_dict / the on-disk pairs during a 
 """
 import json
 import os
+import random
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -23,6 +24,12 @@ import connections
 # peerlist from spawning hundreds of short-lived sockets at once.
 PROBE_CONCURRENCY = 24
 PROBE_TIMEOUT = 5          # seconds; blocking connect() bound per peer (was inline 5)
+# Upper bound on how many NEW peers one gossiped peer list may make us probe. The list is peer-supplied
+# (up to connections.MAX_PAYLOAD); without a cap a single message could make this node dial an arbitrary
+# number of ip:ports (a scan/amplification vector) and pin the receiving worker thread for hours
+# (n / PROBE_CONCURRENCY x PROBE_TIMEOUT). Honest nodes announce at most PEERS_ANNOUNCE_MAX (50) + self;
+# a random sample of the excess keeps discovery working against legacy nodes that send their whole file.
+PEERSYNC_PROBE_MAX = 100
 
 
 class PeersStorageMixin:
@@ -208,6 +215,12 @@ class PeersStorageMixin:
         if type(subdata) == dict:
             self.app_log.warning("Enforced expected type for peersync subdata")
             subdata = json.dumps(subdata)
+        if not isinstance(subdata, str):
+            # receive() hands us whatever JSON the peer sent: an array/number would raise TypeError/
+            # AttributeError below and drop an otherwise healthy sync connection. Ignore it like any
+            # other malformed list.
+            self.app_log.warning(f"peersync: ignoring malformed peer list of type {type(subdata).__name__}")
+            return 0
 
         with self.peersync_lock:
             try:
@@ -226,6 +239,10 @@ class PeersStorageMixin:
                 # Only probe peers we don't already know. Probe CONCURRENTLY, then add the connectible
                 # ones to peer_dict in one shot from this thread (single writer -> no torn state).
                 new_peers = [(ip, port) for ip, port in data_dict.items() if ip not in self.peer_dict]
+                if len(new_peers) > PEERSYNC_PROBE_MAX:
+                    self.app_log.warning(f"peersync: {len(new_peers)} new peers offered, probing a random "
+                                         f"{PEERSYNC_PROBE_MAX}")
+                    new_peers = random.sample(new_peers, PEERSYNC_PROBE_MAX)
                 connectible = self._probe_many(new_peers, strict=False)   # probes OUTSIDE peers_lock
                 total_added = 0
                 with self.peers_lock:                                     # only the dict mutation is locked

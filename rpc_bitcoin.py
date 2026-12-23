@@ -144,17 +144,24 @@ def _make_handler(node):
             except ValueError:
                 return self._send({"result": None, "error": {"code": -32700, "message": "parse error"},
                                    "id": None})
-            # JSON-RPC batch: an array of calls -> an array of responses (bitcoind supports this).
+            # JSON-RPC batch: an array of calls -> an array of responses (bitcoind supports this). An empty
+            # or over-sized batch is ONE Invalid Request error (JSON-RPC 2.0 §6; size cap = DoS bound).
             if isinstance(req, list):
+                if not req or len(req) > api_common.MAX_RPC_BATCH:
+                    return self._send({"result": None, "id": None, "error": {
+                        "code": -32600, "message": "invalid request: batch must hold 1..%d calls"
+                                                   % api_common.MAX_RPC_BATCH}})
                 return self._send([self._one(r) for r in req])
             self._send(self._one(req))
 
         def _one(self, req):
             rid = req.get("id") if isinstance(req, dict) else None
+            if not isinstance(req, dict) or not isinstance(req.get("method"), str):
+                return {"result": None, "error": {"code": -32600, "message": "invalid request"}, "id": rid}
             db = None
             try:
-                method = req.get("method") if isinstance(req, dict) else None
-                params = (req.get("params") if isinstance(req, dict) else None) or []
+                method = req.get("method")
+                params = req.get("params") or []
                 if method in _UNSUPPORTED:
                     raise _RpcError(-32601, "%s unsupported by the Bismuth adapter (%s)"
                                     % (method, _UNSUPPORTED[method]))
@@ -299,7 +306,11 @@ def _make_handler(node):
             if not row:
                 raise _RpcError(-5, "transaction not in mempool")
             return {"time": row[0], "address": row[1], "recipient": row[2], "amount": str(row[3]),
-                    "operation": row[6], "fees": {"base": essentials.fee_calculate(row[7], row[6])}}
+                    "operation": row[6],
+                    # exact 8-dp string (a Decimal is not JSON-serialisable: it crashed the reply), at the
+                    # node's live base fee like estimatesmartfee / mempoolminfee
+                    "fees": {"base": str(essentials.fee_calculate(str(row[7]), str(row[6]),
+                                                                  base_fee=getattr(node, "base_fee", None)))}}
 
         # ---- mining ----
         def rpc_getmininginfo(self, db, p):
@@ -357,9 +368,12 @@ def _make_handler(node):
             return out
 
         def rpc_getnodeaddresses(self, db, p):
+            # bitcoind: count defaults to 1; 0 returns all known addresses
             known = list((getattr(node.peers, "peer_dict", {}) or {}).keys())
-            count = int(p[0]) if p else len(known)
-            return [{"address": ip, "port": getattr(node, "port", 0)} for ip in known[:max(0, count)]]
+            count = int(p[0]) if p else 1
+            if count < 0:
+                raise _RpcError(-8, "Address count out of range")
+            return [{"address": ip, "port": getattr(node, "port", 0)} for ip in (known[:count] if count else known)]
 
         def rpc_getaddednodeinfo(self, db, p):
             known = list((getattr(node.peers, "peer_dict", {}) or {}).keys())

@@ -77,10 +77,15 @@ class PoolStore:
         with self.store.txn(write=True) as txn:
             txn.put(self.shares, self._next_seq(txn), _dump({f: rec.get(f) for f in FIELDS}))
 
-    def mark_paid(self, address):
-        """Flag every share of ``address`` in the current round paid."""
+    def mark_paid(self, address, upto=None):
+        """Flag every share of ``address`` in the current round paid. ``upto`` (a seq from
+        ``unpaid_snapshot``) limits it to the shares the payout actually counted: a share recorded while
+        the payout was running was not paid for and must stay unpaid for the next round."""
+        hi = Codec.hkey(upto) if upto is not None else None
         with self.store.txn(write=True) as txn:
             for k, v in list(txn.iterate(self.shares)):
+                if hi is not None and bytes(k) > hi:
+                    continue
                 rec = _load(v)
                 if rec.get("address") == address and not _paid(rec):
                     rec["paid"] = "1"
@@ -115,6 +120,15 @@ class PoolStore:
 
     def unpaid(self):
         return [r for r in self.all_shares() if not _paid(r)]
+
+    def unpaid_snapshot(self):
+        """``(unpaid records, seq)`` read in ONE transaction; pass ``seq`` to ``mark_paid(upto=)`` so only
+        the shares in this snapshot are flagged paid."""
+        with self.store.txn() as txn:
+            v = txn.get(self.meta, b"seq")
+            seq = Codec.unhkey(v) if v is not None else 0
+            recs = [_load(val) for _k, val in txn.iterate(self.shares)]
+        return [r for r in recs if not _paid(r)], seq
 
     def has_shares(self):
         with self.store.txn() as txn:

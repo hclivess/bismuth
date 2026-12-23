@@ -191,3 +191,49 @@ def test_managed_happy_path_mocked(tmp_path, monkeypatch):
     assert tm.signal_newnym() is True                       # NEWNYM via the control port
     tm.stop()
     assert ctrl.closed is True
+
+
+def test_onion_forwards_to_its_own_port_and_onion_peers_are_not_localhost(tmp_path, monkeypatch):
+    """tor delivers onion peers from 127.0.0.1: mapped onto the normal listener they passed every localhost
+    check (stop, mpclear, addpeers, the whitelist). The onion must forward to a dedicated port, and peers
+    arriving there must get the non-whitelisted ONION_PEER identity."""
+    import socket
+    import peers_access
+
+    seen = {}
+
+    class _Ctrl(_FakeCtrl):
+        def create_ephemeral_hidden_service(self, ports, key_type, key_content, await_publication):
+            seen.update(ports)
+            return super().create_ephemeral_hidden_service(ports, key_type, key_content, await_publication)
+
+    _install_fake_stem(monkeypatch, _Ctrl())
+    data_dir = tmp_path / "tordata"
+    data_dir.mkdir()
+    (data_dir / "control_port").write_text("127.0.0.1:9051")
+    node = _Node(tor_mode="managed", tor_onion=True, tor_data_dir=str(data_dir), tor_onion_key="")
+    node.tor_onion_target_port = 47123
+    tor_manager.TorManager(node).launch()
+    assert seen == {int(node.port): "127.0.0.1:47123"}
+
+    class _Peers(peers_access.PeersAccessMixin):
+        __slots__ = ("node", "whitelist")
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    try:
+        peers = _Peers()
+        peers.whitelist = ["127.0.0.1"]
+        peers.node = types.SimpleNamespace(tor_onion_target_port=srv.getsockname()[1])
+        cli = socket.create_connection(srv.getsockname())
+        conn, _ = srv.accept()
+        ip = peers.inbound_peer_ip(conn)
+        assert ip == peers_access.ONION_PEER
+        assert not peers.is_whitelisted(ip) and not peers.is_allowed(ip, "stop")
+        peers.node.tor_onion_target_port = None              # an ordinary loopback client keeps its IP
+        assert peers.inbound_peer_ip(conn) == "127.0.0.1"
+        conn.close()
+        cli.close()
+    finally:
+        srv.close()

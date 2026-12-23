@@ -75,7 +75,8 @@ class TxApiMixin:
             # raw tx details
             store = _store(db_handler, getattr(self, "node", None))
             raw = _find_by_txid(store, transaction_id, getattr(self, "node", None))
-            if not format:
+            if not format or raw is None:
+                # unknown id: reply None either way, so the request/response client is never left blocking
                 connections.send(socket_handler, raw)
                 print('api_gettransaction', format, raw)
                 return
@@ -103,7 +104,7 @@ class TxApiMixin:
             store = _store(db_handler, getattr(self, "node", None))
             rows = store.signature_rows(signature, limit=1)
             raw = rows[0] if rows else None
-            if not format:
+            if not format or raw is None:
                 connections.send(socket_handler, raw)
                 print('api_gettransactionbysignature', format, raw)
                 return
@@ -140,7 +141,7 @@ class TxApiMixin:
                 # raw tx details
                 store = _store(db_handler, getattr(self, "node", None))
                 raw = _find_by_txid(store, transaction_id, getattr(self, "node", None), recipients=set(addresses))
-                if not format:
+                if not format or raw is None:
                     connections.send(socket_handler, raw)
                     print('api_gettransaction_for_recipients', format, raw)
                     return

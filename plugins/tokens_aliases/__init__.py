@@ -58,9 +58,10 @@ class TokensAliasesPlugin(BismuthPlugin):
 
     def backfill(self):
         """One-time historical catch-up from the store's anchors: ONE ledger pass collects the token and
-        alias rows, then they are applied in the legacy order — all issuances, then all transfers, then the
-        legacy ``alias=`` claims, then the structured alias ops (height-ordered, so transfer/free see their
-        register). Idempotent via the store's registry/txid dedup."""
+        alias rows, then they are applied in the legacy order — all issuances, then all transfers (the
+        height-bounded overspend sums make that equal to on_block's per-block order) — and the alias ops,
+        legacy ``alias=`` claims and structured ``alias:*`` ops together, in ledger order exactly as on_block
+        applies them (a claim after a free must see the free). Idempotent via the store's registry/txid dedup."""
         if self.ti is None:
             return
         ti, ctx = self.ti, self.ctx
@@ -73,31 +74,27 @@ class TokensAliasesPlugin(BismuthPlugin):
             ti.tokens_rollback(tip + 1)
             ti.aliases_rollback(tip + 1)
         t_anchor, a_anchor = ti.token_anchor(), ti.alias_anchor()
-        issues, transfers, legacy_aliases, alias_ops = [], [], [], []
+        issues, transfers, alias_rows = [], [], []
         alias_op_names = ("alias:register", "alias:transfer", "alias:free")
         for row in ctx.scan_ledger_operations(
                 min(t_anchor, a_anchor),
                 operations=("token:issue", "token:transfer") + alias_op_names,
                 openfield_prefix="alias="):
-            bh, op = row[0], row[5]
-            if op == "token:issue":
-                if bh >= t_anchor:
-                    issues.append(row)
-            elif op == "token:transfer":
-                if bh >= t_anchor:
-                    transfers.append(row)
-            elif op in alias_op_names:
-                if bh >= a_anchor:
-                    alias_ops.append(row)
-            elif bh >= a_anchor:                                            # openfield startswith "alias="
-                legacy_aliases.append(row)
+            bh, op, openfield = row[0], row[5], row[6]
+            if op == "token:issue" and bh >= t_anchor:
+                issues.append(row)
+            elif op == "token:transfer" and bh >= t_anchor:
+                transfers.append(row)
+            # the alias classification of on_block's second loop: a structured op, else (any operation but a
+            # transfer) a legacy "alias=" openfield claim
+            if bh >= a_anchor and (op in alias_op_names or
+                                   (op != "token:transfer" and openfield.startswith("alias="))):
+                alias_rows.append(row)
         for row in issues:
             self._issue(row[0], row[1], row[3], row[4], row[6])             # (bh, ts, recipient, signature, openfield)
         for row in transfers:
             self._transfer(row[0], row[1], row[2], row[3], row[4], row[6])  # (bh, ts, address, recipient, signature, openfield)
-        for row in legacy_aliases:
-            self._alias(row[0], row[2], row[6])                             # (bh, address, openfield)
-        for row in alias_ops:
+        for row in alias_rows:                                              # ledger order, like on_block
             bh, address, op, openfield = row[0], row[2], row[5], row[6]
             if op == "alias:register":
                 self._alias_register(bh, address, openfield)
@@ -105,6 +102,8 @@ class TokensAliasesPlugin(BismuthPlugin):
                 self._alias_transfer(bh, address, openfield)
             elif op == "alias:free":
                 self._alias_free(bh, address, openfield)
+            else:
+                self._alias(bh, address, openfield)
         if tip is not None:
             ti.advance_anchors(tip)
         ctx.logger.warning("Plugin tokens_aliases: backfill complete {}".format(ti.stats()))

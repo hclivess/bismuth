@@ -112,6 +112,8 @@
   <script>
     const $ = id => document.getElementById(id);
     const trunc = a => a ? (a.length > 16 ? a.slice(0,10)+'…'+a.slice(-4) : a) : '—';
+    // every API value is untrusted (worker names are free-form miner input): escape before innerHTML
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const num = (n,d=0) => (n===null||n===undefined||n==='') ? '—' : Number(n).toLocaleString(undefined,{maximumFractionDigits:d});
 
     function rows(tbody, list, cols, empty) {
@@ -144,11 +146,11 @@
       const fk = $('n_fork'); fk.textContent = n.fork_active ? 'ACTIVE' : (n.fork_locked_in ? 'locked-in' : 'pre-fork');
       fk.className = 'badge ' + ((n.fork_active||n.fork_locked_in) ? 'ok' : 'warn');
       rows('t_miners', (d.miners||[]).map(m =>
-        `<tr><td class="mono">${trunc(m.address)}</td><td class="num">${num(m.shares)}</td><td class="num">${num(m.share_pct,1)}%</td><td class="num">${num(m.hashrate_khs)}</td><td class="mono">${m.last_worker||''}</td><td class="num">${num(m.workers)}</td></tr>`), 6, 'no active miners');
+        `<tr><td class="mono">${esc(trunc(m.address))}</td><td class="num">${esc(num(m.shares))}</td><td class="num">${esc(num(m.share_pct,1))}%</td><td class="num">${esc(num(m.hashrate_khs))}</td><td class="mono">${esc(m.last_worker)}</td><td class="num">${esc(num(m.workers))}</td></tr>`), 6, 'no active miners');
       rows('t_pending', (d.pending||[]).map(x =>
-        `<tr><td class="mono">${trunc(x.address)}</td><td class="num mono">${x.reward}</td></tr>`), 2, 'nothing pending');
+        `<tr><td class="mono">${esc(trunc(x.address))}</td><td class="num mono">${esc(x.reward)}</td></tr>`), 2, 'nothing pending');
       rows('t_payouts', (d.payouts||[]).map(x =>
-        `<tr><td class="mono">${trunc(x.recipient)}</td><td class="num mono">${x.amount}</td><td class="num">${x.height??''}</td><td>${x.time||''}</td></tr>`), 4, 'no recent payouts');
+        `<tr><td class="mono">${esc(trunc(x.recipient))}</td><td class="num mono">${esc(x.amount)}</td><td class="num">${esc(x.height)}</td><td>${esc(x.time)}</td></tr>`), 4, 'no recent payouts');
       $('updated').textContent = 'updated ' + new Date().toLocaleTimeString()
         + (n.node_version ? ' · node ' + n.node_version : '')
         + (n.uptime ? ' · up ' + Math.floor(n.uptime/3600) + 'h' : '');

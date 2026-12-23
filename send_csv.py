@@ -18,6 +18,7 @@ NO SAFETY there beyond that: be sure what you do.
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -27,7 +28,8 @@ from wallet_helpers import amount_str
 
 __version__ = "0.1.0"
 
-SEND_PATH = "send_nogui_noconf.py"
+# resolved next to this script, not against the cwd (run from elsewhere, every row used to "fail")
+SEND_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "send_nogui_noconf.py")
 PYTHON_EXECUTABLE = sys.executable or "python3"
 
 

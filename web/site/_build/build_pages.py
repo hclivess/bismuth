@@ -67,9 +67,9 @@ NET_JS = """<script>
     if(tip===top)return; var first=!top; top=tip;
     get('/api/headers/range/'+Math.max(1,tip-3)+'/'+tip).then(function(h){
       $('k-blocks').innerHTML=(h.headers||[]).slice().reverse().map(function(b,i){
-        return "<li"+(i===0&&!first?" class='new'":"")+"><a href='"+X+"#/block/"+b.block_height+"'>"+nf(b.block_height)+"</a>"+
-          "<span class='h'>"+esc(String(b.block_hash).slice(0,16))+"…</span><span>"+b.txs+" tx</span>"+
-          "<span class='t' data-ts='"+b.timestamp+"'>"+ago(b.timestamp)+"</span></li>"}).join('');
+        return "<li"+(i===0&&!first?" class='new'":"")+"><a href='"+X+"#/block/"+esc(b.block_height)+"'>"+nf(b.block_height)+"</a>"+
+          "<span class='h'>"+esc(String(b.block_hash).slice(0,16))+"…</span><span>"+esc(b.txs)+" tx</span>"+
+          "<span class='t' data-ts='"+esc(b.timestamp)+"'>"+ago(b.timestamp)+"</span></li>"}).join('');
     }).catch(function(){});
   }
   function tick(){

@@ -106,7 +106,7 @@ def _build_block(node, mined):
     what mine_nonce returned: post-fork the bare PoW nonce; pre-fork the openfield (prefix+nonce)."""
     block_send = []
     for m in mp.MEMPOOL.transactions()[:MAX_TX_PER_BLOCK]:
-        block_send.append((str(m[0]), str(m[1][:56]), str(m[2][:56]), '%.8f' % float(m[3]),
+        block_send.append((str(m[0]), str(m[1][:56]), str(m[2][:56]), str(m[3]),   # exact '%.8f' string
                            str(m[4]), str(m[5]), str(m[6]), str(m[7])))
     ts = '%.2f' % time.time()
     addr = node.keys.address

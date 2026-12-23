@@ -86,7 +86,11 @@ def keys_save(private_key_readable: str, public_key_readable: str, address: str,
     wallet_dict['Address'] = address
     if not isinstance(file, str):
         file = file.name
-    with open(file, 'w') as keyfile:
+    # the file holds the (possibly unencrypted) private key: owner-only, also when it already existed
+    fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+    with os.fdopen(fd, 'w') as keyfile:
         json.dump(wallet_dict, keyfile)
 
 

@@ -310,7 +310,7 @@ class Fork():
         #self.REWARD_MAX = 5 #HACK
 
     def limit_version(self, node):
-        for allowed_version in node.version_allow:
+        for allowed_version in list(node.version_allow):   # a copy: removing while iterating skips entries
             if allowed_version in self.versions_remove:
                 node.logger.app_log.warning(f"Beginning to reject old protocol versions - block {node.last_block}")
                 node.version_allow.remove(allowed_version)

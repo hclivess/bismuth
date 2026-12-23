@@ -1,6 +1,5 @@
-# Optipoolware deps. The web explorer is now pure stdlib (http.server) — no flask, no tornado.
-pyinstaller
-pycryptodome
-simple-crypt
-PySocks
-requests
+# Optipoolware deps. The pool imports the node's own modules (essentials, mining_heavy3, kvstore, ...) from
+# the repo root, so it needs the node runtime set: pycryptodomex (the `Cryptodome` namespace — NOT
+# pycryptodome, which installs `Crypto`), PySocks, base58, lmdb (the pool's own LMDB share store), msgpack.
+# The web explorer is pure stdlib (http.server) — no flask, no tornado. Python 3.11+ (stdlib tomllib).
+-r ../requirements-node.txt

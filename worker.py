@@ -383,5 +383,15 @@ def worker(host, port, node):
                 node.logger.app_log.info(f"Ending thread, because {e}")
                 return
 
+    # The loop also ends WITHOUT an exception (the peer was banned — by consensus_add's strike or by another
+    # thread — or we are stopping). Do the same cleanup as the exception path, or the ip:port stays in
+    # connection_pool (inflating outbound_count; can_connect_to then refuses this peer until restart), its
+    # height stays in the consensus pool, and the socket is left open.
+    node.peers.remove_client(this_client)
+    node.peers.consensus_remove(peer_ip)
+    try:
+        s.close()
+    except Exception:
+        pass
     if not node.peers.version_allowed(host, node.version_allow):
-        node.logger.app_log.warning(f"Outbound: Ending thread, because {host} has too old a version: {node.peers.ip_to_mainnet[host]}")
+        node.logger.app_log.warning(f"Outbound: Ending thread, because {host} has too old a version: {node.peers.ip_to_mainnet.get(host)}")

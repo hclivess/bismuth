@@ -52,7 +52,7 @@ def test_tx_enters_then_confirmed(client):
 
 def test_duplicate_not_double_counted(client):
     client.mine(2)
-    ts = "%.2f" % time.time()
+    ts = "%.2f" % (time.time() - 1)
     signed = essentials.sign_rsa(ts, client.address, client.address, 1.0, "", "",
                                  client.key, client.public_key_b64encoded)
     tx = list(signed)
@@ -65,7 +65,7 @@ def test_duplicate_not_double_counted(client):
 
 def test_bad_signature_rejected(client):
     client.mine(2)
-    ts = "%.2f" % time.time()
+    ts = "%.2f" % (time.time() - 1)
     signed = list(essentials.sign_rsa(ts, client.address, client.address, 1.0, "", "",
                                       client.key, client.public_key_b64encoded))
     sig = signed[4]

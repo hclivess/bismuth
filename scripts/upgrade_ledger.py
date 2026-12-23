@@ -111,16 +111,34 @@ def rebuild_difficulty(store, anchors, log=print, batch=20000):
     return matched, mismatched
 
 
+def default_fork_height(store_path):
+    """The hf2 height for ``store_path`` (``<dir>/blockstore-<ledger>``) when ``--fork-height`` is not given:
+    the ledger's lock-in sidecar, else the operator pin (BISMUTH_HF2_FORK_HEIGHT), as the node itself loads
+    it. Without it a post-fork ledger would be reindexed as pre-fork, dropping its txid / pubkey indexes."""
+    import fork
+    base = os.path.basename(os.path.normpath(store_path))
+    if base.startswith("blockstore-"):
+        ledger_path = os.path.join(os.path.dirname(os.path.normpath(store_path)), base[len("blockstore-"):])
+        h = fork.load_locked_height(ledger_path, "hf2")
+        if h is not None:
+            return h
+    pin = os.environ.get("BISMUTH_HF2_FORK_HEIGHT")
+    return int(pin) if pin not in (None, "", "0") else None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("store", help="block store directory (e.g. static/blockstore-ledger.db)")
     ap.add_argument("--anchor", action="append", default=[], help="REST node base URL for difficulty anchors")
-    ap.add_argument("--fork-height", type=int, default=None)
+    ap.add_argument("--fork-height", type=int, default=None,
+                    help="hf2 activation height (default: the ledger's lock-in sidecar / BISMUTH_HF2_FORK_HEIGHT)")
     ap.add_argument("--skip-difficulty", action="store_true")
     args = ap.parse_args()
 
+    if args.fork_height is None:
+        args.fork_height = default_fork_height(args.store)
     store = block_store.BlockStore(args.store)
-    print(f"store {args.store}: tip {store.tip()}, schema {store.schema()}")
+    print(f"store {args.store}: tip {store.tip()}, schema {store.schema()}, hf2 height {args.fork_height}")
     if not args.skip_difficulty:
         anchors = fetch_anchors(args.anchor)
         print(f"{len(anchors)} difficulty anchors")

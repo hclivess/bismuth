@@ -169,9 +169,10 @@ class TorManager:
         return False
 
     def _publish_onion(self):
-        """Create an EPHEMERAL v3 hidden service mapping <onion>:node.port -> 127.0.0.1:node.port. The
-        ED25519 key is persisted (0600) so the .onion is stable across restarts, unless tor_onion_key is
-        empty (throwaway address)."""
+        """Create an EPHEMERAL v3 hidden service mapping <onion>:node.port -> 127.0.0.1:<target>, where
+        target is node.tor_onion_target_port: a loopback listener used ONLY by the onion, so the node can tell
+        onion peers (which tor forwards from 127.0.0.1) from real local clients. The ED25519 key is persisted
+        (0600) so the .onion is stable across restarts, unless tor_onion_key is empty (throwaway address)."""
         key_path = getattr(self.node, "tor_onion_key", "") or ""
         key_type, key_content = "NEW", "ED25519-V3"
         if key_path and os.path.exists(key_path):
@@ -184,7 +185,8 @@ class TorManager:
         try:
             port = int(getattr(self.node, "port", 5658))
             resp = self._controller.create_ephemeral_hidden_service(
-                {port: "127.0.0.1:%d" % port}, key_type=key_type, key_content=key_content,
+                {port: "127.0.0.1:%d" % int(getattr(self.node, "tor_onion_target_port", None) or port)},
+                key_type=key_type, key_content=key_content,
                 await_publication=True)
             self._onion = resp.service_id + ".onion"
             if key_path and resp.private_key:            # persist on first creation

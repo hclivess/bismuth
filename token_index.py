@@ -339,7 +339,7 @@ class TokenIndex:
     # ---- token rollback (reorg: drop everything at height >= h) -----------
     def tokens_rollback(self, height):
         """Undo every token op at block_height >= ``height``: range-scan the height-ordered journal, reverse
-        each op's cred/deb/addrtok/count/registry/seen effects, and reset the anchor to height-1. Mirrors
+        each op's cred/deb/addrtok/count/registry/seen effects, and lower the anchor to height-1. Mirrors
         dropping every token op at or above ``height`` (so a later pass re-applies the range)."""
         floor = _hbe(int(height))
         with self.store.txn(write=True) as txn:
@@ -360,7 +360,10 @@ class TokenIndex:
                 else:  # noop
                     txn.delete(self.seen, op["txid"].encode())
                 txn.delete(self.journal, jk)
-            txn.put(self.meta, b"tok_anchor", str(max(0, int(height) - 1)).encode())
+            # lower the anchor to the rollback point, never raise it: an anchor below it (history not yet
+            # projected) must stay, or the next backfill would skip that history
+            txn.put(self.meta, b"tok_anchor", str(max(0, min(self._get_int(txn, self.meta, b"tok_anchor", 0),
+                                                             int(height) - 1))).encode())
 
     # ---- alias writes ----------------------------------------------------
     def has_alias(self, alias: str) -> bool:
@@ -487,7 +490,8 @@ class TokenIndex:
                     txn.put(self.alias_fwd, ab, json.dumps({"a": prev, "h": prev_h}).encode())
                     txn.put(self.alias_rev, prev.encode() + _SEP + _hbe(prev_h) + _SEP + ab, b"")
                 txn.delete(self.ajournal, jk)
-            txn.put(self.meta, b"alias_anchor", str(max(0, int(height) - 1)).encode())
+            txn.put(self.meta, b"alias_anchor", str(max(0, min(self._get_int(txn, self.meta, b"alias_anchor", 0),
+                                                               int(height) - 1))).encode())
 
     # ---- stats / lifecycle -----------------------------------------------
     def stats(self) -> dict:

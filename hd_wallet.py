@@ -80,7 +80,10 @@ class HDNode:
     # --- derivation ---------------------------------------------------------
     def child(self, index: int) -> "HDNode":
         """CKDpriv: derive the child at ``index`` (>= HARDENED for a hardened child)."""
-        index &= 0xFFFFFFFF
+        # ser32(i) is defined only for 0 <= i < 2^32: reject rather than mask, or -1 / 2^32 + k would
+        # silently alias a different (hardened) child.
+        if not isinstance(index, int) or not 0 <= index <= 0xFFFFFFFF:
+            raise ValueError("BIP32 child index out of range: %r" % (index,))
         if index & HARDENED:
             data = b"\x00" + self.key + index.to_bytes(4, "big")
         else:
@@ -100,7 +103,12 @@ class HDNode:
         parts = [p for p in path.replace(" ", "").split("/") if p and p.lower() != "m"]
         for p in parts:
             hardened = p[-1] in ("'", "h", "H")
-            n = int(p[:-1] if hardened else p)
+            digits = p[:-1] if hardened else p
+            # strict: plain ASCII digits, 0 <= n < 2^31 (an index >= 2^31 written without ' would otherwise
+            # silently become hardened — m/2147483648 == m/0' — and int() accepts '-1', '+5', ' 5', '٣')
+            if not (digits and digits.isascii() and digits.isdigit()) or int(digits) >= HARDENED:
+                raise ValueError("invalid BIP32 path component %r in %r" % (p, path))
+            n = int(digits)
             node = node.child(n + HARDENED if hardened else n)
         return node
 
@@ -158,6 +166,9 @@ class HDWallet:
 
     def node_at(self, index: int, account: int = 0, change: int = 0) -> HDNode:
         """The leaf node m/44'/coin'/account'/change/index. change=0 external (receive), 1 internal."""
+        for what, v in (("account", account), ("change", change), ("index", index)):
+            if not isinstance(v, int) or not 0 <= v < HARDENED:
+                raise ValueError("BIP44 %s out of range (0..2^31-1): %r" % (what, v))
         return self.account_node(account).child(change).child(index)
 
     def receive_address(self, index: int, account: int = 0) -> str:

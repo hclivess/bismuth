@@ -12,9 +12,11 @@ are OFF by default:
     own ledger dir (``kvstore.store_path(ledger_path, "blockstore")``), and verifies tip height + tip
     block_hash before trusting it.
 
-Untrusted-source safety: the tip height + tip block_hash check fast-rejects corruption/forgery, and the
-downloaded ledger is STILL fully re-validated by the digester as the node syncs forward — that full
-re-validation is the real forgery backstop.
+Trust model: the tip height + tip block_hash check only proves the stream is the env the SAME peer
+advertised (it fast-rejects truncation/corruption, not forgery). Nothing re-validates the snapshot's
+history: the digester validates only the blocks synced ABOVE the snapshot tip, and the history, the
+difficulty records and every derived index (balances included) are taken from the peer as served. Fetch
+only from peers you trust (``bootstrap_p2p_peers``); ``sync_from_genesis`` is the trustless path.
 """
 import json
 import os
@@ -31,7 +33,7 @@ def db_snapshot_info(node):
     """The manifest for a DB-DIRECT snapshot served straight from this node's live LMDB ledger, or ``None``
     if the node has no ledger open yet (or it is empty) — then there is nothing to serve. Reads only the
     store's tip — O(1), no scan, no file. The tip block_hash lets a fetcher fast-reject a truncated/forged
-    stream before the digester's full forward re-validation."""
+    stream (it does not prove the history: see the module docstring)."""
     bs = _ledger(node)
     if bs is None:
         return None
@@ -110,8 +112,8 @@ def _discard_dir(dest_dir):
 
 def _verify_db_snapshot(dest_dir, info, log=None):
     """Reopen the streamed env and confirm its tip height + tip block_hash match the advertised manifest.
-    Fast-rejects a corrupt/truncated/wrong-tip stream; the digester's forward re-validation remains the
-    forgery backstop. Returns True iff the store opens and the tip matches."""
+    Fast-rejects a corrupt/truncated/wrong-tip stream; it is NOT a forgery check (the manifest comes from
+    the same peer). Returns True iff the store opens and the tip matches."""
     try:
         from block_store import BlockStore
     except Exception:
@@ -139,7 +141,8 @@ def fetch_db_from_peers(node, cands, dest_dir, timeout=300, info_timeout=8):
     """Query each peer's ``/api/snapshot/info``, pick the highest-height DB-direct (LMDB) snapshot, stream
     ``/api/snapshot`` into ``<dest_dir>/data.mdb`` (the whole ledger env), and VERIFY it (tip height + tip block_hash) by reopening the store.
     Returns ``(dest_dir, info)`` on success, else ``None``. Never raises — a bad peer is skipped and a
-    failed/verify-mismatch download discards the dir. The digester still re-validates the chain forward."""
+    failed/verify-mismatch download discards the dir. The snapshot's history is trusted as served (see the
+    module docstring); only blocks synced above it are validated."""
     log = getattr(getattr(node, "logger", None), "app_log", None)
     best = None
     for host, port in cands:

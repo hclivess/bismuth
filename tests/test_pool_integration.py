@@ -66,6 +66,8 @@ def test_pool_block_and_payout():
     node = None
     pool = None
     preexisting = {f for f in _GEN_FILES if os.path.exists(os.path.join(ROOT, f))}
+    # a real pool operating from this directory owns its poolstore/ (share ledger): never delete it
+    poolstore_preexisting = os.path.exists(os.path.join(ROOT, "poolstore"))
     try:
         # --- start a fresh regnet node (socket 3030, REST 3031 from config_custom) ---
         _clean_state()
@@ -167,4 +169,5 @@ def test_pool_block_and_payout():
                 os.remove(os.path.join(ROOT, f))
             except OSError:
                 pass
-        shutil.rmtree(os.path.join(ROOT, "poolstore"), ignore_errors=True)   # the pool's LMDB store
+        if not poolstore_preexisting:
+            shutil.rmtree(os.path.join(ROOT, "poolstore"), ignore_errors=True)   # the pool's LMDB store

@@ -205,6 +205,9 @@ class BlockStore:
             setattr(self, name, self.store.open_db(name))
         self.env = getattr(self.store, "env", None)
         self.readonly = readonly
+        # bumped by every rollback: lets per-handler caches of chain-derived values (DbHandler.pubkeyget)
+        # notice a reorg made through another handler on this shared store
+        self.generation = 0
         if not readonly:
             with self.store.txn(write=True) as txn:
                 if txn.get(self.meta, b"schema") is None and txn.count(self.blocks) == 0:
@@ -417,6 +420,8 @@ class BlockStore:
                 stale = [k for k, v in txn.iterate(self.txid) if _uh(v) > to_height]
                 for k in stale:
                     txn.delete(self.txid, k)
+        if heights:
+            self.generation += 1
         return removed
 
     def put_difficulties(self, items):
@@ -448,11 +453,17 @@ class BlockStore:
 
     def reindex(self, fork_height=None, batch=2000, progress=None):
         """Rebuild every derived index (sig, addr, bal, txid, pkref, txcount) from the blocks.
-        Recovery / upgrade tool; the live node maintains them incrementally in commit_block/rollback."""
+        Recovery / upgrade tool; the live node maintains them incrementally in commit_block/rollback.
+
+        The rebuild spans many transactions, so the schema mark is withheld until it completes: a reindex
+        that dies part-way leaves a store the node refuses to open (half-built indexes, no balances)
+        instead of one it would run consensus on."""
         with self.store.txn(write=True) as txn:
+            schema = txn.get(self.meta, b"schema")
             for db in (self.sig, self.addr, self.bal, self.txid, self.pkref):
                 txn.drop(db)
             txn.delete(self.meta, b"txcount")
+            txn.delete(self.meta, b"schema")
         tip = self.tip() or 0
         acc, ntx = {}, 0
         h = 1
@@ -473,6 +484,8 @@ class BlockStore:
                 acc.setdefault(str(a), [0, 0, 0, 0])[1] += int(u)
             self._apply_balances(txn, acc)
             txn.put(self.meta, b"txcount", _hk(ntx))
+            if schema is not None:
+                txn.put(self.meta, b"schema", schema)
         return ntx
 
     # ------------------------------------------------------------------ block reads

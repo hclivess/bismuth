@@ -94,6 +94,10 @@ new_pow = False        # blake2b Heavy3 active for the block being mined?
 cb_prefix = ""         # optional fork signal: fork.FORK2_SIGNAL ("hf2") or ""
 new_hash = None        # current work: the node's tip hash (set by worker(); shares must match it)
 new_diff = None        # current network difficulty (set by worker())
+new_time = 0.0         # timestamp of the node's tip block (set by worker(); paydb skips payouts while stale)
+
+MAX_SHARE_BODY = 16384      # bytes: a share is a small JSON object; refuse anything larger (memory DoS)
+MAX_TX_PER_BLOCK = 1000     # same cap as miner.MAX_TX_PER_BLOCK (keeps a found block under the REST body cap)
 
 
 def _refresh_fork_state(tip_height):
@@ -134,7 +138,7 @@ def payout(payout_threshold,myfee,othfee):
     app_log.info("Current pool fee is {} Percent".format(str(myfee)))
 
     store = get_store()
-    unpaid = store.unpaid()
+    unpaid, snapshot_seq = store.unpaid_snapshot()
     by_address = pool_store.unpaid_sum_by_address(unpaid)
 
     #get sum of all shares not paid
@@ -225,9 +229,14 @@ def payout(payout_threshold,myfee,othfee):
             openfield = "pool"
             keep = 0
             fee = float(essentials.fee_calculate(openfield, operation=str(keep), base_fee=_base_fee))
+            if claim - fee <= 0:
+                # e.g. a tiny alt-fee share: the tx fee would make the amount zero/negative -> never valid.
+                # Leave the shares unpaid so they accrue to the next round instead of being written off.
+                app_log.warning("Payout to {} of {} does not cover the fee {}; deferred".format(recipient, claim, fee))
+                continue
             #make payout
 
-            timestamp = '%.2f' % time.time()
+            timestamp = '%.2f' % (time.time() - 5)  # clock-skew margin: the node refuses future txs
             transaction = (str(timestamp), str(address), str(recipient), '%.8f' % float(claim - fee), str(keep), str(openfield))  # this is signed
             # print transaction
 
@@ -264,7 +273,7 @@ def payout(payout_threshold,myfee,othfee):
                 app_log.warning("Invalid signature, skipping payout")
                 reply = "Invalid signature"
 
-            store.mark_paid(recipient)
+            store.mark_paid(recipient, upto=snapshot_seq)
 
         if payout_passed == 1:
             store.touch_timestamps(time.time())
@@ -274,12 +283,11 @@ def payout(payout_threshold,myfee,othfee):
 
 
 def s_test(testString):
-
-    if testString.isalnum():
-        if (re.search('[abcdef]',testString)):
-            if len(testString) == 56:
-                return True
-    else:
+    """A payable miner address. Was "56 alnum chars incl. one of a-f", which let non-hex junk through (its
+    payouts are rejected by the node yet the shares are marked paid); use the node's own address check."""
+    try:
+        return isinstance(testString, str) and len(testString) <= 128 and bool(essentials.address_validate(testString))
+    except Exception:
         return False
 
 def n_test(testString):
@@ -323,7 +331,13 @@ def worker(s_time):
             # node REST instead of the socket blocklast/diffget commands
             st = _node_get("/status")
             new_hash = st.get("last_block_hash")
-            new_time = st.get("server_timestamp")
+            # the TIP BLOCK's timestamp (the coinbase is the block's last tx): paydb's "node over 5 mins out"
+            # guard needs the chain's freshness, not the node's wall clock (server_timestamp, a string)
+            try:
+                _tip_txs = _node_get("/block/height/%d" % int(st.get("blocks"))).get("transactions") or []
+                new_time = float(_tip_txs[-1]["timestamp"])
+            except Exception as e:
+                app_log.warning("Could not read the tip block timestamp: {}".format(e))
             new_diff = math.floor(float(_node_get("/difficulty").get("difficulty")))
             # hf2: refresh new_pow + the coinbase prefix from the node for the block we're about to mine
             _refresh_fork_state(st.get("blocks"))
@@ -353,6 +367,15 @@ def _build_work():
             "netdiff": new_diff, "cb_prefix": "" if new_pow else cb_prefix, "new_pow": new_pow}
 
 
+def _finite_number(v, default=0):
+    """A miner-reported number coerced to a finite, non-negative int (anything else -> ``default``)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return int(f) if math.isfinite(f) and 0 <= f < 1e15 else default
+
+
 def process_share(miner_address, sh):
     """Validate a miner's submitted share and, if it meets the NETWORK difficulty, build + sign + submit
     the block (via the node REST POST /api/block, socket broadcast as fallback). Record the share. Returns
@@ -364,10 +387,10 @@ def process_share(miner_address, sh):
     block_timestamp = str(sh.get("block_timestamp"))
     nonce = str(sh.get("nonce"))
     mine_hash = str(sh.get("blockhash"))
-    mrate = sh.get("rate", 0)
-    bname = str(sh.get("worker_base", ""))
-    wnum = sh.get("workers", 1)
-    wstr = str(sh.get("worker_num", ""))
+    mrate = _finite_number(sh.get("rate", 0))       # miner-reported stats: stored per share and summed by
+    bname = str(sh.get("worker_base", ""))[:64]      # the dashboard, so bound them (a "nan"/"inf" rate or a
+    wnum = _finite_number(sh.get("workers", 1))     # huge name broke /api/stats or bloated the store)
+    wstr = str(sh.get("worker_num", ""))[:16]
     wname = "{}{}".format(bname, wstr)
 
     if not n_test(nonce):
@@ -391,7 +414,7 @@ def process_share(miner_address, sh):
     block_found = real_diff >= int(diff)
     if block_found:
         app_log.warning("Network difficulty met -- building + submitting block")
-        result = _node_get("/mempool").get("transactions", [])
+        result = _node_get("/mempool").get("transactions", [])[:MAX_TX_PER_BLOCK]
         app_log.warning("Pulled {} mempool tx(s) from the node".format(len(result)))
         block_send = []
         for d in result:
@@ -454,13 +477,16 @@ def process_share(miner_address, sh):
     saved = False
     duplicate = False
     store = get_store()
-    if store.nonce_seen(nonce):
+    # the share-reuse guard is keyed on (work hash, nonce): the PoW covers both, and the guard is cleared
+    # every payout run, so a nonce alone would let a round's shares be replayed if the tip had not moved
+    share_key = db_block_hash + ":" + nonce
+    if store.nonce_seen(share_key):
         app_log.warning("Miner trying to reuse a share, ignored")
         duplicate = True
     elif real_diff >= diff_shares:
         rec = {"address": str(miner_address), "shares": 1, "timestamp": '%.2f' % time.time(), "paid": "0",
                "rate": str(mrate), "name": bname, "workers": str(wnum), "subname": wname}
-        if store.record_share(nonce, rec):
+        if store.record_share(share_key, rec):
             saved = True
         else:                                   # raced a concurrent submit of the same nonce
             app_log.warning("Miner trying to reuse a share, ignored")
@@ -500,7 +526,14 @@ def _make_pool_handler():
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
+                if n > MAX_SHARE_BODY:
+                    self.close_connection = True
+                    self._send(413, {"error": "share too large"})
+                    return
                 sh = json.loads(self.rfile.read(n) or b"{}") if n > 0 else {}
+                if not isinstance(sh, dict):
+                    self._send(400, {"error": "share must be a JSON object"})
+                    return
                 self._send(200, process_share(str(sh.get("miner_address", "")), sh))
             except Exception as e:
                 app_log.error("Share processing error: {}".format(e))

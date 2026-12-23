@@ -45,3 +45,6 @@ config.txt
 # regnet diff-selfheal soak run artifacts (regenerate via tools/diff_selfheal_soak.py)
 tools/diff_selfheal_soak_report.json
 tools/diff_selfheal_soak.out
+
+# optipoolware runtime state (pool/pool_store.py LMDB share store, created in the pool working dir)
+poolstore/

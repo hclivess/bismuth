@@ -41,6 +41,11 @@ MAX_CONNECTIONS_PER_IP = 32
 MAX_TX_BODY = 4_000_000
 MAX_BLOCK_BODY = 16_000_000
 
+# Max calls in one JSON-RPC batch (bitcoind / eth adapters), like geth's BatchRequestLimit default. Without
+# it one small body of many cheap-to-send, expensive-to-answer calls (verbose mempool dumps …) amplifies
+# into an arbitrarily large in-memory response.
+MAX_RPC_BATCH = 1000
+
 _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 

@@ -307,7 +307,7 @@ def test_native_multisig_spend_live(client):
 
     # spend 4 BIS out of the vault, signed by owners 0 and 2 (2-of-3), to a fresh HD address
     dest = wallets[0].node_at(1).address()
-    ts = "%.2f" % time.time()
+    ts = "%.2f" % (time.time() - 1)
     tx = acct.sign_transaction([owners[0], owners[2]], ts, dest, 4, "", "msig-spend")
     client.send_raw_tx(tx)
     _mine_until(client, lambda: client.balance(dest) >= 4)
@@ -326,7 +326,7 @@ def test_under_threshold_spend_rejected_live(client):
     bal = client.balance(acct.address)
 
     # hand-build a 1-of-2 (under threshold) spend, bypassing the build-time self-verify
-    ts = "%.2f" % time.time()
+    ts = "%.2f" % (time.time() - 1)
     buf = bismuth_serialize.signature_buffer(ts, acct.address, owners[1].address(), "%.8f" % 3.0, "", "")
     idx, sig = acct.partial_sign(buf, owners[0])
     bad_sig = b64encode(MS.serialize_sigs([(idx, sig)])).decode()

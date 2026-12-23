@@ -18,6 +18,9 @@ base58
 # missing these rejects every such block ("ModuleNotFoundError" in polysign/signer_*) and silently
 # stalls -- it cannot sync past the first ed25519/ecdsa block.
 coincurve
+# REQUIRED for the secp256r1 / NIST P-256 signer (polysign/signer_secp256r1.py); a node missing it rejects
+# every secp256r1 transaction — the same silent-stall class as the ed25519/coincurve note above.
+cryptography
 # ed25519's sdist build is broken on Python 3.12 (bundled versioneer uses configparser.SafeConfigParser
 # / readfp, both removed in 3.12). On 3.12 install from source with setup.py's versioneer.get_version()
 # /get_cmdclass() calls replaced by a literal (e.g. "1.5"); older Pythons pip-install it directly.

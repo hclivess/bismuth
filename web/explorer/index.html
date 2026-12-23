@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#090c11">
 <meta name="color-scheme" content="dark">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<!--SITE:CSS--><link rel='stylesheet' href='/assets/site.css?v=705cefba97'><!--/SITE:CSS-->
+<!--SITE:CSS--><link rel='stylesheet' href='/assets/site.css?v=da3079d51b'><!--/SITE:CSS-->
 </head>
 <body>
 <!--SITE:HEADER-->
@@ -66,8 +66,10 @@ function nodeBanner(){const b=document.getElementById('nodebar');if(!b)return;
   if(API==='/api'){b.innerHTML='';return;}
   const relay=mixedContent()?' <span class="badge bg-secondary" title="The browser can\'t fetch an http node from an https page, so requests are relayed server-side through this explorer\'s own node.">relayed via this explorer\'s node</span>':'';
   b.innerHTML=`<div class="alert alert-info py-1 mb-2 small">Browsing node <span class="mono">${esc(API)}</span> · <a href="javascript:resetNode()">back to this explorer's node</a>${relay}</div>`;}
-const esc=(s)=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const short=(h,n=16)=>{h=String(h||'');return h.length>n?h.slice(0,n)+'…':h;};
+// EVERY value from the API is untrusted: chain data is attacker-chosen, and #/at/<url> points the explorer at
+// any node, which then controls the whole JSON. Escape all of it before it reaches innerHTML.
+const esc=(s)=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const short=(h,n=16)=>{h=String(h||'');return esc(h.length>n?h.slice(0,n)+'…':h);};
 const tm=(ts)=>{const d=new Date(parseFloat(ts)*1000);return isNaN(d)?'-':d.toLocaleString();};
 const ago=(ts)=>{let s=Math.max(0,Date.now()/1000-parseFloat(ts));if(s<60)return Math.floor(s)+'s ago';if(s<3600)return Math.floor(s/60)+'m ago';return Math.floor(s/3600)+'h ago';};
 function fmtAmt(a){let n=parseFloat(a);if(!isFinite(n))return esc(a);let s=n.toFixed(8).replace(/\.?0+$/,'');return s===''?'0':s;}
@@ -98,9 +100,9 @@ async function blocksList(end){
     const start=Math.max(1,end-PAGE+1);
     const h=await api(`/headers/range/${start}/${end}`);
     const rows=(h.headers||[]).slice().reverse().map(b=>`<tr>
-      <td><a href="#/block/${b.block_height}">${b.block_height}</a></td>
+      <td><a href="#/block/${esc(b.block_height)}">${esc(b.block_height)}</a></td>
       <td class="mono hash"><a class="trunc" title="${esc(b.block_hash)}" href="#/block/${esc(b.block_hash)}">${short(b.block_hash,24)}</a></td>
-      <td>${b.txs}</td><td title="${tm(b.timestamp)}">${ago(b.timestamp)}</td></tr>`).join('');
+      <td>${esc(b.txs)}</td><td title="${tm(b.timestamp)}">${ago(b.timestamp)}</td></tr>`).join('');
     const newer=end<TIP?`<a class="btn btn-sm btn-outline-info" href="#/blocks/${Math.min(TIP,end+PAGE)}">‹ Newer</a>`:'<span></span>';
     const older=start>1?`<a class="btn btn-sm btn-outline-info" href="#/blocks/${start-1}">Older ›</a>`:'<span></span>';
     setMain(`<div class="card p-3"><div class="d-flex justify-content-between align-items-center mb-2">
@@ -127,7 +129,7 @@ async function showBlock(id){
   loading();
   try{
     const isH=/^\d+$/.test(id);
-    const b=await api(isH?`/block/height/${id}`:`/block/hash/${id}`);
+    const b=await api(isH?`/block/height/${id}`:`/block/hash/${encodeURIComponent(id)}`);
     const txs=b.transactions||[];const hh=txs[0]||{};
     setMain(`<div class="card p-3">
       <h5>Block ${esc(b.block_height)}</h5>
@@ -136,7 +138,7 @@ async function showBlock(id){
       <div class="mb-3">
         <a class="btn btn-sm btn-outline-secondary" href="#/block/${(+b.block_height)-1}">‹ prev</a>
         <a class="btn btn-sm btn-outline-secondary" href="#/block/${(+b.block_height)+1}">next ›</a>
-        <a class="btn btn-sm btn-outline-secondary" href="#/blocks/${b.block_height}">in list</a>
+        <a class="btn btn-sm btn-outline-secondary" href="#/blocks/${esc(b.block_height)}">in list</a>
         <span class="ms-2 subtle">${txs.length} transaction(s)</span></div>
       ${txTable(txs)}</div>`);
   }catch(e){errBox(e);}
@@ -177,8 +179,8 @@ async function tokensList(){
   try{const d=await api('/tokens');
     const rows=(d.tokens||[]).map(t=>`<tr>
       <td><a href="#/token/${encodeURIComponent(t.token)}">${esc(t.token)}</a></td>
-      <td>${t.transfers}</td></tr>`).join('');
-    setMain(`<div class="card p-3"><h5>Tokens <span class="subtle small">(${d.count})</span></h5>
+      <td>${esc(t.transfers)}</td></tr>`).join('');
+    setMain(`<div class="card p-3"><h5>Tokens <span class="subtle small">(${esc(d.count)})</span></h5>
       ${d.count?`<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Token</th><th>Transfers</th></tr></thead><tbody>${rows}</tbody></table></div>`
         :'<p class="subtle">No tokens issued on this chain yet.</p>'}</div>`);
   }catch(e){errBox(e);}
@@ -192,8 +194,8 @@ async function showToken(name){
     setMain(`<div class="card p-3"><h5>Token <span class="mono">${esc(d.token)}</span></h5>
       <div class="row g-2 mb-3">
         <div class="col"><div class="card stat p-2"><div class="l">supply</div><div class="v">${Number(d.supply).toLocaleString()}</div></div></div>
-        <div class="col"><div class="card stat p-2"><div class="l">holders</div><div class="v">${d.holder_count}</div></div></div>
-        <div class="col"><div class="card stat p-2"><div class="l">transfers</div><div class="v">${d.transfers}</div></div></div></div>
+        <div class="col"><div class="card stat p-2"><div class="l">holders</div><div class="v">${esc(d.holder_count)}</div></div></div>
+        <div class="col"><div class="card stat p-2"><div class="l">transfers</div><div class="v">${esc(d.transfers)}</div></div></div></div>
       <h6>Holders</h6>
       <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Address</th><th>Balance</th></tr></thead><tbody>${rows}</tbody></table></div></div>`);
   }catch(e){errBox(e);}
@@ -219,9 +221,9 @@ async function nodesList(){
       :n.connected?'<span class="badge badge-coinbase">connected</span>':'<span class="badge bg-secondary">known</span>';
     const rows=nodes.map(n=>`<tr>
       <td class="mono"><a href="#/at/${encodeURIComponent('http://'+n.ip+':5659')}" title="browse this node's API">${esc(n.ip)}</a>${n.whitelisted?' <span class="badge bg-info">wl</span>':''}</td>
-      <td>${n.height==null?'-':n.height}</td>
-      <td>${n.behind==null?'-':(n.behind===0?'tip':('−'+n.behind))}</td>
-      <td class="mono">${esc(n.version||'-')}</td><td>${n.reputation}</td><td>${badge(n)}</td></tr>`).join('');
+      <td>${n.height==null?'-':esc(n.height)}</td>
+      <td>${n.behind==null?'-':(n.behind===0?'tip':('−'+esc(n.behind)))}</td>
+      <td class="mono">${esc(n.version||'-')}</td><td>${esc(n.reputation)}</td><td>${badge(n)}</td></tr>`).join('');
     setMain(`<div class="card p-3"><h5>Network <span class="subtle small">(${nodes.length} nodes · consensus ${esc(d.consensus==null?'-':d.consensus)})</span></h5>
       ${nodes.length?`<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Node</th><th>Height</th><th>Δ</th><th>Version</th><th>Reputation</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`
         :'<p class="subtle">No peers visible right now.</p>'}
@@ -283,9 +285,10 @@ async function supplyView(){
 // ---- Statistics page: inline-SVG charts + node geomap, zero external deps ----
 function svgBars(data,{w=880,h=240,pad=36}={}){
   if(!data.length)return '<div class="subtle">No data.</div>';
+  data=data.map(d=>({k:d.k,v:Number(d.v)||0}));
   const max=Math.max(...data.map(d=>d.v),1),bw=(w-pad*2)/data.length;
   const bars=data.map((d,i)=>{const bh=(h-pad*2)*(d.v/max),x=pad+i*bw,y=h-pad-bh;
-    return `<rect x="${(x+1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${bh.toFixed(1)}" fill="#6aa8f0"><title>${esc(d.k)}: ${d.v.toLocaleString()}</title></rect>`;}).join('');
+    return `<rect x="${(x+1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${bh.toFixed(1)}" fill="#6aa8f0"><title>${esc(d.k)}: ${esc(d.v.toLocaleString())}</title></rect>`;}).join('');
   const step=Math.max(1,Math.ceil(data.length/12));
   const labels=data.map((d,i)=>i%step===0?`<text x="${(pad+i*bw+bw/2).toFixed(1)}" y="${h-pad+14}" font-size="10" fill="#8e9bab" text-anchor="middle">${esc(d.k)}</text>`:'').join('');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" style="max-width:100%">
@@ -352,7 +355,7 @@ async function statsView(){
     // so the stats summary shows only stats-SPECIFIC cards, and skips any that are null (no empty cards).
     const cardsArr=[];
     if(sum){
-      if(sum.avg_block_time!=null)cardsArr.push(['Avg block',sum.avg_block_time+'s']);
+      if(sum.avg_block_time!=null)cardsArr.push(['Avg block',esc(sum.avg_block_time)+'s']);
       cardsArr.push(['Mempool',nf(sum.mempool)]);
       if(sum.tokens!=null)cardsArr.push(['Tokens',nf(sum.tokens)]);
     }
@@ -376,18 +379,18 @@ async function statsView(){
     const dseries=(diff.series||[]).filter(d=>d.difficulty!=null).map(d=>({x:d.height,y:Number(d.difficulty),lbl:d.timestamp?new Date(d.timestamp*1000).toLocaleDateString():('#'+d.height)}));
     const diffBlock=dseries.length>1?svgLine(dseries):'<p class="subtle py-3">No difficulty history.</p>';
     const richBlock=rich.status==='computing'?computingMsg('address balances')
-      :(rich.rich&&rich.rich.length)?`<div class="table-responsive" style="max-height:460px;overflow:auto"><table class="table table-sm align-middle"><thead><tr><th>#</th><th>Address</th><th class="text-end">Balance (BIS)</th></tr></thead><tbody>${rich.rich.map(r=>`<tr><td>${r.rank}</td><td>${addrLink(r.address)}</td><td class="text-end mono">${nf(r.balance,4)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="subtle py-3">No data yet.</p>';
+      :(rich.rich&&rich.rich.length)?`<div class="table-responsive" style="max-height:460px;overflow:auto"><table class="table table-sm align-middle"><thead><tr><th>#</th><th>Address</th><th class="text-end">Balance (BIS)</th></tr></thead><tbody>${rich.rich.map(r=>`<tr><td>${esc(r.rank)}</td><td>${addrLink(r.address)}</td><td class="text-end mono">${nf(r.balance,4)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="subtle py-3">No data yet.</p>';
     const minersBlock=miners.status==='computing'?computingMsg('the mining distribution')
-      :(miners.miners&&miners.miners.length)?`<div class="table-responsive" style="max-height:460px;overflow:auto"><table class="table table-sm align-middle"><thead><tr><th>#</th><th>Miner</th><th class="text-end">Blocks</th><th class="text-end">Share</th><th class="text-end">Reward</th></tr></thead><tbody>${miners.miners.map(m=>`<tr><td>${m.rank}</td><td>${addrLink(m.address)}</td><td class="text-end">${nf(m.blocks)}</td><td class="text-end">${nf(m.share,2)}%</td><td class="text-end mono">${compact(m.reward)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="subtle py-3">No data yet.</p>';
+      :(miners.miners&&miners.miners.length)?`<div class="table-responsive" style="max-height:460px;overflow:auto"><table class="table table-sm align-middle"><thead><tr><th>#</th><th>Miner</th><th class="text-end">Blocks</th><th class="text-end">Share</th><th class="text-end">Reward</th></tr></thead><tbody>${miners.miners.map(m=>`<tr><td>${esc(m.rank)}</td><td>${addrLink(m.address)}</td><td class="text-end">${nf(m.blocks)}</td><td class="text-end">${nf(m.share,2)}%</td><td class="text-end mono">${compact(m.reward)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="subtle py-3">No data yet.</p>';
     const bigBlock=big.status==='computing'?computingMsg('the largest transactions')
-      :(big.txs&&big.txs.length)?`<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th class="text-end">Amount (BIS)</th><th>From</th><th>To</th><th>Block</th><th>Date</th></tr></thead><tbody>${big.txs.map(t=>`<tr><td class="text-end mono">${nf(t.amount,4)}</td><td>${addrLink(t.sender)}</td><td>${addrLink(t.recipient)}</td><td><a href="#/block/${t.height}">${nf(t.height)}</a></td><td class="subtle small">${t.timestamp?new Date(t.timestamp*1000).toLocaleDateString():'-'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="subtle py-3">No data yet.</p>';
+      :(big.txs&&big.txs.length)?`<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th class="text-end">Amount (BIS)</th><th>From</th><th>To</th><th>Block</th><th>Date</th></tr></thead><tbody>${big.txs.map(t=>`<tr><td class="text-end mono">${nf(t.amount,4)}</td><td>${addrLink(t.sender)}</td><td>${addrLink(t.recipient)}</td><td><a href="#/block/${esc(t.height)}">${nf(t.height)}</a></td><td class="subtle small">${t.timestamp?new Date(t.timestamp*1000).toLocaleDateString():'-'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="subtle py-3">No data yet.</p>';
     const gpts=(geo.points||[]);
     const geoBlock=geo.status==='disabled'?'<p class="subtle py-3">Node geolocation disabled (rest_api_geo=False).</p>'
       :geo.status==='computing'?'<p class="subtle py-3">Locating peers on the map… (refreshes automatically).</p>'
       :gpts.length?svgGeo(gpts):'<p class="subtle py-3">No geolocated peers yet.</p>';
-    const ctable=(geo.countries||[]).slice(0,25).map(c=>`<tr><td>${esc(c.country||c.cc||'?')}</td><td>${c.count}</td></tr>`).join('');
+    const ctable=(geo.countries||[]).slice(0,25).map(c=>`<tr><td>${esc(c.country||c.cc||'?')}</td><td>${esc(c.count)}</td></tr>`).join('');
     const scnt=geo.status_counts||{};
-    const swatch=(col,lbl,n)=>`<span class="me-3" style="white-space:nowrap"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${col};vertical-align:middle;margin-right:5px"></span>${lbl}${n!=null?' · '+n:''}</span>`;
+    const swatch=(col,lbl,n)=>`<span class="me-3" style="white-space:nowrap"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${col};vertical-align:middle;margin-right:5px"></span>${lbl}${n!=null?' · '+esc(n):''}</span>`;
     const geoLegend=geo.status==='ok'?`<div class="subtle small mb-2">${swatch('#6aa8f0','Connected',scnt.connected||0)}${swatch('#7d8ea3','Known',scnt.known||0)}${swatch('#f07a7a','Banned',scnt.banned||0)}</div>`:'';
     setMain(`<div>
       ${cards}
@@ -423,7 +426,7 @@ function doSearch(ev){ev.preventDefault();const q=document.getElementById('q').v
   else if(/^[0-9a-fA-F]{56}$/.test(q))location.hash=`#/hashlookup/${q}`;
   else location.hash=`#/tx/${encodeURIComponent(q)}`;
   return false;}
-async function hashLookup(x){loading();try{await api(`/block/hash/${x}`);location.hash=`#/block/${x}`;}catch(_){location.hash=`#/address/${x}`;}}
+async function hashLookup(x){loading();try{await api(`/block/hash/${encodeURIComponent(x)}`);location.hash=`#/block/${x}`;}catch(_){location.hash=`#/address/${x}`;}}
 
 function router(){
   const p=(location.hash||'#/').slice(1).split('/').filter(Boolean);

@@ -8,6 +8,7 @@ and the fixed allocations.
 
 Run with: python3 -m pytest tests/test_ledger_store.py -v
 """
+import time
 import os
 import sys
 from decimal import Decimal
@@ -162,8 +163,9 @@ def test_mempool_is_in_memory_and_ordered(store):
         info = error = warning
 
     mp = mempool.Mempool(Log(), Cfg(), threading.Lock())
-    mp._txs["x"] = ("1.00", A, B, "1.00000000", "x", "pk", "", "", 100)
-    mp._txs["y"] = ("1.00", A, B, "5.00000000", "y", "pk", "", "", 200)
+    now = "%.2f" % time.time()      # templates withhold expired/expiring txs, so the rows must be current
+    mp._txs["x"] = (now, A, B, "1.00000000", "x", "pk", "", "", 100)
+    mp._txs["y"] = (now, A, B, "5.00000000", "y", "pk", "", "", 200)
     assert [t[4] for t in mp.transactions()] == ["y", "x"]
     assert [t[4] for t in mp.transactions(since=150)] == ["y"]
     assert mp.sig_check("x") and mp.count() == 2

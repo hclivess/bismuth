@@ -7,6 +7,7 @@ re-validates every transaction it includes. Thread safe (``self.lock`` guards ev
 """
 
 import block_store
+import math
 import os
 import sys
 import threading
@@ -17,6 +18,7 @@ from polysign.signerfactory import SignerFactory
 
 import bismuth_serialize
 import essentials
+import fee_dynamics
 import sigbytes
 from digest_tx import wire_fields_strict_utf8, MAX_TX_ADDRESS_LEN
 from fork import is_post_fork
@@ -32,6 +34,16 @@ DEBUG_DO_NOT_SEND_TX = False
 
 # Tx age limit (in seconds)
 REFUSE_OLDER_THAN = 60 * 60 * 2  # 2 hours
+
+# Block templates (transactions(): the local miner, mpget for pools, relay) withhold txs this close to the
+# REFUSE_OLDER_THAN bound. A block rejects a tx older than its own timestamp minus 2 h, and the block is
+# timestamped when it is FOUND, after the template was built, so a tx at the edge would make the whole block
+# invalid (and, until the next purge, every template after it).
+TEMPLATE_EXPIRY_MARGIN = 10 * 60
+
+# Atomic units in one BIS, and the u64 bound of the post-fork binary pre-image amount field.
+_UNITS = Decimal(100000000)
+_MAX_UNITS = Decimal(2 ** 64)
 
 # How long for freeze nodes that send late enough tx we already have in ledger
 FREEZE_MIN = 5
@@ -53,9 +65,10 @@ class Mempool:
 
     def __init__(self, app_log, config=None, db_lock=None, testnet=False, node=None):
         self.app_log = app_log
-        # Live authoritative source for the hf2 mirror fields (fork_height / pk_registry / base_fee /
-        # fee_post_fork). The digester also pushes these into self.* each block; reading through node closes
-        # the window between process start and the first digest. None (tests) => the self.* mirror.
+        # Live authoritative source for the hf2 mirror fields (fork_height / pk_registry). The digester also
+        # pushes these into self.* each block; reading through node closes the window between process start
+        # and the first digest. None (tests) => the self.* mirror. base_fee / fee_post_fork are informational
+        # only: admission computes the next block's fee from the ledger (fee_dynamics.next_base_fee).
         self.node = node
         self.config = config
         self.db_lock = db_lock
@@ -97,10 +110,12 @@ class Mempool:
 
     # ------------------------------------------------------------------ reads
     def transactions(self, since=None):
-        """All pooled txs as 9-tuples (8 wire fields + mergedts), largest amount first. ``since``: only txs
-        merged after that time."""
+        """Pooled txs as 9-tuples (8 wire fields + mergedts), largest amount first — the block-template and
+        relay feed. ``since``: only txs merged after that time. Txs within TEMPLATE_EXPIRY_MARGIN of the age
+        limit (or already past it but not yet purged) are withheld: a block carrying one is rejected."""
+        cutoff = time.time() - REFUSE_OLDER_THAN + TEMPLATE_EXPIRY_MARGIN
         with self.lock:
-            rows = list(self._txs.values())
+            rows = [r for r in self._txs.values() if float(r[_TS]) > cutoff]
         if since is not None:
             rows = [r for r in rows if r[_MERGED] > since]
         return sorted(rows, key=lambda r: float(r[_AMOUNT]), reverse=True)
@@ -184,7 +199,7 @@ class Mempool:
         cutoff = time.time() - REFUSE_OLDER_THAN
         with self.lock:
             self.app_log.warning("Purging mempool")
-            for sig in [s for s, r in self._txs.items() if float(r[_TS]) <= cutoff]:
+            for sig in [s for s, r in self._txs.items() if not float(r[_TS]) > cutoff]:   # NaN-safe
                 self._drop(sig)
 
     def clear(self):
@@ -196,14 +211,22 @@ class Mempool:
         with self.lock:
             self._drop(signature)
 
-    def revalidate(self, ledger=None):
-        """Re-admit every pooled tx under the CURRENT rules (A4c — called by the digester when the hf2 view
-        for the next block flips). Txs that no longer pass (e.g. signed under the pre-fork scheme) are
-        dropped instead of wedging block templates. Runs under the digester's db_lock (revert=True)."""
+    def revalidate(self, ledger=None, senders=None):
+        """Re-admit pooled txs under the CURRENT rules and ledger. Called by the digester when the hf2 view
+        for the next block flips or the next block's base fee rises (every tx), and after each block for the
+        txs of the addresses that block spent from (``senders``: their balance dropped, so a pooled spend may
+        now overspend). Txs that no longer pass are dropped instead of wedging block templates. Runs under the
+        digester's db_lock (revert=True)."""
         with self.lock:
-            rows = [list(r[:8]) for r in self._txs.values()]
-            self._txs.clear()
-            self._txids.clear()
+            if senders is None:
+                rows = [list(r[:8]) for r in self._txs.values()]
+                self._txs.clear()
+                self._txids.clear()
+            else:
+                senders = set(senders)
+                rows = [list(r[:8]) for r in self._txs.values() if r[_ADDR] in senders]
+                for r in rows:
+                    self._drop(r[_SIG])
         if rows:
             self.merge(rows, "127.0.0.1", ledger=ledger, size_bypass=True, revert=True)
         self.app_log.warning("Mempool: revalidated {} txs, {} kept".format(len(rows), self.count()))
@@ -304,6 +327,7 @@ class Mempool:
         mempool_result.append("Mempool merging started from {}".format(peer_ip))
         time_now = time.time()
         mempool_size = self.size()
+        base_fees = {}          # destination tip -> that next block's base fee (post-fork), per merge call
 
         with self.lock:
             try:
@@ -324,6 +348,8 @@ class Mempool:
                     try:
                         mempool_timestamp = '%.2f' % (quantize_two(transaction[0]))
                         mempool_timestamp_float = float(transaction[0])
+                        if not math.isfinite(mempool_timestamp_float):
+                            raise ValueError("non-finite")   # NaN passes every time comparison below
                     except Exception:
                         mempool_result.append("Mempool: Invalid timestamp {}".format(transaction[0]))
                         continue
@@ -343,6 +369,11 @@ class Mempool:
                         # consensus boundary: the legacy '%.8f' decimal-string amount the signature covers
                         mempool_amount = '%.8f' % (quantize_eight(transaction[3]))
                         mempool_amount_float = float(transaction[3])
+                        # finite and within the u64 unit field of the post-fork pre-image (else the txid
+                        # build raises and aborts the rest of this batch)
+                        if not (math.isfinite(mempool_amount_float)
+                                and quantize_eight(transaction[3]) * _UNITS < _MAX_UNITS):
+                            raise ValueError("out of range")
                     except Exception:
                         mempool_result.append("Mempool: Invalid amount {}".format(transaction[3]))
                         continue
@@ -450,14 +481,27 @@ class Mempool:
                         mempool_result.append("That transaction is already in our mempool")
                         continue
 
-                    # balance: confirmed ledger balance minus this address's still-valid pending sends + fees
+                    # balance: confirmed ledger balance minus this address's still-valid pending sends + fees,
+                    # every fee at the base fee the NEXT block charges (post-fork dynamic, else static).
                     mempool_result.append("Mempool: Received address: {}".format(mempool_address))
+                    _base_fee = None
+                    if mempool_post_fork:
+                        if last_block not in base_fees:
+                            try:
+                                base_fees[last_block] = fee_dynamics.next_base_fee(store, last_block)
+                            except Exception as e:
+                                base_fees[last_block] = None
+                                self.app_log.warning("Mempool: base fee unavailable: {}".format(e))
+                        _base_fee = base_fees[last_block]
+                        if _base_fee is None:
+                            mempool_result.append("Mempool: Cannot compute the base fee")
+                            continue
                     debit_mempool = DECIMAL0
                     _cutoff = time.time() - REFUSE_OLDER_THAN
                     _pending = [(r[_AMOUNT], r[_OF], r[_OP]) for r in self._txs.values()
                                 if r[_ADDR] == mempool_address and float(r[_TS]) > _cutoff]
                     for x in _pending:
-                        fee = essentials.fee_calculate(x[1], x[2], base_fee=self._hf('base_fee'))
+                        fee = essentials.fee_calculate(x[1], x[2], base_fee=_base_fee)
                         debit_mempool += quantize_eight(x[0]) + fee
 
                     balance_pre = store.balance(mempool_address)
@@ -470,8 +514,7 @@ class Mempool:
                         balance -= _immature
                         balance_pre -= _immature
 
-                    fee = essentials.fee_calculate(mempool_openfield, mempool_operation,
-                                                   base_fee=self._hf('base_fee'))
+                    fee = essentials.fee_calculate(mempool_openfield, mempool_operation, base_fee=_base_fee)
                     if quantize_eight(mempool_amount) > balance_pre:
                         mempool_result.append("Mempool: Sending more than owned")
                         continue

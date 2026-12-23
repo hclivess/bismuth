@@ -23,7 +23,7 @@ TOL = 1e-6
 
 def _sign(client, sender, recipient, amount, operation="", data=""):
     """Build + sign a tx (RSA, in-tree polysign) WITHOUT submitting. `sender` may be spoofed."""
-    ts = "%.2f" % time.time()
+    ts = "%.2f" % (time.time() - 1)
     signed = essentials.sign_rsa(ts, sender, recipient, amount, operation, data,
                                  client.key, client.public_key_b64encoded)
     assert signed, "local signing failed"
@@ -75,7 +75,7 @@ def test_cannot_spend_without_room_for_fee(client):
 
 def test_signer_refuses_foreign_sender(client):
     # client-side guard: the in-tree signer will not even sign a tx whose sender we don't control.
-    ts = "%.2f" % time.time()
+    ts = "%.2f" % (time.time() - 1)
     assert not essentials.sign_rsa(ts, OTHER, RECIP, 1.0, "", "",
                                    client.key, client.public_key_b64encoded), \
         "signer produced a signature for an address it does not own"

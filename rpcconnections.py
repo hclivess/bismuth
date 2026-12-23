@@ -14,6 +14,9 @@ import threading
 LTIMEOUT = 45
 # Fixed header length
 SLEN = 10
+# Upper bound on one framed reply (same cap as the node's connections.MAX_PAYLOAD): the length header is
+# untrusted, and without a cap a bogus one makes the client buffer up to ~10 GB.
+MAX_PAYLOAD = 100 * 1024 * 1024
 
 
 __version__ = '0.1.7'
@@ -91,12 +94,24 @@ class Connection(object):
         if self.raw:
             print("getting raw:")
         try:
-            data = self.sdef.recv(slen)
+            # recv may return a short read: loop until the whole fixed-width header is in, else the
+            # partial digits parse as a wrong length and desync the stream
+            data = b""
+            while len(data) < slen:
+                chunk = self.sdef.recv(slen - len(data))
+                if not chunk:
+                    raise RuntimeError("Socket EOF")
+                data += chunk
             if self.raw:
                 raw = data
-            if not data:
-                raise RuntimeError("Socket EOF")
-            data = int(data)  # receive length
+            try:
+                data = int(data)  # receive length
+            except ValueError:
+                self.sdef = None
+                raise RuntimeError("Connections: bad length header {!r}".format(data))
+            if not 0 <= data <= MAX_PAYLOAD:
+                self.sdef = None
+                raise RuntimeError("Connections: reply length {} out of range".format(data))
         except socket.timeout as e:
             self.sdef = None
             return ""

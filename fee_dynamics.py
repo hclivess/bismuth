@@ -24,6 +24,7 @@ fees they raise — so gaming is bounded and self-taxing, the same shape as EIP-
 """
 from decimal import Decimal
 
+import essentials
 from quantizer import quantize_eight
 
 WINDOW = 20                       # blocks of recent congestion to average
@@ -53,3 +54,13 @@ def base_fee(static_base_fee, recent_loads, target=TARGET_WEIGHT):
     elif factor > MAX_MULT:
         factor = MAX_MULT
     return quantize_eight(base * factor)
+
+
+def next_base_fee(store, tip_height):
+    """The consensus base fee of block ``tip_height + 1`` (post-fork): the block WEIGHTS of the window ending
+    at ``tip_height``, read strictly (a missing height raises rather than averaging a short window). The ONE
+    computation shared by the digester (what a block is charged) and mempool admission (what a pooled tx must
+    afford in the next block), so the two can never disagree. ``store`` is a BlockStore (or anything with
+    ``recent_block_weights``)."""
+    weights = store.recent_block_weights(tip_height, WINDOW, W_UNIT, strict=True)
+    return base_fee(essentials.BASE_FEE, weights, target=TARGET_WEIGHT)

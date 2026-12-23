@@ -447,7 +447,7 @@ def seed_genesis(node):
 
 def bootstrap(node):
     """Bootstrap a FRESH (empty) ledger: unless ``sync_from_genesis`` is set, try a DB-direct snapshot of a
-    peer's LMDB ledger (doc/43, tip height + hash verified; the digester re-validates forward), then fall
+    peer's LMDB ledger (doc/43, tip height + hash verified; its history is trusted as served), then fall
     back to seeding genesis and syncing the whole chain. Returns True if a snapshot was installed (the
     caller must reopen the ledger)."""
     if getattr(node, "sync_from_genesis", False) or not getattr(node, "bootstrap_p2p", False):

@@ -91,7 +91,7 @@ class LiteClient:
 
     def send(self, recipient, amount, operation="", data=""):
         """Build, sign (in-tree polysign) and submit a transaction. Returns the txid (sig[:56])."""
-        timestamp = "%.2f" % time.time()
+        timestamp = "%.2f" % (time.time() - 1)
         signed = essentials.sign_rsa(
             timestamp, self.address, recipient, amount, operation, data,
             self.key, self.public_key_b64encoded,
@@ -122,7 +122,7 @@ class LiteClient:
         submit. The sender address is the signer's own address. Fork-aware: post-hf2 a single-sig ECDSA
         sender signs the content txid with a recoverable sig and drops the pubkey. Returns the txid."""
         import hd_wallet
-        timestamp = "%.2f" % time.time()
+        timestamp = "%.2f" % (time.time() - 1)
         post_fork = self._post_fork_next()
         tx = hd_wallet.sign_transaction(signer, timestamp, signer.address(), recipient,
                                         amount, operation, data, post_fork=post_fork)
@@ -151,7 +151,7 @@ class LiteClient:
 
     def send_via_api(self, recipient, amount, operation="", data="", api_port=3031):
         """Sign a tx with the RSA wallet and submit it over the REST API (not the socket). Returns txid."""
-        timestamp = "%.2f" % time.time()
+        timestamp = "%.2f" % (time.time() - 1)
         signed = essentials.sign_rsa(timestamp, self.address, recipient, amount, operation, data,
                                      self.key, self.public_key_b64encoded)
         if not signed:

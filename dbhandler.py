@@ -20,6 +20,7 @@ class DbHandler:
         self.logger = logger
         self.node = node
         self._pubkey_cache = {}
+        self._pubkey_gen = getattr(store, "generation", 0)
 
     @classmethod
     def for_node(cls, node):
@@ -66,6 +67,10 @@ class DbHandler:
             return None
 
     def pubkeyget(self, address):
+        gen = getattr(self.store, "generation", 0)
+        if gen != self._pubkey_gen:          # a rollback (through any handler) may have dropped the first tx
+            self._pubkey_cache.clear()
+            self._pubkey_gen = gen
         if address in self._pubkey_cache:
             return self._pubkey_cache[address]
         result = self.store.first_pubkey(address)
@@ -105,6 +110,8 @@ class DbHandler:
         """The newest ``limit`` ledger rows (highest blocks first, each block's rows in order)."""
         out = []
         limit = int(limit)
+        if limit <= 0:
+            return out
         for _h, rows in self.store.blocks_desc():
             out.extend(rows)
             if len(out) >= limit:
@@ -112,8 +119,12 @@ class DbHandler:
         return out[:limit]
 
     def address_rows(self, address, limit=None):
-        """Rows where ``address`` is sender or recipient, newest first."""
-        return self.store.address_rows(address, limit=int(limit) if limit else None)
+        """Rows where ``address`` is sender or recipient, newest first. ``limit`` None = the full history;
+        a zero/negative limit returns no rows (it must never mean "unlimited")."""
+        if limit is None:
+            return self.store.address_rows(address, limit=None)
+        limit = int(limit)
+        return self.store.address_rows(address, limit=limit) if limit > 0 else []
 
     def balance_get(self, address):
         return self.store.balance(address)

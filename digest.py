@@ -53,14 +53,20 @@ class BlockProcessor:
         if self.node.is_testnet:
             if self.node.last_block > fork.POW_FORK_TESTNET:
                 if not fork.check_postfork_reward_testnet(self.db_handler):
-                    self.db_handler.rollback_under(fork.POW_FORK_TESTNET - 1)
+                    self._rollback_under(fork.POW_FORK_TESTNET - 1)
                     raise ValueError("Rolling back chain due to old fork data")
         else:
             if self.node.last_block > fork.POW_FORK:
                 if not fork.check_postfork_reward(self.db_handler):
                     print("Rolling back")
-                    self.db_handler.rollback_under(fork.POW_FORK - 1)
+                    self._rollback_under(fork.POW_FORK - 1)
                     raise ValueError("Rolling back chain due to old fork data")
+
+    def _rollback_under(self, height) -> None:
+        """Roll the chain back through chain_ops.rollback, so the plugin stores (tokens/aliases) and the
+        plugin rollback dispatch follow the ledger instead of being left ahead of it."""
+        import chain_ops   # lazy: chain_ops imports mempool / essentials at load time
+        chain_ops.rollback(self.node, self.db_handler, height)
 
     def check_duplicate_signatures(self, block: list, block_instance: Block) -> None:
         """Reject a block that replays a transaction already in the CONFIRMED chain (or twice in itself)."""
@@ -209,6 +215,10 @@ class BlockProcessor:
         else:
             oldest_possible_tx = miner_tx.q_block_timestamp - 60 * 60 * 24
 
+        # The per-address block totals depend only on (block, address): compute each once, not once per tx
+        # (O(n^2) per block). Pure memoization — identical values at every height.
+        totals = {}
+
         for tx_index, transaction in enumerate(block):
             # Validate transaction age
             if float(transaction[0]) < oldest_possible_tx:
@@ -236,10 +246,12 @@ class BlockProcessor:
             db_openfield = str(transaction[7]) if _post_fork else str(transaction[7])[:100000]
 
             # Calculate block debits and fees for address
-            block_debit_address, block_fees_address = self._calculate_address_totals(
-                block_instance.transaction_list_converted if _post_fork else block,
-                db_address, db_operation, db_openfield, post_fork=_post_fork
-            )
+            if db_address not in totals:
+                totals[db_address] = self._calculate_address_totals(
+                    block_instance.transaction_list_converted if _post_fork else block,
+                    db_address, db_operation, db_openfield, post_fork=_post_fork
+                )
+            block_debit_address, block_fees_address = totals[db_address]
 
             # Process mining transaction
             if tx_index == block_instance.tx_count - 1:
@@ -368,7 +380,11 @@ class BlockProcessor:
                     f"requires hf2 activation (fork_height {getattr(self.node, 'fork_height', None)})")
 
     def remove_from_mempool(self) -> None:
-        """Drop this (committed) block's transactions from the mempool. Called only AFTER commit_block."""
+        """Drop this (committed) block's transactions from the mempool, then re-check the pooled txs it may have
+        invalidated: those of every address the block spent from (a conflicting spend mined elsewhere leaves
+        a pooled tx that now overspends — every block template carrying it would be rejected), or the whole
+        pool when the next block's post-fork base fee rose above this block's. Called only AFTER commit_block,
+        with node.last_block already advanced (so the mempool sees the new tip)."""
         pool = mp.MEMPOOL
         if pool is None:
             return
@@ -377,6 +393,20 @@ class BlockProcessor:
                 pool.delete_transaction(row[5])
             except Exception:
                 pass  # not in the local mempool
+        try:
+            senders = {str(row[2]) for row in self.block_transactions[:-1]}   # the coinbase only credits
+            node = self.node
+            fee_rose = False
+            if is_post_fork(getattr(node, "fork_height", None), (node.last_block or 0) + 1):
+                prev_fee = getattr(node, "base_fee", None)
+                fee_rose = prev_fee is None or fee_dynamics.next_base_fee(
+                    self.db_handler.store, node.last_block) > Decimal(prev_fee)
+            if fee_rose:
+                pool.revalidate(ledger=self.db_handler)
+            elif senders:
+                pool.revalidate(ledger=self.db_handler, senders=senders)
+        except Exception as e:
+            self.node.logger.app_log.warning(f"Mempool: post-block revalidation failed: {type(e).__name__}: {e}")
 
     def verify_proof_of_work(self, block_instance: Block, miner_tx: MinerTransaction,
                              tx: Transaction, diff: tuple) -> Any:
@@ -615,22 +645,12 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
             # base_fee is CONSENSUS (it sets the per-tx required fee and the coinbase reward), so it MUST be
             # identical on every node. FAIL CLOSED: strict=True raises on any missing height in the window
             # rather than averaging over fewer blocks than peers (a different fee -> a fork).
-            _weights = db_handler.store.recent_block_weights(node.last_block, fee_dynamics.WINDOW,
-                                                             fee_dynamics.W_UNIT, strict=True)
-            node.base_fee = fee_dynamics.base_fee(essentials.BASE_FEE, _weights,
-                                                  target=fee_dynamics.TARGET_WEIGHT)
+            node.base_fee = fee_dynamics.next_base_fee(db_handler.store, node.last_block)
         else:
             node.base_fee = essentials.BASE_FEE
 
-        # Mirror the consensus fee inputs to the mempool so ADMISSION computes the same fee this block's
-        # apply will require (a tx admitted at the static fee but rejected at the dynamic fee would stay
-        # stuck in the mempool). The demand-scaled base_fee can lag admission by at most one block.
-        try:
-            if mp.MEMPOOL is not None:
-                mp.MEMPOOL.base_fee = node.base_fee
-                mp.MEMPOOL.fee_post_fork = node.fee_post_fork
-        except Exception:
-            pass
+        # Mempool admission computes the SAME next-block fee itself (fee_dynamics.next_base_fee over the ledger
+        # tip), so it never lags this value and is right from boot, before the first digest.
 
         # Sort and validate transactions
         miner_tx = processor.sort_and_validate_transactions(block, block_instance)

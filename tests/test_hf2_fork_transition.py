@@ -70,7 +70,7 @@ def test_hf2_single_sig_fork_transition(client):
     # node; then we skip straight to the post-fork cases below (which are the load-bearing ones).
     if not _fork_active():
         bal = _ecdsa_balance(client, addr)
-        pre = hd_wallet.sign_transaction(signer, "%.2f" % time.time(), addr, client.address,
+        pre = hd_wallet.sign_transaction(signer, "%.2f" % (time.time() - 1), addr, client.address,
                                          "3.0", post_fork=True)   # new-scheme tx, but we're pre-fork
         _send_and_mine(client, pre)
         assert abs(_ecdsa_balance(client, addr) - bal) < 0.5, \
@@ -81,7 +81,7 @@ def test_hf2_single_sig_fork_transition(client):
 
     # --- POST-FORK: a recoverable tx (signs the txid, no pubkey) is ACCEPTED and mined -----------
     bal_before = _ecdsa_balance(client, addr)
-    tx = hd_wallet.sign_transaction(signer, "%.2f" % time.time(), addr, client.address,
+    tx = hd_wallet.sign_transaction(signer, "%.2f" % (time.time() - 1), addr, client.address,
                                     "5.0", post_fork=True)
     assert tx[5] == "" and len(tx[4]) == 130, "tx is not in recoverable/dropped-pubkey wire form"
     expected_txid = bismuth_serialize.tx_id_v2_s(tx[0], tx[1], tx[2], tx[3], tx[6], tx[7])
@@ -124,7 +124,7 @@ def test_hf2_single_sig_fork_transition(client):
 
     # --- POST-FORK: a LEGACY (buffer+pubkey) single-sig tx is now REJECTED ------------------------
     bal_before2 = _ecdsa_balance(client, addr)
-    legacy = hd_wallet.sign_transaction(signer, "%.2f" % time.time(), addr, client.address,
+    legacy = hd_wallet.sign_transaction(signer, "%.2f" % (time.time() - 1), addr, client.address,
                                         "7.0", post_fork=False)   # old-scheme tx, but we're post-fork
     assert legacy[5] != "", "legacy tx should still carry the public key"
     _send_and_mine(client, legacy)

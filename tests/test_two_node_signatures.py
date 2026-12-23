@@ -159,7 +159,7 @@ def test_all_signature_schemes_two_node(tmp_path):
                     results[label] = False
                     continue
                 dest = FRESH(label)
-                tx = hd_wallet.sign_transaction(s, "%.2f" % time.time(), saddr, dest, "1.0", post_fork=True)
+                tx = hd_wallet.sign_transaction(s, "%.2f" % (time.time() - 1), saddr, dest, "1.0", post_fork=True)
                 ca.api_submit(list(tx), api_port=API)
                 results[label] = _mine_until(ca, lambda d=dest: ca.balance(d) >= 1.0 - 1e-6)
             except Exception as e:
@@ -172,7 +172,7 @@ def test_all_signature_schemes_two_node(tmp_path):
             ca.send(acct.address, 20.0)
             if _mine_until(ca, lambda: ca.balance(acct.address) >= 20.0 - 1e-6):
                 dest = FRESH("multisig")
-                tx = acct.sign_transaction([owners[0], owners[1]], "%.2f" % time.time(), dest, 1.0, "", "")
+                tx = acct.sign_transaction([owners[0], owners[1]], "%.2f" % (time.time() - 1), dest, 1.0, "", "")
                 ca.api_submit(list(tx), api_port=API)
                 results["MULTISIG"] = _mine_until(ca, lambda: ca.balance(dest) >= 1.0 - 1e-6)
             else:

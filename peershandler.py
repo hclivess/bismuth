@@ -102,8 +102,10 @@ class Peers(PeersStorageMixin, PeersPoolMixin, PeersConsensusMixin, PeersAccessM
         self._reputation = {}            # peer_ip -> reputation score (peers_reputation)
         self._inbound_candidates = set()  # inbound peer IPs awaiting async probe-validation (discovery)
 
-        # We store them apart from the initial config, could diverge somehow later on.
-        self.banlist = config.banlist
+        # We store them apart from the initial config, could diverge somehow later on. banlist is a COPY:
+        # bans append to it at runtime, and the "resetting banlist" recovery in client_loop restores it from
+        # config.banlist — aliasing the config list made every ban permanent (the reset copied it onto itself).
+        self.banlist = list(config.banlist)
         self.whitelist = config.whitelist
         self.ban_threshold = config.ban_threshold
         self.accept_peers = config.accept_peers

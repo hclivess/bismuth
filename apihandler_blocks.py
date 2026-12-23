@@ -23,9 +23,35 @@ def _store(db_handler, node=None):
 
 def _like(pattern):
     """A matcher with the legacy ``LIKE`` semantics the API exposed: ``%`` / ``_`` wildcards, ASCII
-    case-insensitive, whole-string."""
-    rx = "".join(".*" if c == "%" else "." if c == "_" else re.escape(c) for c in str(pattern))
-    return re.compile(rx, re.ASCII | re.IGNORECASE | re.DOTALL).fullmatch
+    case-insensitive, whole-string.
+
+    The pattern is client-supplied, so it must not compile to a backtracking regex: ``%a%a%a…b`` as
+    ``.*a.*a.*a…b`` is catastrophic (polynomial in the openfield length with the number of ``%``, and the
+    re engine holds the GIL, freezing the whole node). Instead the pattern is split on ``%`` into
+    fixed-width segments (``_`` = any one char), each compiled WITHOUT ``.*``: the first is anchored at the
+    start, the last at the end, and the middle ones are placed left-most in order — the standard,
+    correct greedy glob match, linear in the number of segments."""
+    flags = re.ASCII | re.IGNORECASE | re.DOTALL
+    segs = [re.compile("".join("." if c == "_" else re.escape(c) for c in seg), flags)
+            for seg in str(pattern).split("%")]
+    widths = [len(s) for s in str(pattern).split("%")]   # each char/`_` matches exactly one char
+
+    def match(value):
+        value = str(value)
+        if len(segs) == 1:
+            return segs[0].fullmatch(value) is not None
+        if segs[0].match(value) is None:
+            return False
+        pos = widths[0]
+        for rx in segs[1:-1]:
+            m = rx.search(value, pos)
+            if m is None:
+                return False
+            pos = m.end()
+        start = len(value) - widths[-1]
+        return start >= pos and segs[-1].fullmatch(value, start) is not None
+
+    return match
 
 
 def _rows_in_range(store, lo, hi):

@@ -29,6 +29,7 @@ import dbhandler
 import log
 import options
 import peershandler
+import peers_access
 import plugins
 import wallet_keys
 from connections import send, receive
@@ -63,6 +64,17 @@ fork = Fork()
 appname = "Bismuth"
 appauthor = "Bismuth Foundation"
 
+# Upper bound on the row count a peer may request from listlim/listlimjson/addlistlim/addlistlimjson. The
+# limit is peer-chosen and these commands are open to every peer under the default allowed="...,any": an
+# unbounded limit (e.g. 10**9) made the node materialise the whole ledger in memory for one request.
+LIST_LIMIT_MAX = 10000
+
+
+def _list_limit(raw):
+    """A peer-supplied row limit, clamped to [1, LIST_LIMIT_MAX] (int() still rejects garbage). The floor is
+    1, not 0: DbHandler.address_rows treats a falsy limit as "no limit", so 0/negative must not pass."""
+    return max(1, min(int(raw), LIST_LIMIT_MAX))
+
 # nodes_ban_reset=config.nodes_ban_reset
 
 
@@ -80,7 +92,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
         client_instance = client.Client()
 
         try:
-            peer_ip = self.request.getpeername()[0]
+            peer_ip = node.peers.inbound_peer_ip(self.request)
         except:
             node.logger.app_log.warning("Inbound: Transport endpoint was not connected")
             return
@@ -107,13 +119,15 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
         if node.peers.is_banned(peer_ip) or dict_ip['ip'] == 'banned':
             self.request.close()
             node.logger.app_log.info(f"IP {peer_ip} banned, disconnected")
+            return  # a plugin-filter ban is not in the banlist, so the command loop below would still run
 
         # Peer discovery: remember the IP that connected to us so the maintenance loop can try to dial it
         # BACK later (it probes on the default port, since the inbound source port is not the peer's
         # listener). This is instant + non-blocking (just stashes the IP), so it does not delay the command
         # — the old objection to calling peersync() inline. Paired with peers_to_announce() including our
         # own public ip:port below, this is the fix for "new nodes are likely never to be announced".
-        node.peers.record_inbound_peer(peer_ip)
+        if peer_ip != peers_access.ONION_PEER:
+            node.peers.record_inbound_peer(peer_ip)
 
         timeout_operation = 120  # timeout
         timer_operation = time.time()  # start counting
@@ -660,7 +674,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "listlimjson":
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
-                        list_limit = receive(self.request)
+                        list_limit = _list_limit(receive(self.request))
                         # print(address_tx_list_limit)
                         result = db_handler_instance.latest_rows(list_limit)
 
@@ -687,7 +701,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                 elif data == "listlim":
                     if node.peers.is_allowed(peer_ip, data):
-                        list_limit = receive(self.request)
+                        list_limit = _list_limit(receive(self.request))
                         # print(address_tx_list_limit)
                         result = [amounts.display_row(r) for r in db_handler_instance.latest_rows(list_limit)]
                         send(self.request, result)
@@ -697,7 +711,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "addlistlim":
                     if node.peers.is_allowed(peer_ip, data):
                         address_tx_list = receive(self.request)
-                        address_tx_list_limit = receive(self.request)
+                        address_tx_list_limit = _list_limit(receive(self.request))
 
                         # print(address_tx_list_limit)
                         result = [amounts.display_row(r)
@@ -709,7 +723,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 elif data == "addlistlimjson":
                     if node.peers.is_allowed(peer_ip, data):
                         address_tx_list = receive(self.request)
-                        address_tx_list_limit = receive(self.request)
+                        address_tx_list_limit = _list_limit(receive(self.request))
 
                         # print(address_tx_list_limit)
                         result = db_handler_instance.address_rows(address_tx_list, address_tx_list_limit)
@@ -987,8 +1001,16 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                 else:
                     return
 
+        # The loop also ends WITHOUT an exception (this peer was banned — by a strike above or by another
+        # thread — or its version is no longer allowed). Do the same cleanup as the exception path: a banned
+        # peer's height must not stay in the consensus pool, where it would keep steering consensus_max.
+        node.peers.consensus_remove(peer_ip)
+        try:
+            self.request.close()
+        except Exception:
+            pass
         if not node.peers.version_allowed(peer_ip, node.version_allow):
-            node.logger.app_log.warning(f"Inbound: Closing connection to old {peer_ip} node: {node.peers.ip_to_mainnet[peer_ip]}")
+            node.logger.app_log.warning(f"Inbound: Closing connection to old {peer_ip} node: {node.peers.ip_to_mainnet.get(peer_ip)}")
         return
 
 
@@ -1116,6 +1138,14 @@ if __name__ == "__main__":
     node.tor_dial_timeout = config.tor_dial_timeout
     node.tor_data_dir = config.tor_data_dir
     node.tor_manager = None
+    node.tor_onion_target_port = None
+    onion_server = None
+    if node.tor_mode == "managed" and node.tor_onion:
+        # The onion forwards to its OWN loopback listener (bound now, served once the node is up), so its
+        # peers are told apart from local clients: tor delivers them from 127.0.0.1. peers_access.ONION_PEER
+        onion_server = ThreadedTCPServer(("127.0.0.1", 0), ThreadedTCPRequestHandler)
+        onion_server.daemon_threads = True
+        node.tor_onion_target_port = onion_server.server_address[1]
     if node.tor_mode != "off":
         import tor_manager
         node.tor_manager = tor_manager.TorManager(node)
@@ -1295,15 +1325,16 @@ if __name__ == "__main__":
             # All the above goes into a "bootup" function, with methods from single_user module only.
 
             # Bind the inbound listener for clearnet (off), and for managed mode WITH a published v3 onion
-            # (bind loopback — the onion virtport forwards to it). external mode (and managed without an
-            # onion) still suppresses the listener to conceal identity, exactly as before. doc/38
+            # (bind loopback, for local clients; the onion itself forwards to onion_server, bound above).
+            # external mode (and managed without an onion) still suppresses the listener to conceal
+            # identity, exactly as before. doc/38
             _tm = getattr(node, "tor_manager", None)
             _onion = _tm.onion_address() if _tm is not None else None
             if node.tor_mode == "off":
                 bind_host = "0.0.0.0"
                 _bind_listener = True
             elif node.tor_mode == "managed" and node.tor_onion and _onion:
-                bind_host = "127.0.0.1"   # reachable only via the onion virtport
+                bind_host = "127.0.0.1"   # local clients only; onion peers arrive on onion_server
                 _bind_listener = True
             else:
                 _bind_listener = False
@@ -1332,6 +1363,12 @@ if __name__ == "__main__":
 
             else:
                 node.logger.app_log.warning("Status: Not starting a public local server to conceal identity on Tor network")
+
+            if onion_server is not None:
+                if _onion:
+                    threading.Thread(target=onion_server.serve_forever, daemon=True).start()
+                else:
+                    onion_server.server_close()
 
             # start connection manager
             connection_manager = connectionmanager.ConnectionManager(node, mp)

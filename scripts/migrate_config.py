@@ -11,7 +11,9 @@ Usage:
 """
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -42,14 +44,16 @@ def main(argv=None):
             print("skip: %s does not exist" % src)
             continue
         if args.check:
-            tmp = dst + ".check"
-            try:
-                options.migrate_legacy(src, tmp, keep=True)
-            except ValueError as e:
-                print("ABORT: %s" % e)
-                return 2
-            os.replace(src + ".migrated", src)      # --check leaves the source exactly where it was
-            os.remove(tmp)
+            # convert a COPY in a scratch dir: migrate_legacy renames its source to <src>.migrated, which
+            # in place would clobber an operator's existing <src>.migrated backup
+            with tempfile.TemporaryDirectory() as td:
+                tsrc = os.path.join(td, os.path.basename(src))
+                shutil.copy2(src, tsrc)
+                try:
+                    options.migrate_legacy(tsrc, os.path.join(td, "out.toml"), keep=True)
+                except ValueError as e:
+                    print("ABORT: %s" % e)
+                    return 2
             print("OK (--check): %s would migrate to %s with an identical Config (%d operator keys)"
                   % (src, dst, len(options._present_keys(src))))
             continue
