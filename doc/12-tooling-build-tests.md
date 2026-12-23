@@ -80,7 +80,6 @@ enabled by an env flag:
 |---|---|---|
 | `tests/test_multinode_integration.py` | `BISMUTH_RUN_MULTINODE=1` | **3-node** cluster (A mines a fork-crossing chain; B/C `api_sync` over REST). Blocks `1..tip` byte-identical across A/B/C, and the LMDB ledger (blocks + its balance / txid / pubkey indexes) and the **populated** `token_index` (issue+transfer) agree cross-node; #23 detector CLEAN ([05](05-database-and-ledger.md), [26](26-storage-postfork.md)) |
 | `tests/test_two_node_api_sync.py` | `BISMUTH_RUN_TWONODE=1` | two-node REST `api_sync` catch-up + chain parity |
-| `tests/test_sync_from_genesis.py` | `BISMUTH_RUN_TWONODE=1` | genesis-up sync with assume-valid / checkpoints ([30](30-genesis-sync-exceptions.md)) |
 | `tests/test_two_node_diff_selfheal.py` | `BISMUTH_RUN_TWONODE=1` | difficulty-divergence detection + heal across a real peer pair |
 | `tests/test_two_node_signatures.py` | `BISMUTH_RUN_TWONODE=1` | post-fork signature acceptance across two nodes ([18](18-hardfork-hf2.md)) |
 
@@ -88,11 +87,11 @@ enabled by an env flag:
 # the 3-node store-agreement test
 BISMUTH_RUN_MULTINODE=1 python3 -m pytest tests/test_multinode_integration.py -v
 # all two-node tests
-BISMUTH_RUN_TWONODE=1 python3 -m pytest tests/test_two_node_*.py tests/test_sync_from_genesis.py -v
+BISMUTH_RUN_TWONODE=1 python3 -m pytest tests/test_two_node_*.py -v
 ```
 
 These run regnet (`node.py regnet2`) on isolated ports/dirs and **never touch a mainnet ledger**. The
-default `python3 -m pytest -v` run skips all five (latest full run: **790 passed, 6 skipped, 0 failed**).
+default `python3 -m pytest -v` run skips them all.
 
 ## Ledger tooling (`scripts/`)
 

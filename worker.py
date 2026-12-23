@@ -18,7 +18,7 @@ import socks
 
 import dbhandler
 import mempool as mp
-from chain_ops import blocknf, prefix_source_ok
+from chain_ops import blocknf
 from connections import send, receive
 from digest import digest_block
 from libs import client
@@ -295,8 +295,7 @@ def worker(host, port, node):
 
                     # Any peer ahead of us may serve: waiting for the highest claim would let one liar stop the
                     # sync, and validation decides about the blocks anyway.
-                    if (offered_tip is not None and int(received_block_height) > node.last_block
-                            and prefix_source_ok(node, peer_ip, received_block_height, port)):
+                    if offered_tip is not None and int(received_block_height) > node.last_block:
                         try:  # they claim to have the longest chain, things must go smooth or ban
                             node.logger.app_log.warning(f"Confirming to sync from {peer_ip}")
 

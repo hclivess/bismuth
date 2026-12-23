@@ -8,13 +8,13 @@ imported library; *script* = run directly.
 | File | Kind | Description |
 |---|---|---|
 | `node.py` | script | the full node (entry point); startup, threading, TCP server, command dispatch; `verify` is **fork-aware** (`node.py:1254`) — at/after `fork_height` single-sig rows route through `SignerFactory.verify_tx_signature` (recoverable-over-txid, pubkey dropped) (doc/29) |
-| `node_init.py` | module | node bootstrap/init helpers lifted from `node.py` by DI: `setup_net_type`, `open_ledger` (open the LMDB ledger; fresh install → peer snapshot or genesis; refuses an old schema and names `scripts/upgrade_ledger.py`; applies the fixed allocations), `node_block_init`, `load_keys` |
+| `node_init.py` | module | node bootstrap/init helpers lifted from `node.py` by DI: `setup_net_type`, `open_ledger` (open the LMDB ledger; no history up to the checkpoint → peer snapshot, networks without a checkpoint → genesis; refuses an old schema and names `scripts/upgrade_ledger.py`; applies the fixed allocations), `node_block_init`, `load_keys` |
 | `node_stop.py` | script | sends `stop` to a local node |
 | `digest.py` | module | block validation/commit pipeline (consensus core): the `BlockProcessor` engine + `digest_block`/`process_block_data` orchestration + helpers |
 | `digest_tx.py` | module | block/tx data model lifted from `digest`: `Transaction`/`MinerTransaction`/`Block` value objects + the consensus quantizers (`quantize_two`/`quantize_eight`, which differ from `quantizer.py`) |
 | `chain_ops.py` | module | chain-maintenance ops lifted from `node.py` by DI: `rollback` (ledger + every index in one LMDB transaction, then the plugin stores), `blocknf` (measured fork resolution, doc/47), `seed_genesis`, `bootstrap` (DB-direct peer snapshot, doc/43), and the doc/35 difficulty-divergence detector + guarded self-heal |
 | `fork_resolution.py` | module | measured fork resolution ported from nado (tri-state ancestor probes, possession-before-rollback, one-shot tie-break, corroborated deep reorgs) (doc/47) |
-| `validation_exceptions.py` | module | historical validation-exception registry + block-hash checkpoints for from-genesis sync (doc/30) |
+| `ledger_checkpoint.py` | module | the settled history as one record (height, hash, difficulty, digest over all rows) and the rollback floor (doc/30) |
 | `fork.py` | module | hardfork heights & post-fork reward validation |
 | `ledger_genesis.py` | module | the canonical genesis block (height 1, seeded into a fresh ledger) + `MAINNET_ALLOCATIONS`, the fixed Development Reward / Hypernode Payouts balance totals |
 | `options.py` | module | config loader (imported as `config` in the node) |
@@ -46,9 +46,8 @@ imported library; *script* = run directly.
 | `txrec.py`, `sigbytes.py`, `addrbytes.py`, `txfields.py` | modules | post-fork true-bytes tx record codecs (one packed `txrec` per tx; raw signature / address / numeric-field encodings) (doc/40) |
 | `sync_codec.py` | module | compact binary encoding of the REST sync payload (doc/40) |
 | `replay_verify.py` | script | recompute every block hash at the consensus boundary (`bismuth_serialize.block_hash`) vs the stored chain |
-| `db_hashes.py` | module | static known-good early-block hash table |
 | `balances.py` | module | `balanceget` — authoritative mempool-aware balance for the `balanceget*` socket commands, from the ledger's `bal` entry (lifted from `node.py` by DI) |
-| `snapshot_p2p.py` | module | DB-direct ledger snapshot: serve `/api/snapshot[/info]` from the live LMDB env (`env.copyfd`), fetch + tip-verify one from peers (doc/43) |
+| `snapshot_p2p.py` | module | DB-direct ledger snapshot: serve `/api/snapshot[/info]` from the live LMDB env (`env.copyfd`), fetch one from peers and prove it against the ledger checkpoint (doc/43) |
 | `quantizer.py` | module | `Decimal` rounding helpers (2/8/10 dp) |
 | `mempool.py` | module | `Mempool` — the in-memory pending-tx pool (signature-keyed, insertion-ordered) + admission (`merge`, `space_left_for_tx`) |
 
@@ -93,7 +92,6 @@ imported library; *script* = run directly.
 | `apihandler_tx.py` | module | `TxApiMixin` — transaction read API (`api_gettransaction*`) |
 | `block_format.py` | module | pure block→JSON formatters (`blockstojson` / `blocktojsondiffs`), extracted from `apihandler` |
 | `commands.py` | script | CLI wrapper over node socket commands |
-| `legacy_sync_probe.py` | script | read-only diagnostic: verifies live wire/protocol compatibility with legacy mainnet peers (handshake / version / peer-list / block-height negotiation) |
 | `cmd_addpeers.py` | script | add peers to a running node (single-command example) |
 
 ## Crypto / wallets

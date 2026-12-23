@@ -303,7 +303,7 @@ CONFIRMATIONS = 30              # blocks on top (the block itself included) befo
                                 # and before a payout tx is considered final
 TX_MAX_AGE = 2 * 3600           # consensus: a block refuses a tx older than its own timestamp minus this ...
 TX_MAX_AGE_OLD = 24 * 3600      # ... or this, up to POW_FORK
-POW_FORK = fork.Fork().POW_FORK
+POW_FORK = fork.POW_FORK
 
 
 def _payment_fee(next_height, fork_height):

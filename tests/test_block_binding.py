@@ -131,13 +131,15 @@ def test_operation_is_charged_post_fork_only():
 
 
 # ------------------------------------------------------------------------------------------ pre-fork exploits
-def test_padded_sender_is_debited():
+def test_sender_debit_key():
+    """Legacy: the address as it was sent. hf2: the stored (converted) form, and a padded one is not valid at all."""
     node = types.SimpleNamespace(base_fee=None, fork_height=None, is_mainnet=False)
     proc = digest.BlockProcessor(node, None, "t")
     padded = (TX[0], A + "0", B, "5", "s1", "p", "", "")
     totals = proc._block_address_totals([padded, TX, CB], 10)
-    assert totals[A] == (Decimal("6"), Decimal("0.02002"))
-    assert A + "0" not in totals
+    assert totals[A + "0"][0] == 5 and totals[A][0] == 1
+    with pytest.raises(ValueError, match="exceeds"):
+        digest_tx.Transaction().from_raw_transaction(padded, 0, 2, 10, 10)
 
 
 @pytest.fixture
@@ -173,10 +175,3 @@ def test_in_block_repeat_is_refused(store):
     new = ("1700000100.00",) + TX[1:]
     with pytest.raises(ValueError, match="already in ledger"):
         tx_replay.check_block(store, [new, new[:4] + ("x",) + new[5:]], 3)
-
-
-def test_content_check_leaves_mainnet_history_alone():
-    mainnet = types.SimpleNamespace(is_mainnet=True)
-    assert not tx_replay.content_check_active(mainnet, tx_replay.MAINNET_START_HEIGHT)
-    assert tx_replay.content_check_active(mainnet, tx_replay.MAINNET_START_HEIGHT + 1)
-    assert tx_replay.content_check_active(types.SimpleNamespace(is_mainnet=False), 5)

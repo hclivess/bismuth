@@ -78,19 +78,19 @@ consensus difficulty, sync serving and the APIs consume, whatever form a row was
 locally every 10th block as synthetic rows; the rows are gone and their totals are fixed allocations in
 integer units, so both addresses' balances equal the network's. `set_allocations` stores them under
 `meta` "alloc" and credits the difference to `bal` in the same transaction; `reindex` re-applies them.
-Every block they cover is anchored by the block-hash checkpoints (`validation_exceptions`). Testnet and
+The blocks they cover lie below the ledger checkpoint ([30](30-ledger-checkpoint.md)). Testnet and
 regnet carry none.
 
 ## Opening, bootstrap and upgrade (`node_init.open_ledger`)
 
-1. **Fresh install** (no `data.mdb`, not regnet): unless `sync_from_genesis` is set, `chain_ops.bootstrap`
-   streams a DB-direct LMDB snapshot of a peer's ledger ([43](43-p2p-snapshot.md)), verifying tip
-   height + tip block hash; the digester still re-validates everything it syncs forward.
+1. On mainnet the ledger must hold the checkpoint block ([30](30-ledger-checkpoint.md)). If it does not,
+   `chain_ops.bootstrap` installs a peer's snapshot, proven against the checkpoint ([43](43-p2p-snapshot.md)), and
+   retries until a peer has one. The digester validates everything above the checkpoint.
 2. Open the env. If it has blocks and `meta` "schema" ≠ `block_store.SCHEMA`, the node logs the exact
    command and **refuses to start**:
    `python3 scripts/upgrade_ledger.py static/blockstore-ledger.db --anchor http://<rest-node>:5659`.
-3. An empty ledger is seeded with the canonical genesis block (`ledger_genesis.rows()`,
-   `chain_ops.seed_genesis`) and the chain is synced from peers ([30](30-genesis-sync-exceptions.md)).
+3. Testnet and regnet: an empty ledger is seeded with the canonical genesis block (`ledger_genesis.rows()`,
+   `chain_ops.seed_genesis`) and the chain is synced from peers or mined.
 4. The fixed allocations are applied if they differ from `ledger_genesis.allocations(node)`.
 
 **`scripts/upgrade_ledger.py`** brings an older LMDB block store (blocks only) to the current schema
@@ -132,7 +132,6 @@ entry's merge time. It is not persisted; the digester re-validates every transac
 
 ## Other files
 
-- `db_hashes.py` — a static dict of 67 known-good `"<height>-<timestamp>" → sha1` pairs from early
-  mainnet (blocks 27,258–109,035), a corruption/fork reference.
+- `ledger_checkpoint.py` — the settled history as one record, and the finality floor ([30](30-ledger-checkpoint.md)).
 - `replay_verify.py` — read-only checker that recomputes every block hash from the stored rows through
   `bismuth_serialize` (default env `static/blockstore-ledger.db`).

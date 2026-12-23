@@ -26,21 +26,18 @@ import essentials
 import fee_dynamics
 import fork as fork_mod
 import kvstore
-import mainnet_history
 import mempool as mp
 import mining_heavy3
 import tx_replay
-import validation_exceptions
 from difficulty import difficulty
 from essentials import checkpoint_set, immature_coinbase
-from fork import Fork, is_post_fork
+from fork import is_post_fork
 from polysign.signerfactory import SignerFactory
 
 # Block/tx data model (value objects + consensus quantizers) lives in digest_tx; this module keeps
 # the BlockProcessor engine and the digest_block orchestration.
-from digest_tx import quantize_two, quantize_eight, Transaction, MinerTransaction, Block, wire_fields_strict_utf8
-
-fork = Fork()
+from digest_tx import quantize_two, quantize_eight, Transaction, MinerTransaction, Block, wire_fields_strict_utf8, \
+    MAX_TX_OPENFIELD_LEN
 
 
 class BlockProcessor:
@@ -51,26 +48,6 @@ class BlockProcessor:
         self.db_handler = db_handler
         self.peer_ip = peer_ip
         self.block_transactions = []
-
-    def check_fork_reward(self, block_instance: Block) -> None:
-        """Check and handle fork reward validation."""
-        if self.node.is_testnet:
-            if self.node.last_block > fork.POW_FORK_TESTNET:
-                if not fork.check_postfork_reward_testnet(self.db_handler):
-                    self._rollback_under(fork.POW_FORK_TESTNET - 1)
-                    raise tx_replay.NotPeerFault("Rolling back chain due to old fork data")
-        else:
-            if self.node.last_block > fork.POW_FORK:
-                if not fork.check_postfork_reward(self.db_handler):
-                    print("Rolling back")
-                    self._rollback_under(fork.POW_FORK - 1)
-                    raise tx_replay.NotPeerFault("Rolling back chain due to old fork data")
-
-    def _rollback_under(self, height) -> None:
-        """Roll the chain back through chain_ops.rollback, so the plugin stores (tokens/aliases) and the
-        plugin rollback dispatch follow the ledger instead of being left ahead of it."""
-        import chain_ops   # lazy: chain_ops imports mempool / essentials at load time
-        chain_ops.rollback(self.node, self.db_handler, height)
 
     def check_duplicate_signatures(self, block: list, block_instance: Block) -> None:
         """Reject a block that replays a transaction already in the CONFIRMED chain (or twice in itself)."""
@@ -120,38 +97,22 @@ class BlockProcessor:
                 if _th is not None and _th <= confirmed_tip:
                     raise tx_replay.StaleBlock(f"Transaction {txid[:12]} already in ledger (txid)")
 
-            # Check if signature exists in the confirmed chain. doc/30: a curated DUPLICATE waiver lets a
-            # known historical replay (manual rescue re-broadcast) through during sync.
-            _dup_h = block_instance.block_height_new
             if sig_seen:
-                if not validation_exceptions.is_exempt(node, _dup_h, validation_exceptions.DUPLICATE,
-                                                       entry_signature):
-                    raise tx_replay.StaleBlock(f"Transaction {entry_signature[:10]} already in ledger")
-                validation_exceptions.note(node, _dup_h, validation_exceptions.DUPLICATE,
-                                           f"replay {entry_signature[:12]}")
+                raise tx_replay.StaleBlock(f"Transaction {entry_signature[:10]} already in ledger")
 
         # Check for duplicates within the block
         if block_instance.tx_count != len(set(signature_list)):
-            if not validation_exceptions.is_exempt(node, block_instance.block_height_new,
-                                                   validation_exceptions.DUPLICATE):
-                raise ValueError("There are duplicate transactions in this block, rejected")
-            validation_exceptions.note(node, block_instance.block_height_new,
-                                       validation_exceptions.DUPLICATE, "in-block duplicate signatures")
+            raise ValueError("There are duplicate transactions in this block, rejected")
 
         # The same in-block dedup keyed on the content txid post-fork (malleated signatures, one txid).
         if post_fork and len(set(txid_list)) != len(txid_list):
             raise ValueError("There are duplicate transactions in this block (txid), rejected")
 
-        # Pre-fork the signature is the only identity, and a signature has several valid spellings: match the
-        # CONTENT too, or anyone could replay a confirmed payment by re-encoding its signature.
-        # The first hours after the fork still need it against the pre-fork rows, which have no txid entry.
+        # Pre-fork rows have no txid entry: for the first hours after the fork they are matched by content.
         replay_tip = tx_replay.replay_horizon(node, store, block_instance.block_height_new,
                                               block_instance.transaction_list_converted[-1][0])
         if replay_tip is not None:
-            tx_replay.check_block(store, [
-                tx for tx in block_instance.transaction_list_converted[:-1]
-                if not validation_exceptions.is_exempt(node, block_instance.block_height_new,
-                                                       validation_exceptions.DUPLICATE, tx[4])], replay_tip)
+            tx_replay.check_block(store, block_instance.transaction_list_converted[:-1], replay_tip)
 
     def convert_transactions(self, block: list, block_instance: Block) -> tuple:
         """Parse the wire block into canonical transactions, without validating them.
@@ -179,26 +140,12 @@ class BlockProcessor:
 
     def validate_transactions(self, txs: list, block_instance: Block, coinbase: bool) -> None:
         """Validate converted transactions; ``coinbase``: the last of ``txs`` is the block's coinbase."""
-        # Validate at the height it's being validated into, for the hf2 signature gate.
-        # doc/30 from-genesis sync: below assume_valid_height skip the expensive sig re-verify; and a
-        # curated SIGNATURE waiver (manual coin-rescue / fork-edge tx) lets a known-irregular tx through.
         height = block_instance.block_height_new
-        _verify_sig = not validation_exceptions.assume_valid_skip_signature(self.node, height)
         for tx_index, tx in enumerate(txs):
             # hf2 §2.C: the coinbase (last tx) is sig-less post-fork — flag it so verify_tx_signature
             # authorizes it by PoW + reward formula instead of a signature.
             _is_coinbase = coinbase and tx_index == len(txs) - 1
-            try:
-                tx.validate(self.node, self.node.last_block_timestamp, height, verify_signature=_verify_sig,
-                            is_coinbase=_is_coinbase)
-            except ValueError:
-                if not validation_exceptions.is_exempt(self.node, height, validation_exceptions.SIGNATURE,
-                                                       tx.received_signature_enc):
-                    raise
-                validation_exceptions.note(
-                    self.node, height, validation_exceptions.SIGNATURE,
-                    "tx %s %s->%s" % (str(tx.received_signature_enc)[:12],
-                                      tx.received_address, tx.received_recipient))
+            tx.validate(self.node, self.node.last_block_timestamp, height, is_coinbase=_is_coinbase)
 
             # Log validation success
             self.node.logger.app_log.info(
@@ -208,22 +155,18 @@ class BlockProcessor:
 
     def calculate_mining_reward(self, block_instance: Block) -> Decimal:
         """Calculate the mining reward for the current block."""
-        if self.node.is_testnet and self.node.last_block >= fork.POW_FORK_TESTNET:
-            reward = 15 - (block_instance.block_height_new - fork.POW_FORK_TESTNET) / 1100000 - 9.5
-        elif self.node.is_mainnet and self.node.last_block >= fork.POW_FORK:
-            reward = 15 - (block_instance.block_height_new - fork.POW_FORK) / 1100000 - 9.5
-        elif self.node.is_mainnet and block_instance.block_height_new <= mainnet_history.REWARD_RULES_END:
-            reward = mainnet_history.base_reward(block_instance.block_height_new)
+        if self.node.is_testnet and self.node.last_block >= fork_mod.POW_FORK_TESTNET:
+            reward = 15 - (block_instance.block_height_new - fork_mod.POW_FORK_TESTNET) / 1100000 - 9.5
+        elif self.node.is_mainnet and self.node.last_block >= fork_mod.POW_FORK:
+            reward = 15 - (block_instance.block_height_new - fork_mod.POW_FORK) / 1100000 - 9.5
         else:
             reward = 15 - (quantize_eight(block_instance.block_height_new) / quantize_eight(1000000 / 2)) - Decimal(
                 "2.4")
 
         return max(reward, 0.5)
 
-    def tx_fee(self, height: int, index: int, amount, openfield: str, operation: str) -> Decimal:
-        """The fee of the ``index``-th transaction of block ``height``."""
-        if self.node.is_mainnet and height < mainnet_history.FEE_RULES_END:
-            return mainnet_history.fee(height, index, amount, openfield, operation)
+    def tx_fee(self, height: int, openfield: str, operation: str) -> Decimal:
+        """The fee of a transaction in block ``height``."""
         return essentials.fee_calculate(openfield, operation, block=height,
                                         base_fee=getattr(self.node, "base_fee", None),
                                         fork_height=getattr(self.node, "fork_height", None))
@@ -236,7 +179,7 @@ class BlockProcessor:
         _post_fork = is_post_fork(getattr(self.node, "fork_height", None), block_instance.block_height_new)
 
         # Calculate oldest possible transaction time
-        if block_instance.block_height_new >= fork.POW_FORK:
+        if block_instance.block_height_new >= fork_mod.POW_FORK:
             oldest_possible_tx = miner_tx.q_block_timestamp - 60 * 60 * 2
         else:
             oldest_possible_tx = miner_tx.q_block_timestamp - 60 * 60 * 24
@@ -246,6 +189,7 @@ class BlockProcessor:
         totals = self._block_address_totals(
             block_instance.transaction_list_converted if _post_fork else block,
             block_instance.block_height_new, _post_fork)
+        nothing = (Decimal(0), Decimal(0))
 
         for tx_index, transaction in enumerate(block):
             # Validate transaction age
@@ -271,19 +215,16 @@ class BlockProcessor:
             # REJECTED in Transaction.from_raw_transaction, so these slices are no-ops there and the stored row
             # equals the converted tuple the block hash and txid are built from.
             db_operation = str(transaction[6]) if _post_fork else str(transaction[6])[:30]
-            db_openfield = str(transaction[7]) if _post_fork else str(transaction[7])[:100000]
+            db_openfield = str(transaction[7]) if _post_fork else str(transaction[7])[:MAX_TX_OPENFIELD_LEN]
 
             # Calculate block debits and fees for address
-            block_debit_address, block_fees_address = totals[db_address]
+            block_debit_address, block_fees_address = totals.get(db_address, nothing)
 
             # Process mining transaction
             if tx_index == block_instance.tx_count - 1:
                 db_amount = 0  # Prevent spending from another address
                 block_instance.mining_reward = self.calculate_mining_reward(block_instance)
-                credited = sum(fees_block)
-                if self.node.is_mainnet and block_instance.block_height_new < mainnet_history.FEES_CREDITED_FROM:
-                    credited = 0
-                reward = '{:.8f}'.format(Decimal(block_instance.mining_reward) + credited)
+                reward = '{:.8f}'.format(Decimal(block_instance.mining_reward) + sum(fees_block))
                 fee = 0
                 # hf2 §2.C anti-inflation invariant (documented guard, not the anchor): with the coinbase
                 # signature dropped, the reward FORMULA is the sole amount authority. The credited reward is
@@ -294,7 +235,7 @@ class BlockProcessor:
             else:
                 # Regular transaction
                 reward = 0
-                fee = self.tx_fee(block_instance.block_height_new, tx_index, db_amount, db_openfield, db_operation)
+                fee = self.tx_fee(block_instance.block_height_new, db_openfield, db_operation)
                 fees_block.append(quantize_eight(fee))
 
                 # Validate balance
@@ -321,19 +262,18 @@ class BlockProcessor:
     def _block_address_totals(self, block: list, height: int, post_fork: bool = False) -> dict:
         """{sender: (total debit, total fees)} over the whole block.
 
-        The key is the STORED form of the sender address: the one that was signature-verified and that the
-        balance is read for. Pre-fork ``block`` is the raw wire list, whose address may be longer than the
-        stored 56 chars; summing the raw spelling would let a padded sender escape its own debit and spend
-        coins it does not have. Post-fork ``block`` is the converted list (over-length is rejected outright)."""
+        Pre-fork ``block`` is the raw wire list and the key the address as it was sent: frozen legacy consensus.
+        An address longer than the stored form is refused by the mempool and never mined by us. Post-fork
+        ``block`` is the converted list, and an over-length address is not valid at all."""
         totals = {}
         last = len(block) - 1
         for i, x in enumerate(block):
-            address = str(x[1])[:56]
+            address = x[1]
             debit, fees = totals.get(address, (Decimal(0), Decimal(0)))
             debit = quantize_eight(debit + Decimal(x[3]))
             # Exclude mining tx from fees (post-fork by position; pre-fork the legacy value comparison)
             if (i != last) if post_fork else (x != block[-1]):
-                fee = self.tx_fee(height, i, x[3], x[7], x[6])
+                fee = self.tx_fee(height, x[7], x[6])
                 fees = quantize_eight(fees + Decimal(fee))
             totals[address] = (debit, fees)
         return totals
@@ -354,11 +294,6 @@ class BlockProcessor:
                                                  (getattr(node, "last_block", 0) or 0) + 1) else Decimal(0))
         balance_pre = balances[address]
 
-        # doc/30: the block being validated is node.last_block + 1 (last_block is only advanced after this
-        # whole block's balances are processed). A curated OVERSPEND waiver lets a historical manual coin
-        # rescue / fork-edge balance edit replay from genesis instead of halting the sync here.
-        _ovr_h = (getattr(node, "last_block", 0) or 0) + 1
-        _ovr_trusted = validation_exceptions.in_trusted_prefix(node, _ovr_h)
         # doc/42: post-fork a coinbase reward is unspendable until COINBASE_MATURITY blocks deep — carve the
         # immature reward slice out of the spendable balance (account-model maturity). Pre-fork: no carve-out
         # (immature = 0), so this is byte-identical below the fork.
@@ -376,19 +311,14 @@ class BlockProcessor:
         # coinbase split a spend into N txs each <= S — every tx individually passes a per-tx `amount` check
         # while the cumulative no-overspend check (line below) only caps total at mature+immature — draining
         # immature coinbase before maturity. Mirroring the cumulative `debit` here closes that split bypass
-        # (consensus audit, doc/47).
-        if _spendable < quantize_eight(debit) and not _ovr_trusted:
-            if not validation_exceptions.is_exempt(node, _ovr_h, validation_exceptions.OVERSPEND):
-                raise ValueError(f"{address} sending more than spendable: {debit}/{_spendable} "
-                                 f"(balance {balance_pre}, immature coinbase {_immature})")
-            validation_exceptions.note(node, _ovr_h, validation_exceptions.OVERSPEND,
-                                       f"{address} {amount}/{_spendable} immature {_immature}")
+        # (consensus audit, doc/47). ``amount`` still counts on its own: see _block_address_totals.
+        spend = max(quantize_eight(debit), quantize_eight(amount))
+        if _spendable < spend:
+            raise ValueError(f"{address} sending more than spendable: {spend}/{_spendable} "
+                             f"(balance {balance_pre}, immature coinbase {_immature})")
 
-        if quantize_eight(balance) - quantize_eight(fees) < 0 and not _ovr_trusted:
-            if not validation_exceptions.is_exempt(node, _ovr_h, validation_exceptions.OVERSPEND):
-                raise ValueError(f"{address} Cannot afford to pay fees (balance: {balance}, block fees: {fees})")
-            validation_exceptions.note(node, _ovr_h, validation_exceptions.OVERSPEND,
-                                       f"{address} fee shortfall (balance {balance}, fees {fees})")
+        if quantize_eight(balance) - quantize_eight(fees) < 0:
+            raise ValueError(f"{address} Cannot afford to pay fees (balance: {balance}, block fees: {fees})")
 
     def check_sender_types(self, block_instance: Block) -> None:
         """post-fork-only SENDER types (native multisig doc/23 §2; ML-DSA / secp256r1 doc/20) are base-layer
@@ -643,23 +573,6 @@ def sync_mempool_fork_view(node, db_handler) -> None:
         node.logger.app_log.warning(f"Mempool: fork-view sync failed: {type(e).__name__}: {e}")
 
 
-def required_work_met(node, processor, block_instance, miner_tx, last_tx, diff, trusted) -> Any:
-    """Verify the block's proof of work; returns the difficulty to record for it.
-    doc/30: in the trusted prefix the memory-hard PoW re-verify is skipped entirely (the checkpoint anchors
-    integrity). Outside it, a curated POW waiver still lets a specific historical manually-inserted block
-    through. diff[0] is the required difficulty."""
-    if trusted:
-        return diff[0]
-    try:
-        return processor.verify_proof_of_work(block_instance, miner_tx, last_tx, diff)
-    except ValueError:
-        if not validation_exceptions.is_exempt(node, block_instance.block_height_new, validation_exceptions.POW):
-            raise
-        validation_exceptions.note(node, block_instance.block_height_new, validation_exceptions.POW,
-                                   f"recorded diff {diff[0]}")
-        return diff[0]
-
-
 def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
     """Process the block data and return the last block hash."""
     for block in data:
@@ -681,12 +594,7 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
 
         # Create block instance
         block_instance = Block(node)
-        if node.is_mainnet:
-            block = mainnet_history.canonical_order(block_instance.block_height_new, block, node.last_block_hash)
         block_instance.tx_count = len(block)
-
-        # Check fork reward
-        processor.check_fork_reward(block_instance)
 
         # post-fork DYNAMIC base fee (fee_dynamics, doc/18 §F): computed ONCE per block from recent demand;
         # the per-tx fee checks read node.base_fee. Pre-fork it's the static BASE_FEE, so historical fees
@@ -718,21 +626,15 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
         else:
             processor.validate_transactions(txs, block_instance, coinbase=True)
 
-        # Validate block timestamp. doc/30: skipped in the trusted prefix (early sub-0.01s granularity)
-        # and waivable per-height; otherwise a block older than the previous one is rejected.
-        _trusted = validation_exceptions.in_trusted_prefix(node, block_instance.block_height_new)
-        if miner_tx.q_block_timestamp <= node.last_block_timestamp and not _trusted:
-            if not validation_exceptions.is_exempt(node, block_instance.block_height_new,
-                                                   validation_exceptions.TIMESTAMP):
-                raise tx_replay.StaleBlock(
-                    f"Block is older {miner_tx.q_block_timestamp} than the previous one "
-                    f"{node.last_block_timestamp}, will be rejected"
-                )
-            validation_exceptions.note(node, block_instance.block_height_new, validation_exceptions.TIMESTAMP,
-                                       f"block ts {miner_tx.q_block_timestamp} <= prev {node.last_block_timestamp}")
+        # Validate block timestamp
+        if miner_tx.q_block_timestamp <= node.last_block_timestamp:
+            raise tx_replay.StaleBlock(
+                f"Block is older {miner_tx.q_block_timestamp} than the previous one "
+                f"{node.last_block_timestamp}, will be rejected"
+            )
 
-        # Check for duplicate signatures (skipped in the trusted prefix — the checkpoint anchors integrity)
-        if not _trusted and not node.fee_post_fork:
+        # Check for duplicate signatures
+        if not node.fee_post_fork:
             processor.check_duplicate_signatures(block, block_instance)
 
         # Calculate difficulty
@@ -742,10 +644,9 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
 
         # Post-fork the work covers the whole block, so it is checked before the per-transaction work.
         if node.fee_post_fork:
-            diff_save = required_work_met(node, processor, block_instance, miner_tx, txs[-1], diff, _trusted)
+            diff_save = processor.verify_proof_of_work(block_instance, miner_tx, txs[-1], diff)
             processor.validate_transactions(txs[:-1], block_instance, coinbase=False)
-            if not _trusted:
-                processor.check_duplicate_signatures(block, block_instance)
+            processor.check_duplicate_signatures(block, block_instance)
 
         # Calculate block hash — fork-aware (doc/29): at/after node.fork_height the binary/integer
         # block_hash_v2 (blake2b-256); below it the frozen legacy sha224. Gated by the destination height.
@@ -753,22 +654,12 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
             block_instance.block_height_new, getattr(node, "fork_height", None),
             block_instance.transaction_list_converted, node.last_block_hash
         )
-        # a few early mainnet blocks are not reproduced by their own rows (see MAINNET_HASH_QUIRKS)
-        block_instance.block_hash = validation_exceptions.canonical_block_hash(
-            node, block_instance.block_height_new, block_instance.block_hash)
-
-        # doc/30 from-genesis anchor: at a checkpoint height the COMPUTED block hash must reproduce the
-        # hardcoded canonical value. Because the block hash chains the previous one, this pins the ENTIRE
-        # prefix below it — making it safe to have skipped per-item validation in the trusted prefix. Always
-        # on; inert for a synced node (never re-digests these historical heights), fires only on catch-up.
-        validation_exceptions.check_checkpoint(node, block_instance.block_height_new, block_instance.block_hash,
-                                               peer_ip)
 
         # Reject a block we already have (raises "already have it")
         block_already_exists(db_handler, block_instance.block_hash, peer_ip)
 
         if not node.fee_post_fork:
-            diff_save = required_work_met(node, processor, block_instance, miner_tx, txs[-1], diff, _trusted)
+            diff_save = processor.verify_proof_of_work(block_instance, miner_tx, txs[-1], diff)
 
         # Process transaction balances
         processor.process_transaction_balances(block, block_instance, miner_tx)

@@ -44,11 +44,10 @@
   - **Version bump** `mainnet0023` as the modern-capabilities signal (not a consensus change —
     nothing in `digest`/`bismuth_serialize` gates on the version string).
 - **Decentralized bootstrap.** `chain_ops.bootstrap` depends on no download host: a fresh node streams a
-  DB-direct LMDB snapshot from a peer (`/api/snapshot`, `env.copyfd`), verifies its tip height + hash,
-  and the digester re-validates forward; with no snapshot available it seeds genesis
-  (`ledger_genesis`) and syncs (doc/43). Covered by `tests/test_bootstrap_local.py` and
+  DB-direct LMDB snapshot from a peer (`/api/snapshot`, `env.copyfd`), proves it against the
+  ledger checkpoint, and the digester validates everything above that (doc/30, doc/43). Covered by `tests/test_bootstrap_local.py` and
   `tests/test_snapshot_db_direct.py`.
-- **Legacy wire-compatibility verified live.** `legacy_sync_probe.py` (read-only) confirms this codebase
+- **Legacy wire-compatibility verified live.** A read-only probe confirmed that this codebase
   still speaks the legacy socket protocol to the current mainnet: version handshake → `ok`, compatible
   peer versions (`mainnet0021/0022`), peer-list exchange (≈500 peers) and block-height negotiation all
   succeed against live peers (tip **4,845,284**). Note: legacy peers reject ancient checkpoints
@@ -102,8 +101,7 @@
 - ✅ **Explicit reward model (phase 5).** The dev-fund + hypernode-payout rewards, once minted locally
   every 10th block as unsynced negative-height rows, concluded at block 4,380,000. Their totals are now
   fixed balance allocations (`ledger_genesis.MAINNET_ALLOCATIONS`, meta `alloc`) — no synthetic rows,
-  both addresses' balances equal the network's, and every affected block is anchored by the block-hash
-  checkpoints.
+  both addresses' balances equal the network's, and every affected block lies below the ledger checkpoint.
 
 ## 🗺️ Planned
 

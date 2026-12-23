@@ -11,13 +11,12 @@ Two modes:
 
 Run on a ledger (LMDB store directory, optional height range, optional hf2 height):
     python3 replay_verify.py [static/blockstore-ledger.db] [start] [end] [fork_height]
-The hf2 height defaults to the node's lock-in sidecar for static/ledger.db. Blocks are streamed in windows,
-so a full-chain run never holds the ledger in memory (it is still a full read: don't run it on a busy prod
-node). Exit code is non-zero if any block hash does not reproduce.
+The start defaults to the mainnet checkpoint, the hf2 height to the node's lock-in sidecar for
+static/ledger.db. Blocks are streamed in windows, so a long run never holds the ledger in memory (it is still a
+full read: don't run it on a busy prod node). Exit code is non-zero if any block hash does not reproduce.
 """
 import bismuth_serialize
 import amounts
-import validation_exceptions
 
 # Raw transactions-row column indexes.
 H, TS, ADDR, RECIP, AMOUNT, SIG, PUBKEY, BLOCKHASH, FEE, REWARD, OP, OPENFIELD = range(12)
@@ -62,8 +61,7 @@ def verify_blocks(rows, integer_roundtrip=False, amounts_are_units=False, fork_h
             tx_list.append((timestamp, str(r[ADDR]), str(r[RECIP]), amount,
                             str(r[SIG]), str(r[PUBKEY]), str(r[OP]), str(r[OPENFIELD])))
         computed = bismuth_serialize.block_hash_at(height, fork_height, tx_list, prev_hash)
-        # a few early mainnet blocks carry a hash their stored rows do not give
-        if validation_exceptions.canonical_block_hash(None, height, computed) != stored:
+        if computed != stored:
             mismatches.append({"height": height, "stored": stored, "computed": computed})
         prev_hash = stored
     return mismatches
@@ -77,8 +75,10 @@ def _main():
     import block_store
     import fork
     import kvstore
+    import ledger_checkpoint
     path = sys.argv[1] if len(sys.argv) > 1 else kvstore.store_path("static/ledger.db", "blockstore")
-    start = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    # below the checkpoint a few early blocks carry a hash their rows do not give (the checkpoint digest covers them)
+    start = int(sys.argv[2]) if len(sys.argv) > 2 else ledger_checkpoint.MAINNET.height
     end = int(sys.argv[3]) if len(sys.argv) > 3 else None
     fork_height = int(sys.argv[4]) if len(sys.argv) > 4 else fork.load_locked_height("static/ledger.db", "hf2")
     store = block_store.BlockStore(path, readonly=True)

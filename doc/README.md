@@ -24,7 +24,7 @@ supporting tooling. It is written for developers who want to understand, operate
 | **Networking** | Custom protocol: 10‑byte zero‑padded length header + JSON payload over raw TCP; REST API on :5659 |
 | **Networks / ports** | mainnet `5658`, testnet `2829`, regnet `3030` |
 | **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
-| **Reported version** | app `4.7.0.2`; protocol per `config.toml` `version` / `version_allow` (`mainnet0021..0023`) |
+| **Reported version** | app `4.7.0.3`; protocol per `config.toml` `version` / `version_allow` (`mainnet0021..0023`) |
 
 ## How to read these docs
 
@@ -60,7 +60,7 @@ difficulty)** — treat those as authoritative for validation rules.
 | [26-storage-postfork.md](26-storage-postfork.md) | Storage migration record: the ledger is LMDB-only (complete) |
 | [27-plugins.md](27-plugins.md) | Modern plugin framework; the `tokens_aliases` plugin (tokens/aliases out of core) |
 | [29-hf2-serialization-v2.md](29-hf2-serialization-v2.md) | hf2 binary/integer serialization (authoritative spec) |
-| [30-genesis-sync-exceptions.md](30-genesis-sync-exceptions.md) | From-genesis sync + the historical validation-exception registry |
+| [30-ledger-checkpoint.md](30-ledger-checkpoint.md) | The ledger checkpoint: settled history as data, and the finality floor |
 | [31-accuser.md](31-accuser.md) | The Accuser: detect/prove/propagate miner equivocation |
 | [33-browser-wallet.md](33-browser-wallet.md) | Browser wallet + injected `window.bismuth` provider (non-custodial) |
 | [35-difficulty-divergence-selfheal.md](35-difficulty-divergence-selfheal.md) | #23 difficulty-divergence detector + guarded self-heal |

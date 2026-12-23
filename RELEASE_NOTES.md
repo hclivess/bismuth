@@ -41,9 +41,8 @@ addresses are not queryable there; 9 dormant addresses carry historical manual c
 
 **4.7.0.2** — security release, upgrade recommended.
 
-- **Pre-fork exploit fixes** ✅ — a sender address padded beyond 56 characters is now debited like the address it
-  is stored as, and a confirmed payment can no longer be repeated with a re-encoded signature. These reject
-  blocks an older node would accept, but only blocks that use one of the two holes.
+- **Exploit fixes** — two ways to have a payment count twice are closed: in the mempool and the miner at once ✅, and as a
+  consensus rule with hf2 🕒.
 - **Work over the whole block** 🕒 — after hf2 the proof of work covers every transaction, the timestamp and the
   miner address, not only the previous hash. The pattern to match stays the previous hash. Miners and pools must run this version before they signal hf2.
 - **Block limits and data fee** 🕒 — after hf2 a block holds at most 5,000 transactions and 2,000,000 bytes, and
@@ -54,15 +53,22 @@ addresses are not queryable there; 9 dormant addresses carry historical manual c
   against the node's verifier on a CPU; test them on your own card before signalling hf2.
 - **API and wallet** ✅ — `api_getconfig` returns public options only, no submission route bypasses the mempool
   size limit, `/api/proxy` has stricter target checks, and encrypted wallets use scrypt.
-
-- **Snapshots** ✅ — a downloaded ledger is proven before use: every block is re-hashed from genesis against the
-  checkpoints, fees and rewards are recomputed, balances are rebuilt, and two other peers must confirm the tip.
-  Above the last checkpoint proof of work, difficulty and signatures are checked too.
-- **Sync from genesis** ✅ — the early mainnet rules (rewards, fees, block order) are now reproduced exactly, and a
-  checkpoint mismatch bans the peer and repairs the local chain instead of stopping the sync for good.
 - **Networking and storage** ✅ — connections have a handshake gate and read deadlines, a full LMDB map grows instead of
   failing the commit, peers that leave no longer count toward consensus, and one peer lying about its
   height can no longer stop the sync.
+
+**4.7.0.3** — upgrade recommended, in particular from 4.7.0.2.
+
+- **Legacy consensus is frozen until hf2** ✅ — 4.7.0.2 would have started to reject four rare kinds of block at height
+  5,131,000 that older nodes accept, which could have split the chain. All of these rules now activate with hf2. Until
+  then the mempool and the miner refuse the transactions involved.
+- **Ledger checkpoint** ✅ — history up to a fixed height is one record in the code: a digest over every stored row, fees
+  and rewards included ([doc/30](doc/30-ledger-checkpoint.md)). It replaces the block-hash checkpoints and every special
+  case for early mainnet blocks. No rollback goes below it.
+- **Snapshots** ✅ — a fresh node keeps exactly the history the checkpoint commits to, rebuilds all balances and indexes
+  from it and syncs everything newer block by block. Nothing is taken on trust from the peer that serves it.
+- **Removed** — syncing mainnet from block 1, and the options `sync_from_genesis`, `assume_valid_height` and
+  `validation_exceptions_file`. They are ignored if still in a config file.
 
 **Upgrading an existing node** (block store from 4.6.x):
 

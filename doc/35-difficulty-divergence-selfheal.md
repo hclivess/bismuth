@@ -47,7 +47,7 @@ Three independent config flags:
 Reuse the proven one-shot `rollback_to` trigger (`node.py` startup, runs at the one safe startup point that
 already rebuilds derived state), **not** an in-place deep rollback:
 1. target = `max(last_block − rollback_depth(30), checkpoint)`, clamped to never go below `node.checkpoint` /
-   the MAINNET_CHECKPOINTS finality floor; gated by `essentials.rollback_allowed()` (supermajority +
+   the ledger checkpoint ([30](30-ledger-checkpoint.md)); gated by `essentials.rollback_allowed()` (supermajority +
    reputable-peer, anti-sybil).
 2. Write `target` to the `rollback_to` file under `db_lock`; request a clean restart (systemd auto-restarts).
    On boot, the existing trigger consumes the file once and the rollback + resync re-derives a clean difficulty record.

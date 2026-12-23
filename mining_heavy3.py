@@ -17,8 +17,6 @@ from decimal import Decimal
 
 import regnet
 
-from fork import Fork
-fork = Fork()
 
 __version__ = '0.1.4'
 

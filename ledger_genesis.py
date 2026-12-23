@@ -6,8 +6,7 @@ regnet). ``rows()`` returns it in the stored 12-field form for the current amoun
 ``MAINNET_ALLOCATIONS`` are fixed balance credits the mainnet ledger carries without any block row: the
 concluded Development Reward and Hypernode Payouts totals. Until block 4,380,000 those rewards were minted
 locally every 10th block as synthetic ledger rows; the rows are gone, their totals stay as allocations (in
-integer units), so both addresses' balances equal the network's. Every block they apply below is anchored
-by the block-hash checkpoints (validation_exceptions), the last of which is above 4,380,000.
+integer units), so both addresses' balances equal the network's. The ledger checkpoint is above that block.
 """
 import amounts
 

@@ -159,31 +159,14 @@ def test_difficulty_matches_retarget_on_the_store(tmp_path):
         expect, *_ = D.retarget(Decimal("90.5"), *D.window_timestamps(s, 200))
         assert out[0] == float('%.10f' % expect)
         assert out[3] == 90.5 and out[7] == 200
-        # the exact 2-decimal parent time under the tightened rules, the raw float while history is replayed
-        assert node.last_block_timestamp == Decimal('%.2f' % D.coinbase_ts(s, 200))
-        historic = _Node()
-        historic.is_mainnet = True
-        D.difficulty(historic, s)
-        assert historic.last_block_timestamp == Decimal(D.coinbase_ts(s, 200))
+        # the exact 2-decimal parent time from hf2 on, the raw float below it
+        assert node.last_block_timestamp == Decimal(D.coinbase_ts(s, 200))
+        for fork_height, exact in ((201, True), (202, False)):
+            node.fork_height = fork_height
+            D.difficulty(node, s)
+            assert (node.last_block_timestamp == Decimal('%.2f' % D.coinbase_ts(s, 200))) is exact
         # the same through the bare store (as_ledger)
         assert D.difficulty(_Node(), s)[0] == out[0]
-    finally:
-        s.close()
-
-
-def test_mainnet_from_genesis_starts_from_the_first_recorded_difficulty(tmp_path, monkeypatch):
-    """The retarget never forgets a wrong starting value (and divides by zero around mainnet height 9350)."""
-    import mainnet_history
-    monkeypatch.setattr(mainnet_history, "FIRST_DIFFICULTY_HEIGHT", 201)
-    first = float('%.10f' % mainnet_history.FIRST_DIFFICULTY)
-    s = _build(str(tmp_path / "g"), 200, 60)
-    s.put_difficulties([(200, "24.0")])
-    try:
-        node = _Node()
-        node.is_mainnet = True
-        assert D.difficulty(node, s)[0] == first
-        monkeypatch.setattr(mainnet_history, "FIRST_DIFFICULTY_HEIGHT", 200)
-        assert D.difficulty(node, s)[0] != first
     finally:
         s.close()
 
@@ -226,7 +209,6 @@ def test_difficulty_fails_closed_on_a_mature_chain():
 class _OpenNode:
     is_regnet = False
     is_mainnet = True
-    sync_from_genesis = True                                 # no peer snapshot bootstrap in tests
     bootstrap_p2p = False
 
     class logger:
@@ -274,12 +256,19 @@ def test_seed_genesis_once(tmp_path):
         node.ledger.close()
 
 
-def test_open_ledger_mainnet_seeds_allocates_and_checks_schema(tmp_path, monkeypatch):
+def test_open_ledger_mainnet_allocates_and_checks_schema(tmp_path, monkeypatch):
+    import chain_ops
     import kvstore
+    import ledger_checkpoint
     import node_init
     node = _OpenNode()
     node.ledger_path = str(tmp_path / "ledger.db")
     path = kvstore.store_path(node.ledger_path, "blockstore")
+    with pytest.raises(SystemExit):                          # no history and nowhere to get it from
+        node_init.open_ledger(node)
+    node.ledger_checkpoint = ledger_checkpoint.Checkpoint(1, ledger_genesis.GENESIS_BLOCK_HASH, "1", "")
+    node.ledger = block_store.open_ledger(path)
+    chain_ops.seed_genesis(node)
     try:
         node_init.open_ledger(node)
         st = node.ledger

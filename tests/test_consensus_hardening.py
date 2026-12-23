@@ -240,7 +240,7 @@ def test_block_postfork_rejects_noncanonical_signature():
     t = digest_tx.Transaction()
     t.from_raw_transaction(raw, 0, 2, block_height=10, fork_height=10)
     with pytest.raises(ValueError, match="canonically"):
-        t.validate(N(), time.time(), 10, verify_signature=False)
+        t.validate(N(), time.time(), 10)
 
 
 # ------------------------------------------------------------------------------------------------- A4

@@ -116,9 +116,8 @@ always in memory, and tokens/aliases are always indexed by the `tokens_aliases` 
 | `mine` | bool | run the built-in solo miner (`miner.py`): real Heavy3, embeds mempool txs, writes the hf2 coinbase (doc/21) |
 | `rest_api` / `rest_api_port` | bool/int | the read-only REST API (doc/15) and its port; **on by default** (port 5659) — set `rest_api = false` to disable |
 | `snapshot_serve` | bool | expose `/api/snapshot[/info]`, generated **on demand, DB-direct** from the live LMDB ledger (doc/43); **on by default** |
-| `bootstrap_p2p` | bool | a fresh node fetches a tip-verified DB-direct ledger snapshot from **peers** (doc/43), else seeds genesis and syncs; **on by default** |
+| `bootstrap_p2p` | bool | a node without the history below the ledger checkpoint (doc/30) fetches a proven ledger snapshot from **peers** (doc/43); off, the operator must supply a ledger; **on by default** |
 | `bootstrap_p2p_peers` | list | optional explicit `host:rest_port` snapshot sources |
-| `sync_from_genesis` | bool | on a fresh ledger, skip the snapshot: seed genesis (`ledger_genesis`) and sync from block 1 (doc/30) |
 | `rest_api_write` | bool | enable `POST /api/transaction` (tx submission over REST — the post-fork transport, doc/15); off by default so a read-only node stays read-only |
 | `rest_api_proxy` | bool | enable `GET /api/proxy` (default **ON**) — a read-only, SSRF-guarded same-origin relay so an https explorer can browse http nodes (doc/15) |
 | `rest_api_proxy_ports` | str/list | extra target ports the proxy may reach, beyond the built-in `80/443/5658/5659` + this node's `rest_api_port` (`rest_api.py:526`, `PROXY_DEFAULT_PORTS`); space/comma-separated. The allowlist stops the relay being used as an arbitrary-port scanner (audit M-1) |

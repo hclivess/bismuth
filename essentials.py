@@ -16,6 +16,7 @@ from polysign.signerfactory import SignerFactory
 
 import amounts
 import bismuth_serialize
+import ledger_checkpoint
 import wallet_helpers
 
 # Max base64 lengths for a tx's signature / public-key fields (anti-DoS bounds applied at mempool admission
@@ -230,6 +231,8 @@ def rollback_allowed(node, target_height) -> bool:
       a fresh sybil flood can't force a deep reorg — and the deep chain's blocks are PoW-validated on
       ingest regardless, so an attacker still needs real 51% work. See doc/14.
     """
+    if target_height <= ledger_checkpoint.floor(node):      # the block at target_height would go: never that one
+        return False
     if target_height >= node.checkpoint:
         return True
     if not getattr(node, "rollback_consensus", True):   # auto-recovery ON by default

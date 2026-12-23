@@ -8,12 +8,11 @@ blocks and every index entry they created, so there is nothing to reconcile afte
 """
 import os
 import shutil
-import threading
 import time
 
 import essentials
+import ledger_checkpoint
 import mempool as mp
-import validation_exceptions
 
 
 def _rollback_plugin_stores(node, db_handler, block_height):
@@ -135,7 +134,8 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
             log.warning(f"Fork resolution ({peer_ip}): advertiser not dialable — measuring/fetching via {src_ip}")
 
         def floor_ok(ancestor):
-            return (ancestor + 1) >= checkpoint          # the shallow policy: the removed block >= checkpoint
+            # the shallow policy: the removed block >= checkpoint
+            return (ancestor + 1) >= checkpoint and ancestor >= ledger_checkpoint.floor(node)
 
         def deep_ok(ancestor):
             # doc/14 reputation + height-consensus gate AND a hash-level majority: a strict majority of the
@@ -170,7 +170,7 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
                 log.warning(f"Fork resolution ({peer_ip}): DEAD FORK — our chain diverges from the peer's at "
                             f"{v.ancestor}, below what this node may roll back on this evidence. If this node "
                             f"is stuck on a minority fork: raise 'rollback_depth', check 'rollback_consensus', "
-                            f"or drop a 'rollback_to' file (doc/30) / resync.")
+                            f"drop a 'rollback_to' file (doc/30) or install a fresh snapshot.")
             return _skip(v.reason, v.state, tip, tip_hash, cache_key)
         ancestor = int(v.ancestor)
         anc_hash = our_hash_at(ancestor)
@@ -307,144 +307,6 @@ def _apply_blocks_locked(node, db_handler, blocks, peer_ip):
     finally:
         node.hdd_block = node.last_block
         node.hdd_hash = node.last_block_hash
-
-
-# ---- trusted-prefix sync guard (doc/30) -------------------------------------------------------------------
-# Below assume_valid_height blocks are taken without proof of work: only the next checkpoint proves them. So
-# (1) such blocks are accepted only from a peer that knows the next checkpoint's hash, and (2) when a
-# checkpoint contradicts what we synced, the wrong part is measured against other peers and rolled back.
-# The hashes are public, so (1) only filters wrong-chain and clueless peers; (2) is what stops a liar.
-PREFIX_OK_TTL_S = 600
-PREFIX_UNKNOWN_TTL_S = 60
-PREFIX_ROLL_CHUNK = 500        # blocks removed per LMDB transaction in a deep rollback
-PREFIX_RETRY_S = 30
-
-
-def _banned(node, ip):
-    try:
-        return bool(node.peers.is_banned(ip))
-    except Exception:
-        return False
-
-
-def prefix_source_ok(node, peer_ip, peer_height, port=None):
-    """May ``peer_ip`` serve our next blocks? Always True outside the trusted prefix (nothing is probed).
-    Inside it the peer must know the next checkpoint block. No answer refuses without a strike; an answered
-    "no" from a peer claiming to be past the checkpoint is a strike."""
-    height = int(node.last_block or 0) + 1
-    if not validation_exceptions.in_trusted_prefix(node, height):
-        return True
-    cp = validation_exceptions.next_checkpoint(node, height)
-    if cp is None:
-        return True
-    import fork_resolution as fr
-    cache = node.__dict__.setdefault("_prefix_sources", {})
-    hit = cache.get((peer_ip, cp[0]))
-    if hit and hit[1] > time.time():
-        return hit[0]
-    if port is None:                             # inbound: use the port we dial it on, else the default
-        port = fr.candidate_peers(node, first_ip=peer_ip, limit=1)[0][1]
-    link = fr.PeerLink(peer_ip, int(port), proxy=fr._proxy_of(node))
-    try:
-        known = link.knows(*cp) if link.alive else None
-    finally:
-        link.close()
-    ok = known is True
-    cache[(peer_ip, cp[0])] = (ok, time.time() + (PREFIX_UNKNOWN_TTL_S if known is None else PREFIX_OK_TTL_S))
-    if not ok:
-        node.logger.app_log.warning(f"Prefix sync: not taking blocks from {peer_ip}: "
-                                    f"{'no answer about' if known is None else 'it does not have'} "
-                                    f"checkpoint {cp[0]}")
-        if known is False and int(peer_height) >= cp[0]:
-            node.peers.warning(None, peer_ip, f"Does not have checkpoint block {cp[0]}", 2)
-    return ok
-
-
-def _measure_prefix(node, db_handler):
-    """Ask the peers that hold the next checkpoint where our (contradicted) chain leaves theirs. Returns the
-    height to roll back to, our own tip when it is fine (only the refused block was bad), or None when the
-    answers do not settle it."""
-    import fork_resolution as fr
-    tip = int(node.last_block)
-    cp = validation_exceptions.next_checkpoint(node, tip + 1)
-    floor = max(1, validation_exceptions.last_checkpoint(node, tip))
-    our_hash_at = _our_hash_at_factory(db_handler)
-    if cp is None or tip <= floor:
-        return tip                               # nothing below the refused block is in doubt
-    ancestors, agree = [], 0
-    for ip, port in fr.candidate_peers(node, min_height=cp[0]):
-        if _banned(node, ip):
-            continue
-        link = fr.PeerLink(ip, port, proxy=fr._proxy_of(node))
-        try:
-            if not link.alive or link.knows(*cp) is not True:
-                continue
-            ancestor, _ = fr.find_common_ancestor(our_hash_at, tip, link.knows, floor, linear=1)
-        finally:
-            link.close()
-        if ancestor is None:
-            continue
-        if ancestor >= tip:
-            agree += 1
-        else:
-            ancestors.append(max(ancestor, floor))
-    if len(ancestors) > agree:
-        return max(ancestors)                    # the smallest rollback any peer justifies; a liar's too-high
-    return tip if agree else None                # answer just brings us back here, minus one banned server
-
-
-def recover_prefix(node, db_handler):
-    """One recovery round after a checkpoint mismatch. True = settled (rolled back, or our tip is fine)."""
-    log = node.logger.app_log
-    if not node.fork_lock.acquire(blocking=False):
-        return False
-    try:
-        tip, tip_hash = int(node.last_block), node.last_block_hash
-        ancestor = _measure_prefix(node, db_handler)
-        if ancestor is None:
-            log.warning(f"Prefix recovery: no peer could tell where our chain (tip {tip}) went wrong; retrying")
-            return False
-        if ancestor >= tip:
-            log.warning(f"Prefix recovery: peers agree with our tip {tip}; only the refused block was bad")
-            return True
-        with node.db_lock:
-            if (int(node.last_block), node.last_block_hash) != (tip, tip_hash):
-                return False                     # measured another tip
-            log.warning(f"Prefix recovery: our chain is not canonical above {ancestor}: "
-                        f"rolling back {tip - ancestor} block(s)")
-            while int(node.last_block) > ancestor:
-                if getattr(node, "IS_STOPPING", False):
-                    return False
-                _roll_to_locked(node, db_handler, max(ancestor, int(node.last_block) - PREFIX_ROLL_CHUNK))
-            essentials.checkpoint_set(node)
-        import fork_resolution
-        fork_resolution.invalidate(node)
-        log.warning(f"Prefix recovery: rolled back to {ancestor}; syncing on from there")
-        return True
-    finally:
-        node.fork_lock.release()
-
-
-def start_prefix_recovery(node):
-    """Run ``recover_prefix`` in the background until it settles (the digester calls this holding db_lock)."""
-    running = getattr(node, "_prefix_recovery", None)
-    if running is not None and running.is_alive():
-        return running
-
-    def loop():
-        import dbhandler
-        db_handler = dbhandler.DbHandler.for_node(node)
-        while not getattr(node, "IS_STOPPING", False):
-            try:
-                if recover_prefix(node, db_handler):
-                    return
-            except Exception as e:
-                node.logger.app_log.warning(f"Prefix recovery failed: {type(e).__name__}: {e}")
-            time.sleep(PREFIX_RETRY_S)
-
-    node._prefix_recovery = threading.Thread(target=loop, name="prefix-recovery", daemon=True)
-    node._prefix_recovery.start()
-    return node._prefix_recovery
 
 
 def _return_txs_to_mempool(node, db_handler, backup_data, peer_ip, my_time, old_hash, reason):
@@ -607,45 +469,57 @@ def _swap_in_ledger(src, dest):
     shutil.rmtree(old, ignore_errors=True)
 
 
-def bootstrap(node):
-    """Bootstrap a FRESH (empty) ledger: unless ``sync_from_genesis`` is set, try a DB-direct snapshot of a
-    peer's LMDB ledger (doc/43; proven against the checkpoints and re-indexed by snapshot_p2p before it is
-    swapped in), then fall back to seeding genesis and syncing the whole chain. Returns True if a ledger was
-    installed (the caller must reopen it)."""
-    import kvstore
-    dest = kvstore.store_path(node.ledger_path, "blockstore")
-    if not os.path.exists(os.path.join(dest, "data.mdb")) and os.path.exists(os.path.join(dest + ".old", "data.mdb")):
-        if os.path.isdir(dest):
-            shutil.rmtree(dest)
-        os.replace(dest + ".old", dest)          # killed in the middle of a swap: take the old ledger back
-        node.logger.app_log.warning("Status: restored the ledger an interrupted snapshot swap had set aside")
-        return True
-    if getattr(node, "sync_from_genesis", False) or not getattr(node, "bootstrap_p2p", False):
+def undo_interrupted_swap(node, dest):
+    """A kill in the middle of ``_swap_in_ledger`` left only the set-aside ledger: take it back."""
+    if os.path.exists(os.path.join(dest, "data.mdb")) or not os.path.exists(os.path.join(dest + ".old", "data.mdb")):
+        return
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.replace(dest + ".old", dest)
+    node.logger.app_log.warning("Status: restored the ledger an interrupted snapshot swap had set aside")
+
+
+def ledger_usable(node, path):
+    """Whether the ledger at ``path`` can be the node's: it exists and holds the network's checkpoint block."""
+    import block_store
+    if not os.path.exists(os.path.join(path, "data.mdb")):
         return False
+    checkpoint = ledger_checkpoint.of(node)
+    if checkpoint is None:
+        return True
+    store = block_store.open_ledger(path)
+    if ledger_checkpoint.holds(checkpoint, store):
+        return True
+    node.logger.app_log.warning(f"Status: the ledger at {path} (tip {store.tip()}) does not hold the checkpoint block "
+                                f"{checkpoint.height}; it will be replaced")
+    block_store.close_ledger(path)
+    return False
+
+
+def bootstrap(node):
+    """Install the history up to the network's checkpoint from a peer's snapshot (doc/43). Returns True once a
+    ledger is in place (the caller opens it), False if no peer could provide one."""
+    import fork
+    import kvstore
+    import snapshot_p2p
+    log = node.logger.app_log
+    dest = kvstore.store_path(node.ledger_path, "blockstore")
+    checkpoint = ledger_checkpoint.of(node)
     try:
-        import snapshot_p2p
-        cands = snapshot_p2p.candidates(node)
-        tmp = dest + ".snapshot"
-        got = snapshot_p2p.fetch_db_from_peers(node, cands, tmp) if cands else None
+        got = snapshot_p2p.fetch_db_from_peers(node, snapshot_p2p.candidates(node), dest + ".snapshot")
         if not got:
-            node.logger.app_log.warning("Status: no DB-direct snapshot available from peers; syncing from genesis")
+            log.warning("Status: no peer offers a usable ledger snapshot")
             return False
-        info = got[1]
-        if "fork_height" in info:                # derived from the installed chain: a leftover sidecar yields,
-            import fork                          # and before the swap, so that a kill in between cannot leave it
-            fork.clear_locked_height(node.ledger_path, "hf2")
-        _swap_in_ledger(tmp, dest)
-        if "fork_height" in info:
-            node.fork_height = info["fork_height"]
-            try:
-                if info.get("lock_in") is not None:
-                    fork.save_locked_height(node.ledger_path, "hf2", info["fork_height"], lock_in=info["lock_in"])
-            except OSError as e:                 # the node derives it again; the ledger IS installed
-                node.logger.app_log.warning(f"Status: could not save the fork height: {e}")
-        node.logger.app_log.warning(f"Status: installed a peer ledger snapshot at height {info['height']}")
+        # The sidecar describes the ledger being replaced. It goes first, so a kill in between cannot leave it.
+        fork.clear_locked_height(node.ledger_path, "hf2")
+        node.fork_height = checkpoint.fork_height
+        if checkpoint.fork_height is not None:
+            fork.save_locked_height(node.ledger_path, "hf2", checkpoint.fork_height)
+        _swap_in_ledger(got, dest)
+        log.warning(f"Status: installed the ledger history up to block {checkpoint.height}; the rest syncs from peers")
         return True
     except Exception as e:
-        node.logger.app_log.warning(f"Status: snapshot bootstrap failed ({e}); syncing from genesis")
+        log.warning(f"Status: snapshot bootstrap failed ({type(e).__name__}: {e})")
         return False
 
 
@@ -908,10 +782,10 @@ def diffheal_target(node, state):
     heal_count = int(state.get("heal_count") or 0)
     depth = min(base_depth * (heal_count + 1), base_depth * DIFF_HEAL_DEPTH_CAP_MULT)
     checkpoint = int(getattr(node, "checkpoint", 0) or 0)
-    target = max(tip - depth, checkpoint)
+    target = max(tip - depth, checkpoint, ledger_checkpoint.floor(node))
     if target >= tip:                       # nothing to roll back to (e.g. tip <= checkpoint)
         return None
-    if not essentials.rollback_allowed(node, target):
+    if not essentials.rollback_allowed(node, target + 1):      # the lowest block that would go
         node.logger.app_log.warning(
             f"diffheal: rollback to {target} NOT allowed (anti-sybil/consensus gate) — staying advisory")
         return None

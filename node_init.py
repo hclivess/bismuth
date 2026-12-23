@@ -5,16 +5,21 @@ takes ``node`` explicitly; the consensus chain ``verify`` stays in ``node.py``.
 """
 import os
 import sys
+import time
 
 import block_store
 import essentials
 import kvstore
+import ledger_checkpoint
+import ledger_genesis
 import mining_heavy3
 import regnet
-from chain_ops import bootstrap, seed_genesis
+from chain_ops import bootstrap, ledger_usable, seed_genesis, undo_interrupted_swap
 from difficulty import difficulty
 from digest import digest_block
 from essentials import checkpoint_set
+
+BOOTSTRAP_RETRY_S = 60
 
 
 def just_int_from(s):
@@ -139,13 +144,23 @@ def setup_net_type(node):
 
 
 def open_ledger(node):
-    """Open the node's LMDB ledger (``<ledger_path>`` -> ``blockstore-<name>``). A fresh install first tries
-    a DB-direct peer snapshot (doc/43), else seeds the genesis block and syncs from peers. Sets
-    ``node.ledger`` (and ``node.block_store``, the same object)."""
+    """Open the node's LMDB ledger (``<ledger_path>`` -> ``blockstore-<name>``) as ``node.ledger`` (and
+    ``node.block_store``, the same object). A network with a ledger checkpoint needs the history below it: a node
+    without it installs a peer's snapshot first and keeps asking until one is available. Any other network starts
+    from the genesis block."""
     path = kvstore.store_path(node.ledger_path, "blockstore")
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    if not os.path.exists(os.path.join(path, "data.mdb")) and not node.is_regnet:
-        bootstrap(node)
+    undo_interrupted_swap(node, path)
+    checkpoint = ledger_checkpoint.of(node)
+    while checkpoint is not None and not ledger_usable(node, path):
+        if not node.bootstrap_p2p:
+            node.logger.app_log.critical(
+                f"Status: no ledger holding checkpoint block {checkpoint.height} at {path}: enable bootstrap_p2p, or "
+                f"put a ledger there")
+            sys.exit(1)
+        if not bootstrap(node):
+            node.logger.app_log.warning(f"Status: retrying the ledger snapshot in {BOOTSTRAP_RETRY_S} s")
+            time.sleep(BOOTSTRAP_RETRY_S)
     node.ledger = block_store.open_ledger(path)
     node.block_store = node.ledger
     schema = node.ledger.schema()
@@ -154,8 +169,8 @@ def open_ledger(node):
             f"Status: the ledger at {path} has schema {schema}, this node needs {block_store.SCHEMA}: "
             f"run scripts/upgrade_ledger.py {path} with the node stopped")
         sys.exit(1)
-    seed_genesis(node)
-    import ledger_genesis
+    if checkpoint is None:
+        seed_genesis(node)
     if node.ledger.tip() is not None and node.ledger.allocations() != ledger_genesis.allocations(node):
         node.ledger.set_allocations(ledger_genesis.allocations(node))
         node.logger.app_log.warning("Status: applied the fixed ledger allocations")

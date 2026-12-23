@@ -1,5 +1,5 @@
-"""Consensus regressions of the third review, hermetic: the PoW pattern, the replay rule across the fork, the
-order of the checks in process_block_data, and the money rules of the early mainnet chain."""
+"""Consensus regressions of the third review, hermetic: the PoW pattern, the replay rule across the fork, and the
+order of the checks in process_block_data."""
 import os
 import sys
 import types
@@ -9,13 +9,10 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import bismuth_serialize as bs  # noqa: E402
 import digest  # noqa: E402
 import digest_tx  # noqa: E402
-import mainnet_history as mh  # noqa: E402
 import mining_heavy3  # noqa: E402
 import tx_replay  # noqa: E402
-import validation_exceptions as ve  # noqa: E402
 from block_store import BlockStore  # noqa: E402
 
 A, B, M = "a" * 56, "b" * 56, "c" * 56
@@ -101,28 +98,32 @@ def test_replay_of_a_pre_fork_payment_is_refused_after_the_fork(store):
     block = types.SimpleNamespace(block_height_new=FORK, tx_count=2, transaction_list_converted=[replay, CB])
     with pytest.raises(ValueError, match="same content"):
         proc.check_duplicate_signatures([replay, CB], block)
-    # a curated DUPLICATE waiver covers the content rule too
-    node.validation_exceptions = {FORK: {"checks": {ve.DUPLICATE}, "reason": "rescue", "signatures": None}}
+    # below hf2 the frozen legacy rule compares signature strings only
+    node.fork_height = None
     proc.check_duplicate_signatures([replay, CB], block)
+
+
+@pytest.fixture
+def unsigned(monkeypatch):
+    """Field checks only: the signature checks pass."""
+    monkeypatch.setattr(digest_tx.SignerFactory, "verify_tx_signature", lambda *a, **k: None)
+    monkeypatch.setattr(digest_tx.sigbytes, "is_canonical_wire_signature", lambda *a, **k: True)
 
 
 def _validate(tx, height, node):
     t = digest_tx.Transaction()
     t.from_raw_transaction(tx, 0, 2, height, node.fork_height)
-    t.validate(node, node.last_block_timestamp, height, verify_signature=False)
+    t.validate(node, node.last_block_timestamp, height)
 
 
-def test_signed_zero_amount():
+def test_signed_zero_amount(unsigned):
     zero = TX[:3] + ("-0.00000000",) + TX[4:]
+    _validate(zero, FORK - 1, _node())                                         # the frozen legacy verdict
     with pytest.raises(ValueError, match="Signed zero"):
-        _validate(zero, 2, _node())
-    mainnet = _node(is_mainnet=True, is_regnet=False, fork_height=None)
-    _validate(zero, tx_replay.MAINNET_START_HEIGHT, mainnet)                   # history stays as it was accepted
-    with pytest.raises(ValueError, match="Signed zero"):
-        _validate(zero, tx_replay.MAINNET_START_HEIGHT + 1, mainnet)
+        _validate(zero, FORK, _node())
 
 
-def test_address_ending_in_a_newline():
+def test_address_ending_in_a_newline(unsigned):
     bad = TX[:2] + ("Bis1" + "a" * 33 + "\n",) + TX[3:]
     _validate(bad, 2, _node())
     with pytest.raises(ValueError, match="newline"):
@@ -152,37 +153,3 @@ def test_failed_fork_scan_is_repeated(monkeypatch):
     with pytest.raises(tx_replay.NotPeerFault):
         digest.process_block_data(node, [[CB]], None, None, "t")
     assert node._fork_caught_up is False
-
-
-# ------------------------------------------------------------------------------------------- early mainnet
-def test_early_mainnet_fees():
-    """Values read off the canonical chain."""
-    assert mh.fee(5, 0, "1", "", "0") == Decimal("1")                          # from the table
-    assert mh.fee(109032, 9, "1863.498375", "", "0") == Decimal("1.87349838")  # amount / 1000, a rounding tie
-    assert mh.fee(220822, 0, "13.928835", "", "0") == Decimal("0.02392884")
-    assert mh.fee(mh.AMOUNT_FEE_END, 7, "1000", "", "0") == Decimal("0.01")    # the amount part has ended
-
-
-@pytest.mark.parametrize("height,reward", [(10, "14.99999"), (795436, "14.204564"), (800000, "12.6"),
-                                           (1200000, "11.8")])
-def test_early_mainnet_rewards(height, reward):
-    assert mh.base_reward(height) == Decimal(reward)
-    node = _node(is_mainnet=True, is_regnet=False, fork_height=None, last_block=height - 1)
-    proc = digest.BlockProcessor(node, None, "t")
-    assert Decimal(proc.calculate_mining_reward(digest_tx.Block(node))) == Decimal(reward)
-
-
-def test_the_early_rules_are_mainnet_only():
-    proc = digest.BlockProcessor(_node(base_fee=None, fork_height=None), None, "t")
-    assert proc.tx_fee(5, 0, "1000", "", "0") == Decimal("0.01")
-
-
-def test_reversed_block_is_put_in_canonical_order(monkeypatch):
-    height = min(mh.REVERSED_BLOCKS)
-    canonical = bs.block_hash_at(height, None, [TX, CB], PREV)
-    monkeypatch.setitem(ve.MAINNET_HASH_QUIRKS, height, ("00" * 28, canonical))
-    assert mh.canonical_order(height, [CB, TX], PREV) == [TX, CB]
-    assert mh.canonical_order(height, [TX, CB], PREV) == [TX, CB]
-    other = [CB, TX[:3] + ("2.00000000",) + TX[4:]]
-    assert mh.canonical_order(height, other, PREV) == other                    # only the known block is touched
-    assert mh.canonical_order(height + 1, [CB, TX], PREV) == [CB, TX]

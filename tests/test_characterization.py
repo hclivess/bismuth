@@ -17,7 +17,7 @@ from essentials import fee_calculate
 
 class _Node:
     is_regnet = False
-    is_mainnet = False   # avoids fork.limit_version on a synthetic chain
+    is_mainnet = False
     is_testnet = True
     last_block_timestamp = 0
     last_block_ago = 0

@@ -194,7 +194,7 @@ PYSCHEMA
         warn "  systemctl stop $SERVICE_NAME; $PYTHON scripts/upgrade_ledger.py $LEDGER_DIR --anchor http://<synced REST node>:5659" ;;
   esac
 else
-  log "no ledger yet — the node bootstraps one on first start (peer snapshot, else sync from genesis)"
+  log "no ledger yet — the node bootstraps one on first start (from a peer snapshot)"
 fi
 
 # ---- 5. systemd unit -------------------------------------------------------

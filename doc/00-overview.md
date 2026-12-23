@@ -49,7 +49,7 @@ Distinguishing design choices:
 | **Storage** | One LMDB environment per network; in-memory mempool; tokens/aliases in the plugin's own LMDB store |
 | **Configuration** | `config.toml` + `config_custom.toml` ([`11`](11-configuration.md)) |
 | **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
-| **Version** | app `4.7.0.2` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
+| **Version** | app `4.7.0.3` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
 
 ### Networks
 
@@ -101,7 +101,7 @@ tip. Outbound `worker()` threads relay the new tip; fork choice is described in
 | Fork resolution | `fork_resolution.py` — tri-state probes, possession-before-rollback, corroborated deep reorgs ([`47`](47-fork-resolution.md)) | **active** |
 | Peer reputation | `peers_reputation.py` | **wired** — reputation-weighted tip |
 | Accuser | equivocation detect/prove/propagate ([`31`](31-accuser.md)) | Phase 1, inert by default |
-| From-genesis sync | `assume_valid_height` + historical waiver registry ([`30`](30-genesis-sync-exceptions.md)) | built, default-inert |
+| Settled history | `ledger_checkpoint.MAINNET`: one digest over all rows below it, final ([`30`](30-ledger-checkpoint.md)) | **active** |
 | hf2 scheduler | `fork.dynamic_fork_height` + coinbase signal + `/api/fork` | **wired** end-to-end on regnet (`test_fork_wiring`); inert on mainnet until miners signal |
 | Coinbase maturity | rewards unspendable until `COINBASE_MATURITY` deep ([`42`](42-coinbase-maturity.md)) | hf2-gated |
 | Solo miner | `miner.py`, dual-algo Heavy3 (`mining_heavy3.py`) ([`21`](21-mining.md)) | built; blake2b path gated on hf2 |

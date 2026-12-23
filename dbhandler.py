@@ -12,6 +12,7 @@ import essentials
 from quantizer import quantize_two
 
 import block_store
+import ledger_checkpoint
 
 
 class DbHandler:
@@ -177,7 +178,11 @@ class DbHandler:
         self.clear_caches()
 
     def rollback_under(self, block_height):
-        """Drop every block at or above ``block_height``; returns the removed rows (ascending)."""
+        """Drop every block at or above ``block_height``; returns the removed rows (ascending). Every rollback of the
+        chain comes through here, so this is where the ledger checkpoint is final."""
+        floor = ledger_checkpoint.floor(self.node)
+        if int(block_height) <= floor:
+            raise ValueError(f"refusing to roll back block {block_height}: the checkpoint {floor} is final")
         removed = self.store.rollback(int(block_height) - 1, fork_height=self._fork_height())
         self.clear_caches()
         return removed

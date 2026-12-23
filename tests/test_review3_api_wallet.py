@@ -124,7 +124,7 @@ def test_getconfig_answers_public_keys_only(monkeypatch):
     apihandler.ApiHandler(None, config).api_getconfig(None, None, None)
     assert set(sent[0]) == set(apihandler.PUBLIC_CONFIG_KEYS) <= set(options.Get.vars)
     private = {"allowed", "whitelist", "banlist", "mempool_allowed", "light_ip", "node_ip", "ledger_path",
-               "heavy3_path", "validation_exceptions_file", "api_sync_source", "bootstrap_p2p_peers"}
+               "heavy3_path", "api_sync_source", "bootstrap_p2p_peers"}
     assert not private & set(sent[0]) and not [k for k in sent[0] if k.startswith("tor")]
 
 

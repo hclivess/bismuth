@@ -28,6 +28,7 @@ fields; the typed form is what every reader (consensus difficulty, sync serving,
 Deps: ``kvstore`` (lmdb + msgpack).
 """
 import hashlib
+import itertools
 import os
 import re
 import struct
@@ -428,6 +429,20 @@ class BlockStore:
         if heights:
             self.generation += 1
         return removed
+
+    def truncate(self, height, batch=2000):
+        """Drop the blocks above ``height`` WITHOUT touching the derived indexes: only for a store that is reindexed
+        right after (a snapshot). ``rollback`` is the consistent one."""
+        def drop(txn, db):
+            entries = list(itertools.islice(txn.range(db, start=_hk(int(height) + 1)), batch))
+            for k, v in entries:
+                if db is self.blocks:
+                    txn.delete(self.hashes, self._bh(_unpack(v)["h"]))
+                txn.delete(db, k)
+            return len(entries)
+        for db in (self.blocks, self.diff):
+            while self.store.write(lambda txn, db=db: drop(txn, db)):
+                pass
 
     def put_difficulties(self, items):
         """Backfill ``(height, difficulty)`` pairs in one transaction (store upgrade)."""

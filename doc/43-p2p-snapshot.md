@@ -50,46 +50,34 @@ No pre-built file, no doubled ledger, never stale:
 
 ## Fetching (`bootstrap_p2p`, in `chain_ops.bootstrap`)
 
-On a fresh install (no `data.mdb`), unless `sync_from_genesis` is set: ask each candidate peer's
-`/api/snapshot/info`, try them from the **highest height** down (a few at most), stream `/api/snapshot` into
-`<ledger env>.snapshot`, verify it, and move it into place as the ledger env. On any failure/mismatch the
-download is discarded; when no source is left the node seeds genesis and syncs from peers instead. Candidates come from `bootstrap_p2p_peers` (`["host:rest_port", …]`) or, failing that, the
-known peers paired with this node's REST port.
+A node whose ledger does not hold the ledger checkpoint ([30](30-ledger-checkpoint.md)) asks each candidate peer's
+`/api/snapshot/info`, takes the offers that reach the checkpoint in random order (a few at most), streams
+`/api/snapshot` into a temporary directory next to its ledger, and proves it. A snapshot that fails is deleted and the
+next offer is tried; when none is left the node waits a minute and asks again. Candidates come from
+`bootstrap_p2p_peers` (`["host:rest_port", …]`) or, failing that, the known peers paired with this node's REST port.
 
-Verification (`_verify_db_snapshot`) runs before the env is moved into place, in a child process, because a
-malformed env can crash liblmdb:
+The proof runs in a child process, because a malformed env can crash liblmdb:
 
-1. the tip height and tip hash match what the peer advertised;
-2. other peers are asked for their hash 60 blocks below the snapshot tip. The snapshot is refused when they
-   contradict it, and also when fewer than two confirm it, unless the operator named the source in
-   `bootstrap_p2p_peers`;
-3. `prove_snapshot` re-hashes every block from genesis and compares the hardcoded checkpoints, holds the fee and
-   reward columns to the consensus formulas, checks the hash and public-key indexes, and derives the hf2 lock-in
-   from the chain itself;
-4. on mainnet, every block above the last checkpoint must also have the difficulty the rules give (recomputed from
-   the hardcoded `mainnet_history.CHECKPOINT_DIFFICULTY`), the proof of work for it, a newer timestamp than its
-   parent, and valid signatures. This is a few milliseconds a block;
-5. every derived index, balances included, is rebuilt from the proven blocks. None is taken from the peer.
+1. `prove` recomputes the checkpoint digest over every row up to the checkpoint and checks what it does not cover:
+   the block format, the hash and public-key indexes, and the difficulty the next block builds on;
+2. `rebuild` drops every block above the checkpoint and derives all other indexes, balances included, from the proven
+   rows. None is taken from the peer.
 
-The download itself is bounded in size, disk space and time.
+Only then is it moved into place. The swap survives a crash at any point: an interrupted one is undone at the next
+start. The blocks above the checkpoint come through the ordinary sync. The download is bounded in size, disk space and
+time.
 
 ## Trust
 
-Up to the last hardcoded checkpoint the peer is not trusted at all: the block hashes commit the whole history.
-
-Between the last checkpoint and the snapshot tip a forged chain needs as much work as the real one, and every
-payment in it a real signature. Overspends and repeated transactions are **not** looked for there, and which of two
-worked chains is the network's rests on the other peers confirming the near-tip hash. A node that must not rely on
-that uses `sync_from_genesis` ([30](30-genesis-sync-exceptions.md)), which validates every block above the trusted
-prefix in full. New blocks after the snapshot tip are always fully
-validated.
+None in the peer. What is kept of a snapshot is exactly the history the checkpoint commits to, and everything newer is
+validated block by block like on any other node.
 
 ## Config
 
 | flag | default | meaning |
 |------|---------|---------|
 | `snapshot_serve` | **`true`** | expose `/api/snapshot[/info]`, DB-direct from the live ledger |
-| `bootstrap_p2p` | **`true`** | a fresh node fetches a verified snapshot from peers |
+| `bootstrap_p2p` | **`true`** | a node without the checkpoint history fetches a snapshot from peers |
 | `bootstrap_p2p_peers` | `[]` | optional explicit `host:rest_port` snapshot sources |
 
 > **These MUST be assigned onto the node object in `node.py`.** `rest_api` and `chain_ops` read them as
@@ -100,11 +88,9 @@ validated.
 
 ## Bootstrapping a fresh node
 
-A node with an empty ledger takes one of two paths (`chain_ops.bootstrap` / `seed_genesis`):
-
-1. `bootstrap_p2p` (default **on**) — a DB-direct snapshot from peers, the fast path;
-2. otherwise, or if no peer serves a valid snapshot, or with `sync_from_genesis` (doc/30) — seed the
-   canonical genesis block (`ledger_genesis`) and sync from block 1, anchored by the hardcoded checkpoints.
+Mainnet: the snapshot is the only way to get the history below the checkpoint. With `bootstrap_p2p = false` the
+operator has to put a ledger in place, or the node exits with a message saying so. Testnet and regnet have no
+checkpoint and start from the genesis block (`chain_ops.seed_genesis`).
 
 A served snapshot is always the whole chain: the ledger env is the only copy of the chain the node has,
 built block by block from genesis or itself installed from a complete snapshot.
@@ -113,6 +99,5 @@ built block by block from genesis or itself installed from a complete snapshot.
 
 Composes with a future **rolling** node (serves recent ranges; bootstraps its window from peers).
 
-Tests: `tests/test_snapshot_db_direct.py` (on-demand stream, fetch + tip verification, tamper rejection,
-highest-height selection), `tests/test_snapshot_verify.py` (what must be proven) and
-`tests/test_review3_network.py` (blocks above the last checkpoint).
+Tests: `tests/test_snapshot_db_direct.py` (serving), `tests/test_snapshot_verify.py` (fetch, proof, rebuild, boot) and
+`tests/test_bootstrap_local.py` (install).

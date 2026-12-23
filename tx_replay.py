@@ -1,11 +1,14 @@
-"""Pre-fork replay protection by CONTENT.
+"""Replay protection by CONTENT, for transactions confirmed before hf2.
 
 Before hf2 a transaction's only identity is its signature string, and one signature has several valid
 spellings: base64 decoders ignore spare bits and junk characters, and an ECDSA (r, s) also verifies as
-(r, n - s). Anyone can therefore re-encode the signature of a confirmed payment and have it applied again.
-Post-fork the content txid closes this. Pre-fork (and for the first hours after the fork, against pre-fork
-rows) a transaction whose content (timestamp, sender, recipient,
-amount, operation, openfield) equals a confirmed one of the same sender is a replay and is refused.
+(r, n - s). So a confirmed payment can come back with its signature written differently. Post-fork the content
+txid closes this, but pre-fork rows have no txid entry. A transaction whose content (timestamp, sender,
+recipient, amount, operation, openfield) equals a confirmed one of the same sender is a replay:
+
+* the mempool and our own block templates refuse it at every height (``is_replay``: policy);
+* blocks refuse it from hf2 on, against the pre-fork rows still young enough to be repeated (``replay_horizon``).
+  Below hf2 the block rules are the frozen legacy ones, which only compare signature strings.
 
 A replay has to carry the original timestamp, and a block refuses transactions more than two hours older than
 itself, so only the sender's recent transactions are looked at.
@@ -23,23 +26,16 @@ class StaleBlock(ValueError):
     """The chain already holds this block, or part of it. Expected of a submitted block that came late; from a peer
     serving blocks on top of the tip we told it, it is an invalid block like any other."""
 
-# Mainnet blocks above this height are checked. Older history is final and is synced exactly as it was accepted.
-MAINNET_START_HEIGHT = 5131000
+
 LOOKBACK_SECONDS = 4 * 3600         # generous: the block rule is 2 h between tx and block timestamp
 
 
-def content_check_active(node, height) -> bool:
-    """Do the rules tightened in 4.7.0.2 (content replay, signed zero, exact parent time) apply at ``height``?"""
-    return not getattr(node, "is_mainnet", False) or int(height) > MAINNET_START_HEIGHT
-
-
 def replay_horizon(node, store, height, block_timestamp):
-    """The highest block whose contents a block at ``height`` is checked against, or None for no check.
-    Post-fork the txid index does the job, except that pre-fork rows are not in it: while a pre-fork
-    timestamp is still young enough to be accepted, the pre-fork rows are checked by content."""
+    """The highest block whose contents a block at ``height`` is checked against, or None for no check: the
+    last pre-fork block, while its transactions are still young enough to be accepted again."""
     fork_height = getattr(node, "fork_height", None)
     if not is_post_fork(fork_height, height):
-        return int(height) - 1 if content_check_active(node, height) else None
+        return None
     last_old = int(fork_height) - 1
     row = store.coinbase(last_old)
     if row is None or float(block_timestamp) > float(row[block_store.TS]) + LOOKBACK_SECONDS:

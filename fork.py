@@ -1,7 +1,6 @@
 """Hard-fork scheduling and activation-height bookkeeping (doc/18).
 
-Holds the signal-activated (miner-activated) hf2 scheduler plus the ``Fork`` object with the legacy
-POW_FORK reward-era constants. Upgraded miners stamp ``FORK2_SIGNAL`` into their coinbase (the openfield
+Holds the signal-activated (miner-activated) hf2 scheduler plus the fixed heights of the 2020 reward fork. Upgraded miners stamp ``FORK2_SIGNAL`` into their coinbase (the openfield
 pre-fork; the coinbase ``public_key`` slot post-fork, doc/41); every node counts it from the SAME chain, so
 the activation height is computed identically network-wide (deterministic — no off-chain peer survey).
 When ``FORK2_WINDOW`` consecutive blocks signal, the fork LOCKS IN at the height closing that window and
@@ -10,6 +9,9 @@ activates at the next ``FORK2_BOUNDARY`` multiple strictly above lock-in + ``FOR
 The helpers here only READ the chain. The consensus rules switch elsewhere on the single gate
 ``is_post_fork(node.fork_height, height)`` (== ``height >= fork_height``); hf2 is ONE fork on ONE height.
 """
+
+POW_FORK = 1450000            # the 2020 proof-of-work fork, which changed the mining reward: mainnet
+POW_FORK_TESTNET = 894170     # ... and testnet
 
 FORK2_SIGNAL = "hf2"      # marker upgraded miners place in their coinbase openfield
 FORK2_WINDOW = 1000       # consecutive all-signalled blocks required to lock in
@@ -291,56 +293,3 @@ def fork_status(read_signal, tip, window=FORK2_WINDOW, boundary=FORK2_BOUNDARY, 
     return {"tip": tip, "window": window, "signalling_run": run,
             "locked_in": fork_height is not None, "fork_height": fork_height,
             "active": fork_height is not None and tip is not None and tip >= fork_height}
-
-
-class Fork():
-    def __init__(self):
-        self.POW_FORK = 1450000
-        self.POW_FORK_TESTNET = 894170
-        self.FORK_AHEAD = 5
-        self.versions_remove = ['mainnet0020', 'mainnet0019', 'mainnet0018', 'mainnet0017']
-        self.FORK_REWARD = None
-        self.FORK_REWARD_TESTNET = None
-        self.PASSED = False
-        self.PASSED_TESTNET = False
-        self.REWARD_MAX = 6
-
-        #self.POW_FORK = 1168860 #HACK
-        #self.versions_remove = [] #HACK
-        #self.REWARD_MAX = 5 #HACK
-
-    def limit_version(self, node):
-        for allowed_version in list(node.version_allow):   # a copy: removing while iterating skips entries
-            if allowed_version in self.versions_remove:
-                node.logger.app_log.warning(f"Beginning to reject old protocol versions - block {node.last_block}")
-                node.version_allow.remove(allowed_version)
-
-    @staticmethod
-    def _reward_at(db_handler, height):
-        store = block_store.as_ledger(db_handler)
-        cb = store.coinbase(height)
-        return None if cb is None else cb[9]
-
-    def check_postfork_reward(self, db_handler):
-        try:
-            reward = self._reward_at(db_handler, self.POW_FORK + 1)
-        except Exception:
-            reward = None
-        if reward is None:
-            self.PASSED = True  # block not on the ledger yet, assume valid
-        else:
-            self.FORK_REWARD = reward
-            self.PASSED = self.FORK_REWARD < self.REWARD_MAX
-        return self.PASSED
-
-    def check_postfork_reward_testnet(self, db_handler):
-        try:
-            reward = self._reward_at(db_handler, self.POW_FORK_TESTNET + 1)
-        except Exception:
-            reward = None
-        if reward is None:
-            self.PASSED_TESTNET = True
-        else:
-            self.FORK_REWARD_TESTNET = reward
-            self.PASSED_TESTNET = self.FORK_REWARD_TESTNET < self.REWARD_MAX
-        return self.PASSED_TESTNET

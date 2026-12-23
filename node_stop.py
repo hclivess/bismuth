@@ -5,7 +5,7 @@ the configured network mode -- mainnet 5658, testnet 2829, regnet 3030),
 delivers a ``stop`` command, and retries until the connection succeeds.
 """
 
-import socks, connections, time, sys, json
+import socks, connections
 import options
 config = options.Get()
 config.read()

@@ -13,13 +13,13 @@ from typing import Any
 
 import essentials
 import sigbytes
-import tx_replay
 from essentials import address_is_rsa, MAX_TX_SIGNATURE_LEN, MAX_TX_PUBKEY_LEN
 from fork import is_post_fork
 from polysign.signerfactory import SignerFactory
 
 # Max stored length of address / recipient (the legacy [:56] slice; every real scheme is <= 56 chars).
 MAX_TX_ADDRESS_LEN = 56
+MAX_TX_OPENFIELD_LEN = 100000    # pre-fork only
 
 
 def wire_fields_strict_utf8(fields) -> bool:
@@ -94,7 +94,7 @@ class Transaction:
         # (such a block bypasses the mempool caps), so it MUST be preserved below the fork. Gate on the
         # DESTINATION height — below the fork: truncate (byte-identical to legacy); at/after: full value.
         self.received_operation = str(transaction[6]) if _post_fork else str(transaction[6])[:30]
-        self.received_openfield = str(transaction[7]) if _post_fork else str(transaction[7])[:100000]
+        self.received_openfield = str(transaction[7]) if _post_fork else str(transaction[7])[:MAX_TX_OPENFIELD_LEN]
 
         # Check if this is the mining transaction (last in block)
         if index == tx_count - 1:
@@ -118,16 +118,15 @@ class Transaction:
         return None
 
     def validate(self, node, last_block_timestamp: float, block_height: int = None,
-                 verify_signature: bool = True, is_coinbase: bool = False) -> None:
+                 is_coinbase: bool = False) -> None:
         """Validate transaction elements. Raises ValueError on invalid transaction.
 
         ``block_height`` is the height this tx is being validated INTO; it fork-gates the signature scheme
         (post-hf2 single-sig secp256k1 verifies by ecrecover over the content txid). When None (legacy
-        callers), verification falls back to the pre-fork scheme.
+        callers), verification falls back to the pre-fork scheme."""
+        fork_height = getattr(node, "fork_height", None)
+        post_fork = is_post_fork(fork_height, block_height)
 
-        ``verify_signature`` False skips ONLY the expensive cryptographic signature check (the field/amount/
-        timestamp/address checks still run). Used by the from-genesis ``assume_valid_height`` fast-path
-        (doc/30) for history already buried under millions of PoW blocks. Default True == verify every sig."""
         # Timestamp checks (cheap operations first)
         if self.start_time_tx < self.q_received_timestamp:
             minutes_future = quantize_two((self.q_received_timestamp - self.start_time_tx) / 60)
@@ -140,8 +139,7 @@ class Transaction:
         if float(self.received_amount) < 0:
             raise ValueError("Negative balance spend attempt")
         # "-0.00000000" is stored as 0, so it would be hashed and signed differently when read back
-        if str(self.received_amount).startswith("-") and (
-                block_height is None or tx_replay.content_check_active(node, block_height)):
+        if post_fork and str(self.received_amount).startswith("-"):
             raise ValueError("Signed zero amount")
 
         # Address validation
@@ -150,7 +148,7 @@ class Transaction:
         if not essentials.address_validate(self.received_recipient):
             raise ValueError("Not a valid recipient address")
         # the address patterns end in "$", which also matches before a trailing newline
-        if is_post_fork(getattr(node, "fork_height", None), block_height) and (
+        if post_fork and (
                 self.received_address.endswith("\n") or self.received_recipient.endswith("\n")):
             raise ValueError("address ends in a newline")
 
@@ -159,10 +157,8 @@ class Transaction:
         # consensus block hash under a u8 length prefix. Reject an oversized/malformed coinbase HERE (before
         # the block hash is computed in process_block_data) so it fails with a clean error rather than an
         # OverflowError inside the hash, and so the fee-free operation/openfield cannot balloon into a
-        # block-size DoS. Structural check (not a signature check) — runs even on the assume-valid fast path.
+        # block-size DoS.
         # Byte lengths (UTF-8) match what the u8 prefix and the serializer actually measure.
-        fork_height = getattr(node, "fork_height", None)
-        post_fork = is_post_fork(fork_height, block_height)
         if is_coinbase and post_fork:
             if len((self.received_signature_enc or "").encode("utf-8")) > essentials.COINBASE_MINING_SLOT_MAX:
                 raise ValueError("post-fork coinbase nonce slot exceeds %d bytes"
@@ -179,9 +175,7 @@ class Transaction:
 
         # A2: post-fork a NON-coinbase signature must be in its canonical wire encoding (strict padded
         # base64, or lowercase even-length hex for the recoverable secp256k1 form). The decoders are lenient
-        # (spare bits in the last base64 char, junk chars, uppercase hex), so a re-encoded signature would
-        # verify yet dodge the exact-string signature dedup. Structural, so it also runs on the assume-valid
-        # path. (Post-fork the content-txid dedup catches replays too; this keeps ONE signature string per tx.)
+        # (spare bits in the last base64 char, junk chars, uppercase hex): this keeps ONE signature string per tx.
         if post_fork and not is_coinbase and not sigbytes.is_canonical_wire_signature(
                 self.received_signature_enc, self.received_address, post_fork=True):
             raise ValueError("post-fork signature is not canonically encoded")
@@ -190,8 +184,6 @@ class Transaction:
         # at/after it an ordinary single-sig secp256k1 tx is verified by ecrecover over the content txid
         # (Ethereum-shape, public key dropped); pre-fork txs and post-fork RSA/ED25519/multisig keep the
         # legacy buffer+explicit-pubkey verification.
-        if not verify_signature:
-            return   # assume-valid fast-path (doc/30): trusted history, signature re-check skipped
         # hf2 §2.C: PRE-FORK the coinbase must be a legacy RSA address (frozen rule — a non-upgraded node
         # rejects a non-RSA coinbase, so an upgraded node must too, for chain-split safety). POST-FORK any
         # valid scheme may mine (already address_validate'd above; PoW + reward formula authorize it).

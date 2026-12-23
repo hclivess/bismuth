@@ -45,7 +45,7 @@ Bismuth has **none of P1, P2, P4**. The *only* primitive with a clean PoW analog
 
 The accuser therefore extracts maximum value from P3 and feeds it into Bismuth's *existing* PoW finality substitutes rather than inventing new consensus:
 
-- **Hard finality floor** — `validation_exceptions.MAINNET_CHECKPOINTS` + `verify_checkpoint` (invoked from `digest.py`): a reorg below a checkpoint height HALTS.
+- **Hard finality floor** — `ledger_checkpoint` + `DbHandler.rollback_under`: no rollback reaches the checkpoint block.
 - **Soft reorg-depth cap** — `essentials.checkpoint_set` / `rollback_allowed` / `rollback_consensus`: deep rollbacks require a reputable-peer supermajority.
 - **Peer reputation** — `peers_reputation.py`: `PENALTY_INVALID_BLOCK = 40`, auto-ban at `REP_BAN_BELOW = -50`.
 
@@ -75,7 +75,7 @@ The accuser therefore extracts maximum value from P3 and feeds it into Bismuth's
 **Out of scope / explicitly not solved.**
 
 - **The accuser does not prevent malicious rollbacks.** PoW reorg is decided by accumulated work; the accuser adds no work and cannot stop a 51% attacker.
-  > **[REVIEW: H1]** The original §4.2 included a "refuse the malicious reorg toward an equivocator's fork" lever presented as prevention. The review showed this lever is *invertible*: an attacker who can forge a proof (C1) against the honest fork's miners makes honest nodes refuse the honest reorg, i.e. the "prevention" mechanism can be turned into a tool that *forces* a malicious rollback. **The fork-choice-override lever is removed.** The accuser feeds the checkpoint floor and reorg-depth cap; it never overrides PoW fork-choice based on accusation state. Real rollback prevention remains exactly the already-shipped `verify_checkpoint` hard floor and reorg-depth cap.
+  > **[REVIEW: H1]** The original §4.2 included a "refuse the malicious reorg toward an equivocator's fork" lever presented as prevention. The review showed this lever is *invertible*: an attacker who can forge a proof (C1) against the honest fork's miners makes honest nodes refuse the honest reorg, i.e. the "prevention" mechanism can be turned into a tool that *forces* a malicious rollback. **The fork-choice-override lever is removed.** The accuser feeds the checkpoint floor and reorg-depth cap; it never overrides PoW fork-choice based on accusation state. Real rollback prevention remains exactly the already-shipped ledger checkpoint (`ledger_checkpoint.py`, a hard floor) and reorg-depth cap.
 
 ---
 
@@ -124,9 +124,9 @@ The index is bounded (`maxlen` ≈ a few thousand recent heights) and **pruned b
 
 ### 3.2 Secondary: checkpoint-violating / over-deep reorg offers (event, not fault)
 
-A peer that offers a reorg rewriting history **below a `MAINNET_CHECKPOINTS` height** (already caught by `verify_checkpoint` → `ValueError` → HALT) or **deeper than the reorg-depth cap** (`node.checkpoint` from `checkpoint_set`) is a detectable *event*. It is provable (`{common_ancestor, old_tip_header, offered_tip_header, depth}` — anyone recomputes the PoW chain) but it is **not** non-forgeable proof of an attack: a deep reorg can be an honest partition heal.
+A peer that offers a reorg rewriting history **below the ledger checkpoint** (refused by `DbHandler.rollback_under`) or **deeper than the reorg-depth cap** (`node.checkpoint` from `checkpoint_set`) is a detectable *event*. It is provable (`{common_ancestor, old_tip_header, offered_tip_header, depth}` — anyone recomputes the PoW chain) but it is **not** non-forgeable proof of an attack: a deep reorg can be an honest partition heal.
 
-It feeds **local reputation policy only** (down-rank + refuse-as-PoW-fork-choice-already-does), never an on-chain accusation, never a cross-network blacklist. Hook: `essentials.rollback_allowed()` returning `False`, or `verify_checkpoint` raising, emits a `ReorgAlert` for logging + reputation.
+It feeds **local reputation policy only** (down-rank + refuse-as-PoW-fork-choice-already-does), never an on-chain accusation, never a cross-network blacklist. Hook: `essentials.rollback_allowed()` returning `False`, or `rollback_under` refusing, emits a `ReorgAlert` for logging + reputation.
 
 ---
 
@@ -304,7 +304,7 @@ Activates only when all three exist: (a) the §5.2 coinbase-signature-binds-bloc
 
 | Existing | How the accuser plugs in |
 |---|---|
-| `validation_exceptions.MAINNET_CHECKPOINTS` + `verify_checkpoint` (from `digest.py`) | **Hard finality floor** = the slashing-window boundary. Offenses below the last checkpoint are discarded; reorgs below it already HALT. No change to checkpoints. |
+| `ledger_checkpoint` + `DbHandler.rollback_under` | **Hard finality floor** = the slashing-window boundary. Offenses below the checkpoint are discarded; rollbacks below it are refused. |
 | `essentials.checkpoint_set` / `rollback_allowed` / `rollback_consensus` | **Soft reorg-depth cap**, reused verbatim. The accuser **feeds** this (advisories/proofs inform reputation) but **never overrides** its PoW fork-choice (H1). |
 | `chain_ops.rollback()` / `chain_ops.blocknf()` | Detection hook #2: feed displaced-tip coinbase to `EquivocationIndex` via `backup_higher()`. Existing rollback action hooks (peer IP, hash, reason) are where any reputation effect fires. |
 | `chain_ops._rebuild_derived_state()` | **Stage 2b fix for the task-#21 corruption class:** fold difficulty re-derivation into the rebuild and add a post-rollback self-heal assertion (recompute `difficulty()` from the truncated ledger, assert it matches persisted). Ships now; not a consensus change; not gated on the accuser flag. |
@@ -363,7 +363,7 @@ Two config flags gate the subsystem, both default `False` (inert on mainnet):
 
 ### Regnet testability
 
-Regnet has no `MAINNET_CHECKPOINTS` (`_checkpoints` returns `{}` for regnet), so window logic is exercised via the `node.checkpoints` override.
+Regnet has no ledger checkpoint, so window logic is exercised via the `node.ledger_checkpoint` override.
 
 - **Heuristic injection (Stage 0/1):** mine two blocks at the same height with the *same* regnet miner key but different transaction sets → distinct hashes, same address. Assert `observe()` emits a *local advisory* and, pre-binding-fix, returns **no proof**.
 - **Proof injection (Stage 3+):** with the attestation rule active, produce two genuinely distinct-attestation blocks at one height under the same staking key → `observe()` returns a proof; `verify_equivocation` passes.

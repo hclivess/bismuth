@@ -14,7 +14,7 @@ around consensus.
 """
 
 
-VERSION = "4.7.0.2"
+VERSION = "4.7.0.3"
 
 import platform
 import signal
@@ -42,25 +42,20 @@ import sys
 import time
 
 import amounts
-import bismuth_serialize
 import essentials
 import mempool as mp
 import mining_heavy3
 import regnet
-import validation_exceptions
+import ledger_checkpoint
 from digest import digest_block
-from chain_ops import blocknf, prefix_source_ok, rollback
+from fork import is_post_fork
+from chain_ops import blocknf, rollback
 from balances import balanceget
 from node_init import setup_net_type, node_block_init, load_keys, open_ledger
 from quantizer import quantize_eight, quantize_two
 from polysign.signerfactory import SignerFactory
 from libs import node, logger, keys, client
-from fork import Fork
-from db_hashes import db_hashes
 
-from Cryptodome.Hash import SHA
-
-fork = Fork()
 
 appname = "Bismuth"
 appauthor = "Bismuth Foundation"
@@ -287,8 +282,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
 
                         # Any peer ahead of us may serve: waiting for the highest claim would let one liar stop
                         # the sync, and validation decides about the blocks anyway.
-                        if (offered_tip is not None and int(received_block_height) > node.last_block
-                                and prefix_source_ok(node, peer_ip, received_block_height)):
+                        if offered_tip is not None and int(received_block_height) > node.last_block:
 
                             try:  # they claim to have the longest chain, things must go smooth or ban
                                 node.logger.app_log.warning(f"Confirming to sync from {peer_ip}")
@@ -1040,69 +1034,35 @@ class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 def verify(db_handler):
-    # TODO: candidate for single user mode
-    try:
-        node.logger.app_log.warning("Blockchain verification started...")
-        store = db_handler.store
-        node.logger.app_log.warning("Total steps: {}".format(store.tx_count()))
-
-        # verify genesis
-        genesis_rows = store.get_block(1) or []
-        if genesis_rows and str(genesis_rows[0][3]) != node.genesis:
-            node.logger.app_log.warning("Invalid genesis address")
+    """Check the stored ledger (``--verify``): the settled history against the checkpoint's digest, the signature of
+    every transaction above it. Exits if the history is not the committed one."""
+    log = node.logger.app_log
+    store = db_handler.store
+    log.warning(f"Blockchain verification started ({store.tx_count()} transactions)")
+    checkpoint = ledger_checkpoint.of(node)
+    if checkpoint is not None:
+        if ledger_checkpoint.fold(store, 1, checkpoint.height).hex() != checkpoint.digest:
+            log.critical(f"The ledger differs from the committed history below block {checkpoint.height}")
             sys.exit(1)
+        log.warning(f"The ledger matches the committed history up to block {checkpoint.height}")
 
-        invalid = 0
-        fork_height = getattr(node, "fork_height", None)   # fork-aware verification (doc/29 §6 bug 1)
-
-        for row in (r for _h, rows in store.blocks_in_range(2, store.tip() or 0) for r in rows if r[9] == 0):
-
-            db_block_height = str(row[0])
-            db_timestamp = '%.2f' % (quantize_two(row[1]))
-            db_address = str(row[2])[:56]
-            db_recipient = str(row[3])[:56]
-            # HARDFORK: rebuild the consensus signing buffer in the frozen legacy '%.8f' form.
-            # In integer-storage mode row[4] is atomic units (e.g. 250000000), so it MUST go through
-            # from_units -> '2.50000000'; quantize_eight(250000000) would yield '250000000.00000000' and
-            # fail EVERY signature. The hard fork that signs native integers deletes this branch.
-            db_amount = amounts.from_units(row[4]) if amounts.LEDGER_INTEGER else '%.8f' % (quantize_eight(row[4]))
-            db_signature_enc = str(row[5])[:essentials.MAX_TX_SIGNATURE_LEN]
-            db_public_key_b64encoded = str(row[6])[:essentials.MAX_TX_PUBKEY_LEN]
-            db_operation = str(row[10])  # no limit: operation is uncapped post-fork (matches openfield)
-            db_openfield = str(row[11])  # no limit for backward compatibility
-            # Centralized consensus pre-image (the legacy 6-field signing buffer) — byte-identical to the
-            # old inline str((...)).encode(), now sourced from the single frozen authority in bismuth_serialize.
-            db_transaction = bismuth_serialize.signature_buffer(
-                db_timestamp, db_address, db_recipient, db_amount, db_operation, db_openfield)
-            # Fork-aware (doc/29 §6 bug 1): at/after fork_height an ordinary single-sig secp256k1 row is
-            # verified by ecrecover over the content txid (public key dropped); pre-fork rows + post-fork
-            # RSA/ED25519/multisig keep the legacy buffer+pubkey check. The old unconditional
-            # verify_bis_signature flagged EVERY post-fork single-sig row as invalid.
-            post_fork = fork_height is not None and int(row[0]) >= int(fork_height)
-
+    invalid = 0
+    for height, rows in store.blocks_in_range(max(1, ledger_checkpoint.floor(node)) + 1, store.tip() or 0):
+        post_fork = is_post_fork(node.fork_height, height)
+        for _h, timestamp, address, recipient, amount, signature, public_key, _bh, _fee, reward, operation, openfield in rows:
+            if reward:
+                continue
             try:
-                # SignerFactory routes by scheme + fork: recoverable-over-txid for post-fork single-sig,
-                # legacy buffer+pubkey otherwise — the same authority the digester/mempool use.
-                SignerFactory.verify_tx_signature(post_fork, db_timestamp, db_address, db_recipient,
-                                                  db_amount, db_operation, db_openfield,
-                                                  db_signature_enc, db_public_key_b64encoded,
-                                                  registry=getattr(node, "pk_registry", None))
-            except Exception:
-                sha_hash = SHA.new(db_transaction)
-                try:
-                    if sha_hash.hexdigest() != db_hashes[db_block_height + "-" + db_timestamp]:
-                        node.logger.app_log.warning("Signature validation problem: {} {}".format(db_block_height, db_transaction))
-                        invalid = invalid + 1
-                except Exception:
-                    node.logger.app_log.warning("Signature validation problem: {} {}".format(db_block_height, db_transaction))
-                    invalid = invalid + 1
-
-        if invalid == 0:
-            node.logger.app_log.warning("All transactions in the local ledger are valid")
-
-    except Exception as e:
-        node.logger.app_log.warning("Error: {}".format(e))
-        raise
+                SignerFactory.verify_tx_signature(
+                    post_fork, '%.2f' % quantize_two(timestamp), str(address), str(recipient),
+                    amounts.from_units(amount) if amounts.LEDGER_INTEGER else '%.8f' % quantize_eight(amount),
+                    str(operation), str(openfield), str(signature), str(public_key),
+                    registry=getattr(node, "pk_registry", None))
+            except Exception as e:
+                invalid += 1
+                log.warning(f"Signature validation problem: block {height}, {address}: {e}")
+    if invalid == 0:
+        log.warning("All transactions in the local ledger are valid")
 
 
 if __name__ == "__main__":
@@ -1204,29 +1164,6 @@ if __name__ == "__main__":
     node.diff_divergence_pause_mining = _envbool("BISMUTH_DIFF_DIVERGENCE_PAUSE_MINING", getattr(config, "diff_divergence_pause_mining", False))
     node.diff_divergence_autoheal = _envbool("BISMUTH_DIFF_DIVERGENCE_AUTOHEAL", getattr(config, "diff_divergence_autoheal", False))
     node.diff_divergence_interval = int(os.environ.get("BISMUTH_DIFF_DIVERGENCE_INTERVAL") or getattr(config, "diff_divergence_interval", 300))
-    # doc/30 from-genesis sync: trust horizon. At/below it the per-item validation (signature, timestamp,
-    # PoW, duplicate, overspend) is skipped, ANCHORED by the hardcoded block-hash checkpoints in
-    # validation_exceptions.py (the node recomputes each block hash and must reproduce the canonical value
-    # at every checkpoint it passes; a block that does not match is rejected). Inert for a synced node (never re-digests these
-    # heights) and for networks without checkpoints (regnet/testnet). 0 = off = full validation everywhere.
-    node.assume_valid_height = int(os.environ.get("BISMUTH_ASSUME_VALID_HEIGHT")
-                                   or getattr(config, "assume_valid_height", 4000000) or 0)
-    # doc/30: optional external JSON of historical validation waivers (coin rescues / fork-edge edits),
-    # merged over the in-source MAINNET_EXCEPTIONS. None when unset -> built-in mainnet registry is used.
-    node.validation_exceptions_file = os.environ.get("BISMUTH_VALIDATION_EXCEPTIONS_FILE") \
-        or getattr(config, "validation_exceptions_file", "")
-    node.validation_exceptions = validation_exceptions.load(node)
-    # doc/30: sync the chain from BLOCK 1 instead of bootstrapping from a snapshot. On a fresh ledger the
-    # node seeds the canonical genesis block and skips the snapshot download, then catch-up builds 2..tip
-    # (the trusted prefix below assume_valid_height is anchored by the checkpoints). No effect once synced.
-    node.sync_from_genesis = os.environ.get("BISMUTH_SYNC_FROM_GENESIS", "").lower() in ("1", "true", "yes") \
-        or getattr(config, "sync_from_genesis", False)
-    # doc/30: optional checkpoint override (JSON {height: blockhash}) — used by tests/private chains to
-    # anchor a trusted prefix; unset -> validation_exceptions.MAINNET_CHECKPOINTS (mainnet) is used.
-    _cp_env = os.environ.get("BISMUTH_CHECKPOINTS")
-    if _cp_env:
-        import json as _json
-        node.checkpoints = {int(k): str(v) for k, v in _json.loads(_cp_env).items()}
     node.rollback_consensus = config.rollback_consensus                      # AUTO-RECOVERY: reputation-gated deep rollback, ON by default (doc/14)
     node.rollback_consensus_threshold = config.rollback_consensus_threshold
     node.rollback_consensus_min_peers = config.rollback_consensus_min_peers
@@ -1242,7 +1179,7 @@ if __name__ == "__main__":
     # unreachable dead code — /api/snapshot answered "snapshot serving disabled" and the P2P fetch was
     # never attempted, no matter what the operator put in config.
     node.snapshot_serve = config.snapshot_serve          # serve /api/snapshot[/info] DB-direct, on demand
-    node.bootstrap_p2p = config.bootstrap_p2p            # fetch + prove a peer's ledger before syncing from genesis
+    node.bootstrap_p2p = config.bootstrap_p2p            # fresh mainnet ledger: fetch + prove a peer's snapshot
     node.bootstrap_p2p_peers = config.bootstrap_p2p_peers  # optional explicit ["host:rest_port", ...] sources
     node.ledger = None                             # the LMDB ledger (block_store.BlockStore), opened at startup
     node.block_store = None                        # same object as node.ledger
@@ -1334,6 +1271,9 @@ if __name__ == "__main__":
                 except ValueError:
                     os.remove("rollback_to")
                     raise
+                if _rbk_target < ledger_checkpoint.floor(node):
+                    _rbk_target = ledger_checkpoint.floor(node)
+                    node.logger.app_log.warning(f"Status: rollback_to is below the ledger checkpoint, which is final: using {_rbk_target}")
                 node.logger.app_log.warning(f"Status: rollback_to trigger -> deep rollback to height {_rbk_target}, then resync from peers")
                 rollback(node, db_handler_initial, _rbk_target + 1)   # rollback_under drops >= target+1 -> new tip = target
                 os.remove("rollback_to")

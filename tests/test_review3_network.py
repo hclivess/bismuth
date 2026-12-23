@@ -1,32 +1,24 @@
 """Networking, storage and snapshot regressions of the third review, hermetic: who may speak for a peer's height,
-when a peer is synced from, who is punished for a failed block, and what a snapshot must prove."""
-import base64
+when a peer is synced from, and who is punished for a failed block."""
 import os
 import socket
 import sys
 import threading
 import time
 import types
-from decimal import Decimal
 
 import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 
-import bismuth_serialize as bs  # noqa: E402
 import chain_ops  # noqa: E402
 import connections  # noqa: E402
-import difficulty  # noqa: E402
 import digest  # noqa: E402
 import kvstore  # noqa: E402
-import mainnet_history  # noqa: E402
 import node as node_mod  # noqa: E402
 import peers_reputation  # noqa: E402
 import peershandler  # noqa: E402
-import snapshot_p2p as sp  # noqa: E402
 import tx_replay  # noqa: E402
-import validation_exceptions as ve  # noqa: E402
-from block_store import BlockStore  # noqa: E402
 from test_review2_net_handlers import _Script, _Sock, _make_node, _run_inbound  # noqa: E402
 
 PEER = "192.0.2.9"
@@ -61,7 +53,6 @@ def _sync_from(monkeypatch, height, offered=True):
     db.last_block_timestamp = lambda: n.last_block_timestamp
     n.peers.consensus_add("198.51.100.1", 10 ** 9, None, 1000)          # a liar about its height
     digested = []
-    monkeypatch.setattr(node_mod, "prefix_source_ok", lambda *a, **k: True)
     monkeypatch.setattr(node_mod, "digest_block", lambda *a, **k: digested.append((a[1], k)))
     script = _Script(["version", "mainnet0021"] + (["blockheight", height] if offered else [])
                      + ["blocksfnd", [["block"]]])
@@ -210,78 +201,4 @@ def test_a_stalled_snapshot_client_does_not_block_the_store(tmp_path, end):
     if end == "abort":
         with s.txn() as t:
             assert t.get(s.open_db("a"), b"k") is None
-        s.close()
-
-
-# --------------------------------------------------------------------------------------------- snapshot
-def test_the_newest_checkpoint_has_a_difficulty():
-    assert max(ve.MAINNET_CHECKPOINTS) in mainnet_history.CHECKPOINT_DIFFICULTY
-
-
-START = 200
-
-
-@pytest.fixture(scope="module")
-def key():
-    from Cryptodome.PublicKey import RSA
-    from polysign.signer_rsa import SignerRSA
-    k = RSA.generate(1024)
-    pem = k.publickey().export_key().decode()
-    return k, base64.b64encode(pem.encode()).decode(), SignerRSA.public_key_to_address(pem)
-
-
-def _signed_chain(path, key, tip=START + 5, alter=None, diff=None):
-    """Coinbase-only blocks, signed above START, with the difficulty records the rules give."""
-    from Cryptodome.Hash import SHA
-    from Cryptodome.Signature import PKCS1_v1_5
-    k, pub, addr = key
-    s = BlockStore(path, map_size=64 << 20)
-    prev, record = "0" * 56, Decimal(60)
-    for h in range(1, tip + 1):
-        head = ["%.2f" % (1600000000 + 60 * h), addr, addr, "0.00000000"]
-        sig = "c2ln"
-        if h > START:
-            sig = base64.b64encode(PKCS1_v1_5.new(k).sign(
-                SHA.new(bs.signature_buffer(*head, "0", str(h))))).decode()
-            need = difficulty.next_difficulty(s, h - 1, record, difficulty.window_timestamps(s, h - 1), None)[0]
-            record = Decimal(str(difficulty.recorded(max(need, difficulty.MIN_DIFFICULTY))))
-        tx = [*head, sig, pub, "0", str(h)]
-        if alter:
-            alter(h, tx)
-        bh = bs.block_hash_at(h, None, [tuple(tx)], prev)
-        s.commit_block(h, bh, [[h, *tx[:6], bh, "0", "12", *tx[6:]]],
-                       difficulty=(diff or {}).get(h, float(record)), fork_height=None)
-        prev = bh
-    return s
-
-
-@pytest.mark.parametrize("fault", [None, "signature", "difficulty", "anchor", "work", "time"])
-def test_blocks_above_the_last_checkpoint_are_proven(monkeypatch, tmp_path, key, fault):
-    monkeypatch.setitem(mainnet_history.CHECKPOINT_DIFFICULTY, START, Decimal(90 if fault == "anchor" else 60))
-    bad = START + 3
-
-    def alter(h, tx):
-        if h == bad and fault == "signature":
-            tx[7] += "x"
-        if h == bad and fault == "time":
-            tx[0] = "%.2f" % (1600000000 + 60 * (h - 1))       # its parent's
-    seen = []
-
-    def work(node, processor, block, miner_tx, last_tx, diff, trusted):
-        seen.append((block.block_height_new, node.last_block_hash, diff[0], trusted))
-        if fault == "work" and block.block_height_new == bad:
-            raise ValueError("Difficulty too low")
-    monkeypatch.setattr(digest, "required_work_met", work)
-    s = _signed_chain(str(tmp_path / "s"), key, alter=alter, diff={bad: 50.5} if fault == "difficulty" else None)
-    node = types.SimpleNamespace(is_mainnet=True, is_testnet=False, is_regnet=False, fork_height=None)
-    try:
-        if fault is None:
-            sp._prove_recent(node, s, START, None)
-            assert [x[0] for x in seen] == list(range(START + 1, START + 6))
-            assert all(x[1] == s.block_hash(x[0] - 1) and x[2] == float(s.difficulty(x[0])) and x[3] is False
-                       for x in seen)
-        else:
-            with pytest.raises(sp.SnapshotRefused, match=f"block {START + 1 if fault == 'anchor' else bad}"):
-                sp._prove_recent(node, s, START, None)
-    finally:
         s.close()

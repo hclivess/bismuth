@@ -271,36 +271,3 @@ def test_block_totals_computed_once_per_address(monkeypatch):
     debit, fees = real(proc, raw, 20)["a" * 56]
     assert debit == Decimal("30.00000000")
     assert len(proc.block_transactions) == n + 1
-
-
-# --------------------------------------------------------------------------------------------------- F1
-def test_limit_version_removes_every_retired_version():
-    import fork
-
-    class Node:
-        version_allow = ["mainnet0020", "mainnet0019", "mainnet0018", "mainnet0021", "mainnet0017"]
-        last_block = 0
-        logger = _Logger()
-    n = Node()
-    fork.Fork().limit_version(n)
-    assert n.version_allow == ["mainnet0021"]
-
-
-# --------------------------------------------------------------------------------------------------- D1
-def test_fork_reward_rollback_rolls_plugin_stores(monkeypatch):
-    import chain_ops
-    calls = []
-
-    class DB:
-        def rollback_under(self, h):
-            calls.append(("ledger", h))
-            return []
-
-    monkeypatch.setattr(chain_ops, "_rollback_plugin_stores", lambda node, db, h: calls.append(("plugins", h)))
-    monkeypatch.setattr(digest.fork, "check_postfork_reward", lambda db: False)
-    node = _N(digest.fork.POW_FORK + 10)
-    node.is_mainnet = True
-    proc = digest.BlockProcessor(node, DB(), "t")
-    with pytest.raises(ValueError, match="Rolling back"):
-        proc.check_fork_reward(None)
-    assert calls == [("ledger", digest.fork.POW_FORK - 1), ("plugins", digest.fork.POW_FORK - 1)]

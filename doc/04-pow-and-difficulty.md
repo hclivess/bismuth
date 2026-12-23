@@ -64,9 +64,6 @@ Mechanism (target = **60 s/block**, window = **1440 blocks**):
 6. `difficulty = quantize_ten(prev_diff + diff_adjustment)`.
 7. Compute the broadcast `diff_dropped` (same 180/360 s drop tiers as `check_block`).
 8. Floor both `difficulty` and `diff_dropped` at **50**.
-9. Side effect, unrelated to the retarget math: at `height == POW_FORK - FORK_AHEAD`, call
-   `fork.limit_version(node)` — this is the *historical* 2018 fork (`POW_FORK` = 1,450,000 mainnet),
-   not hf2; it drops the oldest protocol version ahead of that legacy boundary.
 
 ## Key constants
 

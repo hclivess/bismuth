@@ -122,9 +122,6 @@ class Get:
         "diff_divergence_pause_mining": ["bool"],
         "diff_divergence_autoheal": ["bool"],
         "diff_divergence_interval": ["int"],
-        "assume_valid_height": ["int"],
-        "validation_exceptions_file": ["str"],
-        "sync_from_genesis": ["bool"],
         "rollback_consensus": ["bool"],
         "rollback_consensus_threshold": ["int"],
         "rollback_consensus_min_peers": ["int"],
@@ -183,9 +180,6 @@ class Get:
         "diff_divergence_pause_mining": False,  # OPT-IN: set node.mining_paused on confirmed divergence (auto-clears on CLEAN)
         "diff_divergence_autoheal": True,       # ENABLED: guarded rollback_to + restart heal (cooldown/lifetime-cap/bounded-depth)
         "diff_divergence_interval": 300,        # seconds between divergence poll cycles
-        "assume_valid_height": 4000000,     # doc/30 from-genesis sync: trust horizon. At/below it skip per-item validation (sig/timestamp/pow/dup/overspend), ANCHORED by the hardcoded block-hash checkpoints (on a mismatch the serving peer is banned and the wrong part rolled back). Inert for a synced node (never re-digests historical heights) and for networks without checkpoints (regnet/testnet). 0 = off = full validation everywhere.
-        "validation_exceptions_file": "",   # doc/30: optional JSON of historical validation waivers (coin rescues / fork-edge edits), merged over the in-source MAINNET_EXCEPTIONS; empty = built-in registry only
-        "sync_from_genesis": False,         # doc/30: on a fresh ledger, seed the canonical genesis block and sync the chain from block 1 instead of downloading a snapshot (trusted prefix below assume_valid_height anchored by checkpoints). No effect once the ledger has blocks.
 
         "rollback_consensus": True,          # AUTO-RECOVERY: reputation-gated deep rollback so a forked node rejoins on its own (doc/14); ON by default (replaces the rigid rollback_depth stranding)
         "rollback_consensus_threshold": 75,  # % peer agreement required to allow a deep rollback
@@ -197,8 +191,8 @@ class Get:
         #                                      ledger (env.copyfd -> a consistent, compacted MVCC image straight to the
         #                                      socket). No pre-built tarball, no doubled ledger on disk, never stale. ON
         #                                      by default: every node can seed a peer, which is what makes bootstrap_p2p work.
-        "bootstrap_p2p": True,               # doc/43: a fresh node fetches a ledger snapshot from PEERS (every block re-hashed against the
-        #                                      checkpoints, tip cross-checked, indexes rebuilt) before syncing from genesis.
+        "bootstrap_p2p": True,               # doc/43: a fresh mainnet node installs the settled history from a PEER's snapshot,
+        #                                      proven against the ledger checkpoint, and syncs the rest normally.
         "bootstrap_p2p_peers": [],           # optional explicit ["host:rest_port", ...] snapshot sources
         "fork_signal": False,                # hf2: this node's miner stamps the readiness signal into the coinbase nonce
         "fork_window": 1000,                 # consecutive all-signalled blocks to lock in (regnet overrides small)

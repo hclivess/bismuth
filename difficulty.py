@@ -10,16 +10,12 @@ this calculation is consensus-critical and must be deterministic across nodes.
 """
 
 import block_store
-import mainnet_history
 from decimal import Decimal
 import regnet
 import math
 import time
-from fork import Fork, is_post_fork
-import tx_replay
+from fork import is_post_fork
 from quantizer import quantize_two, quantize_ten
-
-_FORK = Fork()   # legacy POW_FORK constants (stateless for the fields read here)
 
 # Difficulty controller constants (a PID-style controller targeting a fixed block time).
 TARGET_BLOCK_TIME = Decimal(60.00)   # desired seconds per block
@@ -111,15 +107,15 @@ def recorded(difficulty):
 
 def difficulty(node, db_handler):
     try:
-        fork = _FORK
         store = _ledger(db_handler)
 
         block_height = store.tip()
         timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440 = window_timestamps(store, block_height)
 
-        # Compared with the next block's exact 2-decimal time. History was accepted against the raw float.
+        # hf2 compares block times as the exact 2-decimal values they are. The legacy rule is against the raw float.
         node.last_block_timestamp = (timestamp_last.quantize(Decimal("0.01"))
-                                     if tx_replay.content_check_active(node, block_height + 1) else timestamp_last)
+                                     if is_post_fork(getattr(node, "fork_height", None), block_height + 1)
+                                     else timestamp_last)
         node.last_block_ago = int(time.time() - int(timestamp_last))
 
         _dh, _dtext = store.last_difficulty()
@@ -137,22 +133,10 @@ def difficulty(node, db_handler):
             return (float('%.10f' % _rd), float('%.10f' % (_rd - 8)), float(time_to_generate),
                     float(_rd), float(block_time), float(0), float(0), block_height)
 
-        if node.is_mainnet and block_height < mainnet_history.FIRST_DIFFICULTY_HEIGHT:
-            # Syncing from genesis: a wrong starting value never decays, so start from the recorded one.
-            first = float('%.10f' % mainnet_history.FIRST_DIFFICULTY)
-            return (first, first, float(time_to_generate), float(diff_block_previous), float(block_time),
-                    float(0), float(0), block_height)
-
         difficulty, hashrate, diff_adjustment, block_time = next_difficulty(
             store, block_height, diff_block_previous,
             (timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440),
             getattr(node, "fork_height", None))
-
-        #fork handling
-        if node.is_mainnet:
-            if block_height == fork.POW_FORK - fork.FORK_AHEAD:
-                fork.limit_version(node)
-        #fork handling
 
         diff_drop_time = DIFF_DROP_TIME
 

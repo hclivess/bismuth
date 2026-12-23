@@ -14,10 +14,7 @@ characterization tests (see [14](14-known-issues-and-improvements.md)) passing i
    `mp.MEMPOOL.lock` is free.
 3. For each block (`process_block_data` → `BlockProcessor`):
    1. **Stop check** — bail if `node.IS_STOPPING`.
-   2. **Fork-reward guard** — past `fork.POW_FORK` (mainnet 1,450,000 / testnet 894,170), verify the
-      reward stored at `POW_FORK+1` is `< REWARD_MAX (6)`; otherwise the node is on the old chain →
-      `rollback_under(POW_FORK-1)` and abort.
-   3. **Parse & sign-check every transaction** (`from_raw_transaction` + `Transaction.validate`):
+   2. **Parse & sign-check every transaction** (`from_raw_transaction` + `Transaction.validate`):
       truncate fields to max lengths; verify the signature via the fork-gated
       `SignerFactory.verify_tx_signature(post_fork, …)` (`post_fork = block_height >= node.fork_height`,
       the single hf2 fork). **Post-fork ordinary single-sig secp256k1** uses the Ethereum-shape path:
@@ -35,37 +32,37 @@ characterization tests (see [14](14-known-issues-and-improvements.md)) passing i
       the `signature` slot holds the bare PoW nonce and the `public_key` slot holds only the readiness
       signal `"hf2"` or `""` — so it is never signature-verified or
       replay-checked, and its `operation`/`openfield` are optional free-form miner data.**
-   4. **Block timestamp ordering** — coinbase timestamp must be strictly greater than
+   3. **Block timestamp ordering** — coinbase timestamp must be strictly greater than
       `node.last_block_timestamp`.
-   5. **Duplicate-signature check** — no signature may already exist in the ledger (the `sig`
+   4. **Duplicate-signature check** — no signature may already exist in the ledger (the `sig`
       index, `BlockStore.signature_exists`), and there are no intra-block duplicates. (Post-fork the coinbase's `signature` slot holds the PoW
       nonce, not a signature, and is exempt from this replay check — see [doc/41](41-hf2-coinbase-free-fields.md).)
-   6. **Difficulty** — `difficulty(node, db_handler)` returns the 8-tuple; stored in `node.difficulty`.
-   7. **Block hash** — `sha224(str(transaction_list_converted) + last_block_hash)`.
-   8. **Duplicate-block check** — reject if `block_hash` already exists.
-   9. **Proof-of-Work** — `mining_heavy3.check_block(height, miner_address, nonce, last_block_hash,
+   5. **Difficulty** — `difficulty(node, db_handler)` returns the 8-tuple; stored in `node.difficulty`.
+   6. **Block hash** — `sha224(str(transaction_list_converted) + last_block_hash)`.
+   7. **Duplicate-block check** — reject if `block_hash` already exists.
+   8. **Proof-of-Work** — `mining_heavy3.check_block(height, miner_address, nonce, last_block_hash,
       diff, …, new_pow=…)` (the `nonce` is read post-fork from the coinbase `signature` slot rather than
       its openfield — see [doc/41](41-hf2-coinbase-free-fields.md)) where `new_pow` is true once
       `height >= node.fork_height` (the single
       hf2 fork — the PoW swap is bundled into it), selecting the modernised blake2b Heavy3
       (see [04](04-pow-and-difficulty.md)).
-   10. **Balances & fees** — for every non-coinbase tx: enforce the per-block tx-age window, sum the
+   9. **Balances & fees** — for every non-coinbase tx: enforce the per-block tx-age window, sum the
        sender's debits+fees across the block, compute the fee, and require
        `balance >= amount` and `balance - block_debit - block_fees >= 0`
        (the sender's balance read O(1) from the ledger's `bal` index, `BlockStore.balance`, cached per
        address). Remove each confirmed signature from
        the mempool.
-   11. **Update tip** — set `node.last_block` / `node.last_block_hash` (then write).
-   12. **Plugin hooks** — fire `block` / `fullblock`.
-   13. **Post-fork sender-type timing gate** (`digest.py` ~637), still BEFORE the commit: a SENDER
+   10. **Update tip** — set `node.last_block` / `node.last_block_hash` (then write).
+   11. **Plugin hooks** — fire `block` / `fullblock`.
+   12. **Post-fork sender-type timing gate** (`digest.py` ~637), still BEFORE the commit: a SENDER
        address of a post-fork-only type (native multisig, ML-DSA, secp256r1 —
        `SignerFactory.address_is_post_fork_sender_type`) is only accepted at/after `node.fork_height`; any
        such spend at a lower height (or while `fork_height` is unset) raises (chain-split safety —
        receiving INTO such an address is always fine).
-   14. **Commit** — `db_handler.commit_block(height, block_hash, rows, diff_save)`: the rows, the
+   13. **Commit** — `db_handler.commit_block(height, block_hash, rows, diff_save)`: the rows, the
        difficulty record and every ledger index (signature, address history, balances, txid, pubkey
        registry) in ONE LMDB write transaction (`BlockStore.commit_block`).
-   15. **Plugin state** — the `tokens_aliases` plugin projects `token:`/`alias=` ops into its own LMDB
+   14. **Plugin state** — the `tokens_aliases` plugin projects `token:`/`alias=` ops into its own LMDB
        index from the block hook ([27](27-plugins.md)).
 4. **Checkpoint** — `checkpoint_set(node)` advances `node.checkpoint` (the rollback floor).
 5. **Cleanup (`finally`)** — release `db_lock`; fire `digestblock`.
@@ -128,17 +125,14 @@ balance reads) — no block rows.
 
 There are **two distinct forks**, gated by **different signals** — do not conflate them:
 
-**1. Legacy `POW_FORK` (a FIXED height, `Fork.__init__`)** — the historical 2020 reward/version fork.
+**1. Legacy `POW_FORK` (a FIXED height)** — the historical 2020 reward/version fork.
 
 | Symbol | Value | Meaning |
 |---|---|---|
 | `POW_FORK` | 1,450,000 | mainnet legacy reward/version fork height |
 | `POW_FORK_TESTNET` | 894,170 | testnet equivalent |
-| `FORK_AHEAD` | 5 | blocks before the fork at which old protocol versions start being rejected |
-| `REWARD_MAX` | 6 | reward at `POW_FORK+1` ≥ this ⇒ wrong chain ⇒ rollback (`check_postfork_reward`) |
-| `versions_remove` | `mainnet0017..0020` | versions banned after the fork |
 
-At `POW_FORK`: the reward formula switches, old versions are dropped (`limit_version`), the tx-age
+At `POW_FORK`: the reward formula switches, the tx-age
 window tightens to 2 h, and the checkpoint granularity drops from 1000 to 30 blocks (≈ max 59-block
 rollback). This is a **fixed-height** fork — nothing here reads `node.fork_height`.
 
