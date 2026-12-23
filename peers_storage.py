@@ -212,7 +212,15 @@ class PeersStorageMixin:
         with self.peersync_lock:
             try:
                 subdata = self.dict_validate(subdata)
-                data_dict = json.loads(subdata)
+                try:
+                    data_dict = json.loads(subdata)
+                    if not isinstance(data_dict, dict):
+                        raise ValueError(f"expected an object, got {type(data_dict).__name__}")
+                except ValueError as e:
+                    # A peer's broken gossip (e.g. a hand-edited peers file) is its problem, not grounds to
+                    # drop an otherwise healthy sync connection: log and ignore the list.
+                    self.app_log.warning(f"peersync: ignoring malformed peer list: {e}")
+                    return 0
                 self.app_log.info(f"Received {len(data_dict)} peers.")
 
                 # Only probe peers we don't already know. Probe CONCURRENTLY, then add the connectible

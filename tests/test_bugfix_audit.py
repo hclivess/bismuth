@@ -127,3 +127,14 @@ def test_peersync_refuses_when_not_accepting_peers(monkeypatch):
 
     assert p.peersync('{"10.0.0.9": "5658"}') == -1
     assert made == [], "no probe socket should be created when not accepting peers"
+
+
+def test_peersync_ignores_a_malformed_peer_list_instead_of_raising(monkeypatch):
+    """A peer gossiping a broken list (seen live: '"198.13.36.20: "5658"', a missing quote) must not raise —
+    worker() treated the exception as fatal and dropped an otherwise healthy sync peer."""
+    made = _install_fake_socket(monkeypatch, connect_raises=False)
+    p = _PeersStub()
+
+    assert p.peersync('{"10.0.0.3": "5658", "10.0.0.4: "5658"}') == 0
+    assert p.peersync('["10.0.0.5"]') == 0
+    assert not made and p.peer_dict == {}
