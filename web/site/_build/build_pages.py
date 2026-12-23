@@ -52,25 +52,46 @@ NET_JS = """<script>
 (function(){
   var $=function(id){return document.getElementById(id)};
   var nf=function(n,d){return Number(n).toLocaleString('en-US',{minimumFractionDigits:d||0,maximumFractionDigits:d||0})};
+  var get=function(p){return fetch(p).then(function(r){if(!r.ok)throw 0;return r.json()})};
+  var esc=function(x){return String(x).replace(/[&<>'"]/g,function(c){return '&#'+c.charCodeAt(0)+';'})};
+  var ago=function(ts){var s=Math.max(0,Date.now()/1000-ts);return s<60?Math.floor(s)+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'};
+  var top=0,mkt=0;
+  function usd(v){return v>=1e6?'$'+nf(v/1e6,2)+'M':v>=1e3?'$'+nf(v/1e3,1)+'k':'$'+nf(v,0)}
+  function market(){
+    get('/api/stats/market').then(function(m){if(m.status!=='ok'||!m.price_usd)return;
+      $('k-price').innerHTML='$'+Number(m.price_usd).toPrecision(3);
+      $('k-cap').textContent=usd(m.market_cap_usd);
+      $('k-liq').textContent='DEX liquidity '+usd(m.liquidity_usd);}).catch(function(){});
+  }
+  function blocks(tip){
+    if(tip===top)return; var first=!top; top=tip;
+    get('/api/headers/range/'+Math.max(1,tip-3)+'/'+tip).then(function(h){
+      $('k-blocks').innerHTML=(h.headers||[]).slice().reverse().map(function(b,i){
+        return "<li"+(i===0&&!first?" class='new'":"")+"><a href='"+X+"#/block/"+b.block_height+"'>"+nf(b.block_height)+"</a>"+
+          "<span class='h'>"+esc(String(b.block_hash).slice(0,16))+"…</span><span>"+b.txs+" tx</span>"+
+          "<span class='t' data-ts='"+b.timestamp+"'>"+ago(b.timestamp)+"</span></li>"}).join('');
+    }).catch(function(){});
+  }
   function tick(){
-    Promise.all([fetch('/api/stats/summary').then(function(r){if(!r.ok)throw 0;return r.json()}),
-                 fetch('/api/status').then(function(r){return r.ok?r.json():{}}).catch(function(){return {}})])
-    .then(function(v){var s=v[0],t=v[1];
+    Promise.all([get('/api/stats/summary'),get('/api/status').catch(function(){return {}})])
+    .then(function(v){var s=v[0];
       $('k-height').textContent=nf(s.height);
       $('k-diff').textContent=nf(s.difficulty,2);
       $('k-time').innerHTML=nf(s.avg_block_time,1)+'<small>s</small>';
-      $('k-cons').innerHTML=nf(s.consensus_percentage,0)+'<small>%</small>';
-      if(t.last_block_hash)$('k-hash').textContent='tip '+t.last_block_hash;
       $('k-live').className='live on';$('k-live').lastChild.textContent='Mainnet · live';
+      blocks(s.height);
     }).catch(function(){$('k-live').className='live';$('k-live').lastChild.textContent='Mainnet · offline';});
+    if(Date.now()-mkt>120000){mkt=Date.now();market();}
+    [].forEach.call(document.querySelectorAll('#k-blocks .t'),function(t){t.textContent=ago(+t.getAttribute('data-ts'))});
   }
-  tick();setInterval(function(){if(!document.hidden)tick()},20000);
+  var X='""" + S.EXPLORER + r"""';
+  tick();setInterval(function(){if(!document.hidden)tick()},15000);
 })();
 </script>"""
 
 COPY_JS = """<script>
 document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){
-  var t=document.getElementById(b.getAttribute('data-copy')).innerText.split('\\n').filter(function(l){return l&&l.charAt(0)!=='#'}).join('\\n');
+  var t=document.getElementById(b.getAttribute('data-copy')).innerText.split('\\n').filter(function(l){return l&&l.charAt(0)!=='#'}).map(function(l){return l.replace(/^\\$ /,'')}).join('\\n');
   (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){
     var o=b.lastChild.textContent;b.lastChild.textContent='Copied';setTimeout(function(){b.lastChild.textContent=o},1600)});
 })});
@@ -106,15 +127,16 @@ def build_index():
         </ul>
       </div>
       <aside class='netpanel' aria-label='Live network status'>
-        <div class='top'><span class='live' id='k-live'><i></i><span>Mainnet</span></span><span>Updated every 20&nbsp;s</span></div>
+        <div class='top'><span class='live' id='k-live'><i></i><span>Mainnet</span></span><span id='k-liq'>&nbsp;</span></div>
         <div class='kpis'>
           <div class='kpi wide'><div class='k'>Block height</div><div class='v' id='k-height'>—</div></div>
           <div class='kpi'><div class='k'>Difficulty</div><div class='v' id='k-diff'>—</div></div>
           <div class='kpi'><div class='k'>Avg block time</div><div class='v' id='k-time'>—</div></div>
-          <div class='kpi wide'><div class='k'>Network consensus</div><div class='v' id='k-cons'>—</div></div>
+          <div class='kpi'><div class='k'>wBIS price</div><div class='v' id='k-price'>—</div></div>
+          <div class='kpi'><div class='k'>Market cap</div><div class='v' id='k-cap'>—</div></div>
         </div>
-        <div class='foot'><span class='hashline' id='k-hash'>&nbsp;</span>
-          <a href='{S.EXPLORER}'>Explorer&nbsp;→</a></div>
+        <div class='bmini-h'><span>Latest blocks</span><a href='{S.EXPLORER}'>Explorer&nbsp;→</a></div>
+        <ol class='bmini' id='k-blocks'><li class='ph'><span>—</span></li><li class='ph'><span>—</span></li><li class='ph'><span>—</span></li><li class='ph'><span>—</span></li></ol>
       </aside>
     </section></div>
 """
@@ -141,6 +163,53 @@ def build_index():
         <p>An account-based chain with its own consensus, its own proof-of-work and its own codebase,
           designed to be understood, not just used.</p></div>
       <div class='grid g3'>{tiles}</div>
+    </div></section>
+"""
+
+    # ---- hf2: the protocol upgrade (one fork, activated on chain) ----
+    fork_items = [
+        ("hash", "Content-addressed transaction IDs", "Every transaction gets one canonical id: a blake2b hash "
+                                                       "of its content, replacing the signature-prefix id."),
+        ("binary", "Binary serialization", "Native integer amounts and a compact binary encoding for hashing and "
+                                           "signing. Public keys are stored once and referenced after that."),
+        ("key", "Modern and post-quantum keys", "secp256k1 with recoverable signatures, Ed25519, ML-DSA-65 "
+                                                 "(FIPS&nbsp;204) and native M-of-N multisig."),
+        ("gauge", "Dynamic fees", "A congestion-responsive base fee: cheap when blocks are light, priced when "
+                                  "they are full."),
+        ("cpu", "Faster difficulty response", "An LWMA retarget over recent solve times keeps block times steady "
+                                              "when hashrate moves."),
+        ("pickaxe", "Heavy3 on blake2b", "The memory-hard Heavy3 proof-of-work keeps its 1&nbsp;GB anneal; "
+                                         "the inner hash moves from SHA-224 to blake2b."),
+        ("clock", "Coinbase maturity", "Block rewards become spendable 100 blocks deep, so a chain "
+                                       "reorganization cannot strand coins that were already spent."),
+        ("shield", "Proof-of-work coinbase", "The reward transaction is authorized by the block's work, not a "
+                                             "signature, and carries the miner's nonce in its freed fields."),
+    ]
+    fork_tiles = "".join(f"<div class='tile sm'><div class='ico'>{I(ic)}</div><h3>{e(t)}</h3><p>{d}</p></div>"
+                         for ic, t, d in fork_items)
+    shipped = [("LMDB ledger", "one environment, atomic commit and rollback"),
+               ("REST API", "JSON over HTTP on every node, port 5659"),
+               ("Measured fork resolution", "fetch the competing branch first, then reorg once"),
+               ("Tor onion routing", "optional, installed with <code>--tor</code>"),
+               ("JSON-RPC adapters", "Bitcoin- and Ethereum-style endpoints for integrators"),
+               ("TOML configuration", "one typed config file, migrated automatically")]
+    shipped_html = "".join(f"<li>{I('check')}<div>{t} <span>— {d}</span></div></li>" for t, d in shipped)
+    hf2 = f"""    <section class='section' id='hf2'><div class='wrap'>
+      <div class='s-head'><p class='eyebrow'>Protocol upgrade</p><h2>hf2: one upgrade, activated by the chain</h2>
+        <p>Every consensus change ships in a single hard fork. Miners signal readiness in their blocks, and every
+          node computes the same activation height from the same chain: no flag day, no off-chain vote.</p></div>
+      <ol class='steps'>
+        <li><b>1</b><div><h3>Signal</h3><p>Upgraded miners mark each block they mine as ready.</p></div></li>
+        <li><b>2</b><div><h3>Lock in</h3><p>1,000 consecutive signalling blocks lock the upgrade in.</p></div></li>
+        <li><b>3</b><div><h3>Activate</h3><p>The new rules start at the next 1,000-block boundary after a safety margin.</p></div></li>
+      </ol>
+      <div class='grid g4'>{fork_tiles}</div>
+      <div class='shipped'>
+        <div><h3>Already live in v4.7</h3><p>Node-side upgrades that need no fork: they produce and accept the same chain.</p>
+          <div class='actions'><a class='btn btn-secondary btn-sm' href='{S.GITHUB}/blob/main/doc/18-hardfork-hf2.md'>{I('book')}hf2 specification</a>
+          <a class='btn btn-quiet btn-sm' href='{S.GITHUB}/blob/main/doc/20-post-quantum.md'>Post-quantum design{I('ext')}</a></div></div>
+        <ul class='checks'>{shipped_html}</ul>
+      </div>
     </div></section>
 """
 
@@ -271,7 +340,8 @@ def build_index():
                        ("GPU miners", S.GITHUB + "/tree/main/gpuminer", "CUDA / OpenCL"),
                        ("kbkminer", "https://github.com/bismuthfoundation/kbkminer", "open source"),
                        ("Difficulty chart", "https://bismuth.im/diff_chart", "")]),
-        col("Developers", [("REST API", S.EXPLORER + "#/api", "reference"),
+        col("Developers", [("Developer guide", S.URL_DEV, "start here"),
+                           ("REST API", S.EXPLORER + "#/api", "reference"),
                            ("bismuth.im API", "https://bismuth.im/apihelp", "explorer API"),
                            ("Configuration", S.GITHUB + "/blob/main/doc/11-configuration.md", ""),
                            ("Plugins", "https://github.com/bismuthfoundation/BismuthPlugins", "")]),
@@ -297,10 +367,116 @@ def build_index():
     </div></section>
 """
 
-    body = S.nav("home") + hero + about + wallets_section + node + research + ecosystem + S.footer()
+    body = S.nav("home") + hero + about + hf2 + wallets_section + node + research + ecosystem + S.footer()
     body = body.replace("</body>", NET_JS + "\n" + COPY_JS + "\n</body>")
     S.write("index.html", S.head("Bismuth — the fair-launched Python blockchain", desc, S.BASE + "/",
                                  "website", jsonld) + body, "1.0")
+
+
+# ============================================================ DEVELOPERS ====
+TX_FIELDS = [
+    ("timestamp", "Unix time with two decimals, set by the sender."),
+    ("address", "Sender address: a hash of the sender's public key."),
+    ("recipient", "Recipient address."),
+    ("amount", "BIS, eight decimals."),
+    ("signature", "The sender's signature over the transaction content."),
+    ("public_key", "The sender's public key (after hf2, sent once and referenced from then on)."),
+    ("operation", "A short command string that applications key on, e.g. <code>token:transfer</code>."),
+    ("openfield", "Free-form data attached to the transaction: the payload an operation acts on."),
+]
+
+
+def build_developers():
+    I = S.icon
+    G = S.GITHUB + "/blob/main/doc/"
+    canon = S.BASE + S.URL_DEV
+    desc = ("Build on Bismuth: the REST API every node serves, Bitcoin- and Ethereum-style JSON-RPC adapters, "
+            "the transaction format, plugins, mining and the hf2 protocol specification.")
+    jsonld = json.dumps({"@context": "https://schema.org", "@type": "TechArticle", "headline": "Build on Bismuth",
+                         "description": desc, "url": canon,
+                         "isPartOf": {"@type": "WebSite", "name": "Bismuth", "url": S.BASE + "/"}})
+    phead = (f"    <div class='wrap'><header class='phead'><div class='in'><nav class='crumbs' aria-label='Breadcrumb'>"
+             f"<a href='/'>Home</a><span>/</span><span>Developers</span></nav>"
+             f"<h1>Build on Bismuth</h1>"
+             f"<p class='lead'>Every node serves a JSON REST API. Transactions carry an <code>operation</code> and an "
+             f"<code>openfield</code>, so applications read and write the base layer directly. The node is Python "
+             f"from end to end, and every rule is in code you can read.</p>"
+             f"<div class='actions'><a class='btn btn-primary btn-sm' href='{S.EXPLORER}#/api'>{I('api')}API reference</a>"
+             f"<a class='btn btn-secondary btn-sm' href='{S.GITHUB}'>{I('git')}Source on GitHub</a>"
+             f"<a class='btn btn-quiet btn-sm' href='{G}README.md'>{I('book')}All documentation</a></div>"
+             f"</div></header>\n")
+
+    guides = [
+        ("api", "REST API", "Blocks, transactions, balances, mempool, supply and network stats as JSON. "
+                            "Compressed on request; read-only unless the operator enables writes.", G + "15-rest-api.md"),
+        ("terminal", "Run a node", "The one-command installer, the systemd service, ports and every "
+                                   "<code>config.toml</code> option.", G + "11-configuration.md"),
+        ("pickaxe", "Mining", "Solo mining with the built-in miner, pool mining, and the CUDA / OpenCL GPU miners.",
+         G + "21-mining.md"),
+        ("key", "Keys and wallets", "Address formats, signature schemes, HD wallets from a BIP39 mnemonic, and "
+                                    "M-of-N multisig.", G + "09-crypto-wallets-keys.md"),
+        ("plug", "Plugins", "Hook into the node's block lifecycle and wire protocol with your own store, without "
+                            "touching consensus.", G + "27-plugins.md"),
+        ("layers", "hf2 specification", "Content txids, binary serialization, post-quantum signatures, dynamic fees "
+                                       "and how the fork activates.", G + "18-hardfork-hf2.md"),
+    ]
+    gtiles = "".join(f"<a class='tile' href='{u}' rel='noopener'><div class='ico'>{I(ic)}</div><h3>{e(t)}</h3><p>{d}</p>"
+                     f"<span class='more'>Read{I('arrow')}</span></a>" for ic, t, d, u in guides)
+
+    curl = (f"<span class='p'>$ </span>API={S.BASE}/api\n"
+            f"<span class='p'>$ </span>ADDR=&lt;address&gt;\n\n"
+            f"<span class='c'># node status: height, difficulty, peers</span>\n"
+            f"<span class='p'>$ </span>curl $API/status\n\n"
+            f"<span class='c'># a block, by height or by hash</span>\n"
+            f"<span class='p'>$ </span>curl $API/block/height/1000000\n\n"
+            f"<span class='c'># an address: balance and latest transactions</span>\n"
+            f"<span class='p'>$ </span>curl $API/balance/$ADDR\n"
+            f"<span class='p'>$ </span>curl \"$API/address/$ADDR/transactions?limit=20\"\n\n"
+            f"<span class='c'># supply, and the on-chain wBIS market</span>\n"
+            f"<span class='p'>$ </span>curl $API/supply\n"
+            f"<span class='p'>$ </span>curl $API/stats/market")
+    rows = "".join(f"<tr><td><code>{n}</code></td><td>{d}</td></tr>" for n, d in TX_FIELDS)
+    post = ("<span class='c'># the eight fields, in order</span>\n"
+            "<span class='p'>$ </span>curl -X POST localhost:5659/api/transaction \\\n"
+            "  -H 'Content-Type: application/json' -d '{\n"
+            "  \"transaction\": [\n"
+            "    \"1798025520.00\", \"&lt;address&gt;\",\n"
+            "    \"&lt;recipient&gt;\", \"1.00000000\",\n"
+            "    \"&lt;signature&gt;\", \"&lt;public_key&gt;\",\n"
+            "    \"\", \"\"\n"
+            "  ]}'")
+    body = f"""    <div class='page'>
+      <section class='dev-block'><div class='s-head'><p class='eyebrow'>Guides</p><h2>Where to start</h2></div>
+        <div class='grid g3'>{gtiles}</div></section>
+
+      <section class='dev-block split'>
+        <div><div class='s-head'><p class='eyebrow'>Read the chain</p><h2>One HTTP call away</h2>
+          <p>The same API this site and the explorer use. Point it at your own node on port 5659, or try it
+            against this one.</p></div>
+          <ul class='checks'>
+            <li>{I('check')}<div>JSON everywhere <span>— gzip or brotli when the client asks for it</span></div></li>
+            <li>{I('check')}<div>Headers-first range reads <span>— for indexers and light clients</span></div></li>
+            <li>{I('check')}<div>Bitcoin- and Ethereum-style JSON-RPC <span>— opt-in adapters for existing tooling</span></div></li>
+          </ul></div>
+        <div class='term'><div class='bar'><i></i><i></i><i></i><span>bash</span>
+          <button class='copy' type='button' data-copy='curl'>{I('copy')}<span>Copy</span></button></div>
+          <pre id='curl'>{curl}</pre></div>
+      </section>
+
+      <section class='dev-block split'>
+        <div><div class='s-head'><p class='eyebrow'>Transaction format</p><h2>Eight fields, nothing hidden</h2>
+          <p>A Bismuth transaction is a flat tuple. <code>operation</code> and <code>openfield</code> are what make
+            it programmable: tokens, aliases and application data all ride in them, interpreted by plugins and
+            apps rather than by consensus.</p></div>
+          <div class='term'><div class='bar'><i></i><i></i><i></i><span>submit — needs rest_api_write = true</span></div>
+            <pre>{post}</pre></div></div>
+        <table class='fields'><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>{rows}</tbody></table>
+      </section>
+    </div></div>
+"""
+    out = S.nav("developers") + phead + body + S.footer()
+    out = out.replace("</body>", COPY_JS + "\n</body>")
+    S.write("developers.html", S.head("Developers — Bismuth", desc, canon, "article", jsonld) + out, "0.8")
 
 
 # ============================================================ 10 YEARS ====
@@ -467,6 +643,7 @@ import shutil
 os.makedirs(S.OUT + "/assets", exist_ok=True)
 shutil.copy(S.CSS_PATH, S.OUT + "/assets/site.css")
 build_index()
+build_developers()
 build_10years()
 build_catalog()
 build_articles()

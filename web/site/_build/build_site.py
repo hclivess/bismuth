@@ -23,6 +23,7 @@ PAGES = []   # (relpath, lastmod_priority) for sitemap
 # Extensionless page URLs (nginx try_files serves the .html file; links + canonicals drop the suffix).
 URL_STORY = "/10-years-of-bismuth"
 URL_PRESS = "/Bismuth_Interview_Catalog"
+URL_DEV = "/developers"
 EXPLORER = "https://explorer.bismuth.cz/"
 GITHUB = "https://github.com/hclivess/Bismuth"
 
@@ -46,6 +47,16 @@ _ICONS = {
     "copy": "<rect x='9' y='9' width='11' height='11' rx='2'/><path d='M5 15V5a1 1 0 0 1 1-1h10'/>",
     "menu": "<path d='M4 7h16M4 12h16M4 17h16'/>",
     "file": "<path d='M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z'/><path d='M14 3v5h5'/>",
+    "hash": "<path d='M5 9h14M5 15h14M10 4 8 20M16 4l-2 16'/>",
+    "key": "<circle cx='8' cy='15' r='4'/><path d='m11 12 9-9M16 7l3 3M14 9l2 2'/>",
+    "gauge": "<path d='M4 18a8 8 0 1 1 16 0'/><path d='m12 18 4-6'/>",
+    "clock": "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/>",
+    "binary": "<rect x='4' y='4' width='6' height='9' rx='3'/><path d='M16 4v9M14 6l2-2M6 20h4M8 16v4M14 16h4v4h-4z'/>",
+    "pickaxe": "<path d='M14 4c3 0 5 1 6 3-3-1-5-1-7 0M4 20l9-9M10 4c-3 0-5 1-6 3 3-1 5-1 7 0'/><path d='m11 9 4 4'/>",
+    "api": "<path d='M4 7h16M4 12h10M4 17h7'/><path d='m17 14 3 3-3 3'/>",
+    "plug": "<path d='M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5'/>",
+    "terminal": "<rect x='3' y='4' width='18' height='16' rx='2'/><path d='m7 9 3 3-3 3M13 15h4'/>",
+    "git": "<circle cx='6' cy='6' r='2'/><circle cx='6' cy='18' r='2'/><circle cx='18' cy='9' r='2'/><path d='M6 8v8M18 11c0 4-6 3-10 6'/>",
 }
 
 
@@ -92,6 +103,8 @@ def head(title, desc, canonical, og_type="website", jsonld=None, extra_head=""):
 NAV = [("/#about", "About", "about"),
        ("/#wallets", "Wallets", "wallets"),
        ("/#node", "Run a node", "node"),
+       ("/#hf2", "hf2", "hf2"),
+       (URL_DEV, "Developers", "developers"),
        (URL_STORY, "Story", "story"),
        (URL_PRESS, "Press", "press"),
        (GITHUB, "GitHub", "github")]
@@ -128,9 +141,9 @@ def nav(active=""):
 
 FOOT_COLS = [
     ("Bismuth", [("/#about", "About"), ("/#wallets", "Wallets"), ("/#node", "Run a node"),
-                 (URL_STORY, "The 10-year story"), (URL_PRESS, "Press archive")]),
+                 ("/#hf2", "The hf2 upgrade"), (URL_STORY, "The 10-year story"), (URL_PRESS, "Press archive")]),
     ("Network", [(EXPLORER, "Block explorer"), (EXPLORER + "#/stats", "Network stats"),
-                 (EXPLORER + "#/nodes", "Nodes"), (EXPLORER + "#/api", "REST API")]),
+                 (EXPLORER + "#/nodes", "Nodes"), (URL_DEV, "Developers"), (EXPLORER + "#/api", "REST API")]),
     ("Community", [(GITHUB, "GitHub"), ("https://bismuthcoin.org/", "bismuthcoin.org"),
                    ("https://discord.com/invite/DsEuMQ3", "Discord"), ("https://t.me/cryptobismuth", "Telegram"),
                    ("https://bitcointalk.org/index.php?topic=1896497.0", "Bitcointalk")]),
