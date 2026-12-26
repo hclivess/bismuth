@@ -8,6 +8,10 @@ name: release
 # PyInstaller (onefile) is used for reproducible cross-platform CI builds. Python 3.11 is pinned because
 # the ed25519 sdist's bundled versioneer is broken on 3.12 (configparser.SafeConfigParser/readfp); 3.11
 # installs it cleanly.
+#
+# Plugins are loaded from a folder at run time, so PyInstaller cannot find them by following imports:
+# --add-data bundles plugins/ (tokens_aliases) and --hidden-import adds token_index, which only that plugin
+# imports. PluginManager falls back to the bundled folder when there is no ./plugins next to the node.
 
 on:
   push:
@@ -61,6 +65,7 @@ jobs:
           pyinstaller --onefile --name bismuth-node \
             --collect-all Cryptodome --collect-all coincurve --collect-all lmdb --collect-all dilithium_py \
             --collect-submodules polysign --collect-submodules ed25519 \
+            --add-data "plugins:plugins" --hidden-import token_index \
             node.py
 
       - name: Stage asset
