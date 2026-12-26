@@ -10,7 +10,9 @@ fork gating) is byte-identical regardless of how the block arrived.
 
 Default-OFF and capability-gated: api_sync.sync_segment fail-softs to None if the peer isn't REST-capable
 or a segment doesn't validate, and the loop simply backs off and retries (a real node would fall back to
-socket sync). It NEVER weakens validation — a bad block is rejected by the digester exactly as a
+socket sync). A peer on another branch goes through the measured fork
+resolution (chain_ops.blocknf, doc/47) over the same REST API; blocks are only digested when the peer has our
+tip, so an ordinary fork is never mistaken for an invalid block. It NEVER weakens validation — a bad block is rejected by the digester exactly as a
 socket-delivered one would be.
 """
 import threading
@@ -18,7 +20,9 @@ import time
 
 import api_sync
 import dbhandler
+import fork_resolution
 import rest_client
+from chain_ops import blocknf
 from digest import digest_block
 
 BATCH = 50          # blocks per fetch+digest cycle (api_sync pulls headers then bodies in parallel)
@@ -54,6 +58,7 @@ def _loop(node, host, rport):
     # Own ledger handler for this thread; digest_block serializes on node.db_lock, so this never races the
     # node's own digestion.
     db = dbhandler.DbHandler.for_node(node)
+    link = fork_resolution.RestLink(host, rport)
     stall = 0
     try:
         while not getattr(node, "IS_STOPPING", False):
@@ -66,8 +71,16 @@ def _loop(node, host, rport):
                     stall = 0
                     time.sleep(IDLE_SLEEP); continue
 
+                same_branch = link.knows(my_tip, my_hash)
+                if same_branch is None:
+                    time.sleep(RETRY_SLEEP); continue
+                if not same_branch:
+                    if not blocknf(node, my_hash, host, db, peer_height=peer_tip, link=link)["rolled"]:
+                        time.sleep(RETRY_SLEEP)
+                    continue
+
                 start_h, end_h = my_tip + 1, min(my_tip + BATCH, peer_tip)
-                blocks = api_sync.sync_segment(host, rport, start_h, end_h)
+                blocks = api_sync.sync_segment(host, rport, start_h, end_h, parent_hash=my_hash)
                 if not blocks:
                     node.logger.app_log.warning(
                         "api_sync: segment [%s-%s] from %s:%s not available/valid — backing off"

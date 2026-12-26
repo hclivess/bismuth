@@ -219,8 +219,9 @@ python3 tests/packaged_smoke.py dist/bismuth-node-*.tar.gz
 Pushing a tag builds and tests all three systems and attaches the archives to the release
 (`.github/workflows/release.yml`).
 
-## Changes in 4.7.0.4
+## Changes in 4.7.0.5
 
+- A node that follows the chain over REST (`api_sync`) no longer stops at an ordinary one-block fork.
 - Downloads for Windows, Linux and macOS, with the token plugin included.
 - From hf2 every signature scheme signs the transaction id. Third-party wallets need this change before hf2.
 - The post-hf2 difficulty rule is steadier and cannot be moved with false timestamps.

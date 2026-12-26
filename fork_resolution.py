@@ -35,7 +35,7 @@ nado measured live (2,609 rollbacks in a day on a healthy chain) and closed. The
 
 The pure decision functions here take probe callables and are fully unit-testable without a network;
 ``PeerLink`` is the small socket transport (existing, whitelisted-by-default legacy commands only — no
-protocol change), and ``measure`` ties them together. The chain mutation itself stays in
+protocol change), ``RestLink`` the same over the REST API, and ``measure`` ties them together. The chain mutation itself stays in
 ``chain_ops.blocknf``.
 """
 import time
@@ -43,7 +43,9 @@ from collections import namedtuple
 
 import socks
 
+import api_sync
 import connections
+import rest_client
 
 # ---- verdict states ------------------------------------------------------------------------------------
 BEHIND, SYNCED, REORG, DEAD_FORK, UNKNOWN, TIE_WIN = "behind", "synced", "reorg", "dead_fork", "unknown", "tie_win"
@@ -59,6 +61,7 @@ MAX_PROBE_DEPTH = 720          # never search for an ancestor deeper than this b
 FETCH_CAP_BLOCKS = 1000        # possession cap: hold at most this many blocks of the competing branch before
                                # rolling; a majority branch longer than that is a long absence — roll to the
                                # measured ancestor and let ordinary forward sync finish (nado 39794b5a)
+REST_BATCH = 50                # blocks per RestLink.blocks_after
 FETCH_BUDGET_S = 90            # wall-clock cap for the whole fetch
 VERDICT_TTL_S = 60             # a verdict for (our tip hash, peer) is reused this long
 MIN_ANSWERS_DEEP = 2           # corroborating answers required for a below-checkpoint (deep) reorg
@@ -306,6 +309,42 @@ class PeerLink:
         except Exception:
             self.close()
             return None
+
+
+class RestLink:
+    """The same link over a peer's REST API (api_sync_worker). It holds no connection, so it is always "alive"
+    and an unreachable peer shows as a missing answer."""
+    alive = True
+
+    def __init__(self, host, port, timeout=PROBE_TIMEOUT_S):
+        self.host, self.port, self.timeout = host, int(port), timeout
+        self.last_peer_height = None
+
+    def close(self):
+        pass
+
+    def hash_at(self, height):
+        """The peer's block hash at ``height``, or None."""
+        try:
+            header, = rest_client.fetch_headers(self.host, self.port, height, height, timeout=self.timeout)
+            return str(header["block_hash"]) if int(header["block_height"]) == int(height) else None
+        except Exception:
+            return None
+
+    def knows(self, height, block_hash):
+        """TRI-STATE, as PeerLink.knows. A peer without any block at ``height`` gave no evidence of another branch."""
+        theirs = self.hash_at(height)
+        return None if theirs is None else theirs == block_hash
+
+    def blocks_after(self, height, block_hash):
+        """The next batch of the peer's blocks after (height, block_hash), as PeerLink.blocks_after."""
+        self.last_peer_height = rest_client.get_height(self.host, self.port, timeout=self.timeout)
+        if self.last_peer_height is None or self.last_peer_height < height:
+            return None
+        if self.last_peer_height == height:
+            return []
+        return api_sync.sync_segment(self.host, self.port, height + 1,
+                                     min(height + REST_BATCH, self.last_peer_height), parent_hash=block_hash)
 
 
 def _proxy_of(node):

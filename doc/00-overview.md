@@ -48,7 +48,7 @@ Distinguishing design choices:
 | **Storage** | One LMDB environment per network; in-memory mempool; tokens/aliases in the plugin's own LMDB store |
 | **Configuration** | `config.toml` + `config_custom.toml` ([`11`](11-configuration.md)) |
 | **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
-| **Version** | app `4.7.0.4` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
+| **Version** | app `4.7.0.5` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
 
 ### Networks
 

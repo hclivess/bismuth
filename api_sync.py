@@ -21,11 +21,14 @@ REST-capable yet, so on mainnet this still only SERVES today; a node opts into c
 import rest_client
 
 
-def sync_segment(host, rest_port, start, end, timeout=rest_client.DEFAULT_TIMEOUT):
+def sync_segment(host, rest_port, start, end, timeout=rest_client.DEFAULT_TIMEOUT, parent_hash=None):
     """Fetch + validate blocks ``[start, end]`` from a peer's REST API as digester-ready data.
 
     Returns a list of blocks from ``start`` on (each a list of consensus tx tuples, ready for ``digest_block``) on
     success, or ``None`` to signal the caller should fall back to socket sync. Never raises.
+
+    ``parent_hash``: the block at ``start - 1`` these must build on. A peer that has another block there is on
+    another branch: its blocks are not ours to digest here (None), which says nothing against the peer.
     """
     if end < start:
         return None
@@ -34,10 +37,13 @@ def sync_segment(host, rest_port, start, end, timeout=rest_client.DEFAULT_TIMEOU
             return None  # peer has no REST API — not a fast-sync source
 
         # headers-first: pull the cheap header chain and require it to be exactly contiguous
-        headers = rest_client.fetch_headers(host, rest_port, start, end, timeout=timeout)
-        if not rest_client.headers_are_contiguous(headers, start) or headers[-1]["block_height"] != end:
+        first = start if parent_hash is None else start - 1
+        headers = rest_client.fetch_headers(host, rest_port, first, end, timeout=timeout)
+        if not rest_client.headers_are_contiguous(headers, first) or headers[-1]["block_height"] != end:
             return None
         hash_by_height = {h["block_height"]: h["block_hash"] for h in headers}
+        if parent_hash is not None and hash_by_height[first] != parent_hash:
+            return None
 
         # bodies in parallel; an unbroken run from `start` (large blocks do not all fit one answer) that matches
         # the headers we committed to

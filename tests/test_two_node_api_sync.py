@@ -150,3 +150,45 @@ def test_two_node_api_sync(tmp_path):
             except Exception:
                 proc.kill()
             log.close()
+
+
+@pytest.mark.skipif(not os.environ.get("BISMUTH_RUN_TWONODE"), reason="heavy two-node harness")
+def test_api_sync_leaves_a_losing_fork(tmp_path):
+    """B mined its own branch; its only source is A, on another and longer one. B reorgs to A once, over REST
+    alone, without holding A's blocks against it, and keeps following."""
+    if not os.path.exists(os.path.join(ROOT, "config_custom.toml")):
+        shutil.copy(os.path.join(ROOT, "tests/config_custom.toml"), os.path.join(ROOT, "config_custom.toml"))
+    from _lite_client import LiteClient
+    dir_a, dir_b = str(tmp_path / "a"), str(tmp_path / "b")
+    log_b = os.path.join(dir_b, "node.log")
+    wallet = os.path.join(ROOT, "wallet.der")
+    procs = []
+    try:
+        procs.append(_start_node(dir_b, 4042, 4043,
+                                 {"BISMUTH_API_SYNC": "1", "BISMUTH_API_SYNC_SOURCE": "127.0.0.1:4041"}))
+        assert _await(lambda: _tip_via_rest(4043) >= 1, 90), _tail(log_b)
+        LiteClient(wallet, port=4042).mine(3)
+        assert _tip_via_rest(4043) == 4
+        procs.append(_start_node(dir_a, 4040, 4041, {}))
+        assert _await(lambda: _tip_via_rest(4041) >= 1, 90), _tail(os.path.join(dir_a, "node.log"))
+        ca = LiteClient(wallet, port=4040)
+
+        def same_tip():
+            a, b = _rest(4041, "status"), _rest(4043, "status")
+            tip = a["blocks"]
+            path = "headers/range/%d/%d" % (tip, tip)
+            return b["blocks"] == tip and _rest(4041, path)["headers"] == _rest(4043, path)["headers"]
+        for blocks in (5, 3):                         # past B's branch, then onwards
+            ca.mine(blocks)
+            assert _await(same_tip, 120), _tail(log_b, 60)
+        log = _tail(log_b, 100000)
+        assert log.count("to the measured ancestor 1 ") == 1, _tail(log_b, 60)
+        assert "digestion from 127.0.0.1 failed" not in log and "invalid block" not in log
+    finally:
+        for proc, log, *_ in procs:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except Exception:
+                proc.kill()
+            log.close()

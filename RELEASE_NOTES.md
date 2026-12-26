@@ -86,6 +86,13 @@ addresses are not queryable there; 9 dormant addresses carry historical manual c
 - **Networking and API** ✅ — time and size limits on peer replies and block ranges, and private-key generation over the
   socket only for the local machine or an address listed by name.
 
+**4.7.0.5** — upgrade recommended, above all with `api_sync` on.
+
+- **REST catch-up on a fork** ✅ — a node with `api_sync` whose newest block lost an ordinary one-block race took its
+  source's next block for invalid, banned the source and stopped following the chain. It now asks the source for its
+  own tip first and settles a fork by the same rules as the peer protocol: find the common block, hold the longer branch,
+  then roll back once.
+
 **Upgrading an existing node** (block store from 4.6.x):
 
 ```bash

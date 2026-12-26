@@ -57,7 +57,8 @@ def _merge_removed(node, db_handler, rows, peer_ip):
     return len(txs)
 
 
-def blocknf(node, block_hash_delete, peer_ip, db_handler, hyperblocks=False, peer_height=None, peer_port=None):
+def blocknf(node, block_hash_delete, peer_ip, db_handler, hyperblocks=False, peer_height=None, peer_port=None,
+            link=None):
     """A peer says it does not have our tip block ``block_hash_delete``.
 
     ``fork_resolution=measured`` (default): the nado-derived rules in ``fork_resolution`` — measure the
@@ -67,13 +68,14 @@ def blocknf(node, block_hash_delete, peer_ip, db_handler, hyperblocks=False, pee
     branch through ``digest_block``. ``fork_resolution=legacy``: the old blind one-block rollback.
 
     ``peer_height`` / ``peer_port`` are what the peer advertised (its claimed tip, its listening port when
-    known — outbound connections). Returns a dict describing what happened (``rolled``, ``state``,
-    ``reason``) — callers may ignore it."""
+    known — outbound connections). ``link`` is an open link to that peer to measure and fetch over
+    (``fork_resolution.RestLink``); without one its listening port is dialled. Returns a dict describing
+    what happened (``rolled``, ``state``, ``reason``) — callers may ignore it."""
     if getattr(node, "fork_resolution", "measured") == "legacy":
         _blocknf_legacy(node, block_hash_delete, peer_ip, db_handler, hyperblocks=hyperblocks)
         return {"rolled": None, "state": "legacy", "reason": ""}
     return _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=hyperblocks,
-                             peer_height=peer_height, peer_port=peer_port)
+                             peer_height=peer_height, peer_port=peer_port, link=link)
 
 
 def _our_hash_at_factory(db_handler):
@@ -88,7 +90,7 @@ def _our_hash_at_factory(db_handler):
 
 
 def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=False, peer_height=None,
-                      peer_port=None):
+                      peer_port=None, link=None):
     import fork_resolution as fr
 
     my_time = time.time()
@@ -135,7 +137,6 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
         return _skip(f"verdict for this tip cached ({cached})", cached, tip, tip_hash)
     if not node.fork_lock.acquire(blocking=False):
         return _skip("another fork resolution is in progress", fr.UNKNOWN, tip, tip_hash)
-    link = None
     try:
         # ---- measure: the ancestor, by tri-state probes against the advertising peer ------------------------
         our_hash_at = _our_hash_at_factory(db_handler)
@@ -143,9 +144,9 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
         # Verdict first, donor second: measure against the advertiser when its listening port answers; an
         # inbound-only (NATed) advertiser can't be dialled, so fall back to an outbound peer at >= its height
         # that ALSO does not know our tip — the same branch, from a peer we can actually fetch from.
-        link, src_ip = None, peer_ip
-        for cand_ip, cand_port in fr.candidate_peers(node, first_ip=peer_ip, first_port=peer_port,
-                                                     min_height=peer_height):
+        src_ip = peer_ip
+        for cand_ip, cand_port in [] if link is not None else fr.candidate_peers(
+                node, first_ip=peer_ip, first_port=peer_port, min_height=peer_height):
             cand = fr.PeerLink(cand_ip, cand_port, proxy=fr._proxy_of(node))
             if not cand.alive:
                 cand.close(); continue

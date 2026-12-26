@@ -52,6 +52,16 @@ def test_segment_is_the_unbroken_run(monkeypatch, heights, taken):
     assert (got and len(got)) == taken
 
 
+def test_segment_from_another_branch_is_not_ours_to_digest(monkeypatch):
+    monkeypatch.setattr(rest_client, "is_rest_capable", lambda *a, **k: True)
+    monkeypatch.setattr(rest_client, "fetch_headers", lambda host, port, start, end, **k: [
+        {"block_height": h, "block_hash": "h%d" % h} for h in range(start, end + 1)])
+    monkeypatch.setattr(rest_client, "parallel_fetch_sync", lambda host, port, start, end, **k: [
+        {"block_height": h, "block_hash": "h%d" % h, "transactions": [h]} for h in range(start, end + 1)])
+    assert api_sync.sync_segment("x", 1, 5, 7, parent_hash="h4") == [[5], [6], [7]]
+    assert api_sync.sync_segment("x", 1, 5, 7, parent_hash="ours") is None
+
+
 def _drip(sock, payload, pause):
     try:
         sock.sendall(str(len(payload)).zfill(10).encode())

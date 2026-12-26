@@ -2,7 +2,8 @@
 
 **Status: IMPLEMENTED (2026-08-18), default ON (`fork_resolution=measured`), opt-out `fork_resolution=legacy`.**
 Code: `fork_resolution.py` (decision logic + transport), `chain_ops.blocknf` (orchestration),
-callers in `node.py` (inbound `blocknf`/`blocknfhb`) and `worker.py` (outbound). Tests:
+callers in `node.py` (inbound `blocknf`/`blocknfhb`), `worker.py` (outbound) and `api_sync_worker.py`
+(REST catch-up, over `RestLink`). Tests:
 `tests/test_fork_resolution.py` (29, mutation-checked). No wire-protocol change: only pre-existing
 commands are used, so a node running this talks to every deployed legacy node.
 
@@ -49,6 +50,12 @@ peer (height == pool max) says blocknf(<our tip hash>)     # "I don't have your 
 | 6 | **Verdict first, donor second.** If the advertiser's listening port can't be dialled (inbound-only / NAT), the branch is measured and fetched from an outbound peer at ≥ its height that *also* doesn't know our tip. | `candidate_peers` |
 | 7 | **No strike for an honest reorg.** The flat "Rollback" strike is legacy-only. Measured mode strikes only when a claim was *disproved* (served nothing above the ancestor, branch shorter than advertised, branch failed validation). | callers in `node.py` / `worker.py` |
 | 8 | **Verdicts are cached** per `(our tip hash, peer)` for 60 s and dropped whenever our tip changes, so a nagging peer costs one measurement per minute, and a stale `REORG` can never revert a chain we just adopted. `fork_lock` serialises measurements across peer threads; nothing is measured while a digest holds `db_lock`. | `_cache_*`, `invalidate` |
+
+**REST catch-up follows the same rules** (since 4.7.0.5). `api_sync` asks its source for the block at our tip
+height before it fetches anything. Same hash: forward sync. Another hash: `blocknf` with a `RestLink`, so the
+ancestor, the possession and the rollback are the ones above. No answer: wait. Before, it digested the source's
+next block on whatever tip it had, so an ordinary one-block fork looked like an invalid block, the honest source
+was banned and the node stayed on the losing branch.
 
 Everything else stays: `rollback_depth`/checkpoint semantics, `rollback_consensus*`, the skip for legacy
 pruned-history peers, the `rollback` plugin hook, mempool re-injection of rolled-back txs, and

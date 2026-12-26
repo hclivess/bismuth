@@ -14,7 +14,7 @@ around consensus.
 """
 
 
-VERSION = "4.7.0.4"
+VERSION = "4.7.0.5"
 
 import multiprocessing
 import platform

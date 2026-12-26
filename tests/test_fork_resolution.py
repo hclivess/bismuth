@@ -13,6 +13,7 @@ Run with: python3 -m pytest tests/test_fork_resolution.py -v
 import socket
 import threading
 import time
+import types
 
 import pytest
 
@@ -427,6 +428,71 @@ def test_shallow_reorg_is_measured_fetched_then_one_rollback(harness):
     assert db.chain[97][0] == ours[97][0]           # the common prefix untouched
     # the rollback happened AFTER possession: fetch traffic precedes the rollback (blockheight in hits)
     assert "blockheight" in p.hits
+
+
+@pytest.fixture
+def rest_peer(monkeypatch):
+    """The peers' REST API over a chain dict; ``chain`` None = unreachable."""
+    import rest_client
+    peer = types.SimpleNamespace(chain=None)
+
+    def rng(start, end, body):
+        if peer.chain is None:
+            raise OSError("unreachable")
+        return [dict(block_height=h, block_hash=peer.chain[h][0], **body(h))
+                for h in range(start, end + 1) if h in peer.chain]
+    monkeypatch.setattr(rest_client, "is_rest_capable", lambda *a, **k: peer.chain is not None)
+    monkeypatch.setattr(rest_client, "get_height", lambda *a, **k: peer.chain and max(peer.chain))
+    monkeypatch.setattr(rest_client, "fetch_headers", lambda host, port, s, e, **k: rng(s, e, lambda h: {}))
+    monkeypatch.setattr(rest_client, "parallel_fetch_sync", lambda host, port, s, e, **k: rng(
+        s, e, lambda h: {"transactions": peer.chain[h][1]}))
+    return peer
+
+
+def test_rest_link_is_tri_state(rest_peer):
+    link = fr.RestLink("x", 1)
+    assert link.knows(1, "h") is None and link.blocks_after(1, "h") is None      # unreachable: no evidence
+    rest_peer.chain = _mkchain(120)
+    h100 = rest_peer.chain[100][0]
+    assert link.knows(100, h100) is True and link.knows(100, "other") is False and link.knows(121, "x") is None
+    assert len(link.blocks_after(100, h100)) == 20 and link.last_peer_height == 120
+    assert link.blocks_after(100, "other") is None                               # another branch: nothing to serve
+    assert link.blocks_after(120, rest_peer.chain[120][0]) == []
+
+
+def test_reorg_over_rest(harness, rest_peer):
+    # a one-block fork, the source far ahead: several batches, one rollback, no strike
+    node, db, p, ours, theirs = harness(our_n=100, their_n=230, common_to=99)
+    rest_peer.chain = theirs
+    r = chain_ops.blocknf(node, ours[100][0], "127.0.0.1", db, peer_height=230, link=fr.RestLink("127.0.0.1", 1))
+    assert r["rolled"] is True and node.last_block == 230
+    assert [c for c in db.calls if c[0] == "rollback_under"] == [("rollback_under", 100)]
+    assert not p.hits and not node.peers.warnings and not node.peers.penalties
+
+
+@pytest.mark.parametrize("branch", ["same", "other", "silent"])
+def test_api_sync_digests_only_on_our_own_tip(harness, rest_peer, monkeypatch, branch):
+    import api_sync_worker
+    node, db, p, ours, theirs = harness(our_n=100, their_n=103, common_to=100 if branch == "same" else 99)
+    rest_peer.chain, node.IS_STOPPING, built_on, naps = theirs, False, [], []
+
+    def nap(_):
+        naps.append(1)
+        node.IS_STOPPING = len(naps) > 2
+
+    def digest_block(node, blocks, sdef, ip, handler, base_hash=None):
+        built_on.append(base_hash)
+        chain_ops._apply_blocks_locked(node, db, blocks, ip)
+    db.close = lambda: None
+    if branch == "silent":
+        monkeypatch.setattr(fr.RestLink, "hash_at", lambda self, height: None)
+    monkeypatch.setattr(api_sync_worker, "digest_block", digest_block)
+    monkeypatch.setattr(api_sync_worker.dbhandler.DbHandler, "for_node", lambda node: db)
+    monkeypatch.setattr(api_sync_worker, "time", types.SimpleNamespace(sleep=nap))
+    api_sync_worker._loop(node, "127.0.0.1", 1)
+    assert node.last_block == (100 if branch == "silent" else 103)
+    assert built_on == ([ours[100][0]] if branch == "same" else [])
+    assert not node.peers.warnings and not node.peers.penalties
 
 
 def test_no_rollback_when_peer_is_unreachable(harness):
