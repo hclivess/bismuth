@@ -264,6 +264,7 @@ def build_index():
           <li>{I('check')}<div>REST API on port 5659 <span>— the same API this site and the explorer use</span></div></li>
         </ul>
         <div class='actions'>
+          <a class='btn btn-secondary btn-sm' href='https://github.com/hclivess/bismuth/releases/latest'>{I('download')}Windows, Linux, macOS</a>
           <a class='btn btn-secondary btn-sm' href='{S.GITHUB}/blob/main/doc/11-configuration.md'>{I('book')}Configuration reference</a>
           <a class='btn btn-quiet btn-sm' href='{S.GITHUB}'>Source on GitHub{I('ext')}</a>
         </div>

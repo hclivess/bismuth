@@ -78,8 +78,8 @@ def test_plain_txn_that_overflows_makes_the_next_one_fit(tmp_path):
 def test_open_sizes_the_map_from_the_data(tmp_path):
     s = _open(tmp_path)
     _fill(s, 60)
+    used = s.used_size()
     s.close()
-    used = os.path.getsize(tmp_path / "kv" / "data.mdb")
     s = _open(tmp_path)
     assert s.map_size() >= used * LmdbKVStore.MAP_HEADROOM
     s.close()
