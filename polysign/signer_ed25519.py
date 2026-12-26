@@ -105,12 +105,6 @@ class SignerED25519(Signer):
         # print("identifier", self.identifier().hex())
         self._address = self.address()
 
-    """
-    def identifier(self):
-        #Returns double hash of pubkey as per btc standards
-        return hashlib.new('ripemd160', sha256(bytes.fromhex(self._public_key)).digest()).digest()
-    """
-
     def address(self) -> str:
         """Returns properly serialized address from pubkey"""
         # No double hash for pubkey, nor for checksum

@@ -6,7 +6,15 @@ import json
 
 from abc import ABC, abstractmethod
 from enum import Enum
+from hashlib import sha256
 from typing import Union
+
+from Cryptodome.Hash import RIPEMD160
+
+
+def hash160(data: bytes) -> bytes:
+    """RIPEMD160(SHA256(data)), the address identifier. Not hashlib's: OpenSSL 3 without its legacy provider has none."""
+    return RIPEMD160.new(sha256(data).digest()).digest()
 
 
 class SignerType(Enum):

@@ -95,3 +95,11 @@ def test_polysign_lazy_ecdsa():
     signer = SignerFactory.from_seed(signer_type=SignerType.ECDSA)
     sig = signer.sign_buffer_for_bis(b"hello bismuth")
     assert sig  # a coincurve-backed ECDSA signature was produced via the lazily-loaded signer
+
+
+def test_hash160_needs_no_openssl_ripemd(monkeypatch):
+    """OpenSSL 3 without its legacy provider has no ripemd160; addresses must not depend on it."""
+    import hashlib
+    from polysign.signer import hash160
+    monkeypatch.setattr(hashlib, "new", None)
+    assert hash160(b"").hex() == "b472a266d0bd89c13706a4132ccfb16f7c3b9fcb"

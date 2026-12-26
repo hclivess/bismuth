@@ -73,6 +73,8 @@ addresses are not queryable there; 9 dormant addresses carry historical manual c
 
 - **Downloads for every system** ✅ — Windows x64, Linux x64 and macOS arm64 archives with everything a node needs, the
   `tokens_aliases` plugin included. Each has a `.sha256`.
+- **Same addresses on every system** ✅ — the node no longer takes RIPEMD-160 from OpenSSL. Where OpenSSL 3 ships without it
+  (Ubuntu 22.04, for example) a node could not check secp256k1 and multisig transactions.
 - **One signed message** 🕒 — from hf2 every signature scheme signs the transaction id, and a signature or key has one valid
   spelling. The legacy form depends on the Unicode tables of the Python that runs it, so nodes could disagree about a
   transaction. Until hf2 the mempool refuses the texts concerned. Third-party wallets have to sign the id from hf2 on.

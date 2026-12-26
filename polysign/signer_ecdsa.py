@@ -6,7 +6,6 @@ travel base64-encoded in the Bismuth network format. Backed by the optional
 ``coincurve`` native library, so this module is imported lazily by the factory.
 """
 
-import hashlib
 import random
 from base64 import b64decode, b64encode
 from hashlib import sha256
@@ -16,7 +15,7 @@ from typing import Union
 import base58
 from coincurve import PrivateKey, PublicKey, verify_signature
 from coincurve.utils import GROUP_ORDER_INT
-from polysign.signer import Signer, SignerType, SignerSubType
+from polysign.signer import Signer, SignerType, SignerSubType, hash160
 
 
 class SignerECDSA(Signer):
@@ -94,7 +93,7 @@ class SignerECDSA(Signer):
 
     def identifier(self):
         """Returns double hash of pubkey as per btc standards"""
-        return hashlib.new('ripemd160', sha256(bytes.fromhex(self._public_key)).digest()).digest()
+        return hash160(bytes.fromhex(self._public_key))
 
     def address(self):
         """Returns properly serialized address from pubkey as per btc standards"""
@@ -107,9 +106,9 @@ class SignerECDSA(Signer):
                               subtype: SignerSubType=SignerSubType.MAINNET_REGULAR) -> str:
         """Reconstruct an address from the public key"""
         if type(public_key) == str:
-            identifier = hashlib.new('ripemd160', sha256(bytes.fromhex(public_key)).digest()).digest()
+            identifier = hash160(bytes.fromhex(public_key))
         else:
-            identifier = hashlib.new('ripemd160', sha256(public_key).digest()).digest()
+            identifier = hash160(public_key)
         vh160 = cls.address_version_for_subtype(subtype) + identifier  # raw content
         checksum = sha256(sha256(vh160).digest()).digest()[:4]
         return base58.b58encode(vh160 + checksum).decode('utf-8')

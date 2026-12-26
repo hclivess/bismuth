@@ -27,7 +27,6 @@ check both ceilings so an over-long field fails loudly at build time instead of 
 truncated into an unverifiable spend.
 """
 
-import hashlib
 from base64 import b64decode, b64encode
 from hashlib import sha256
 from typing import List, Tuple, Union
@@ -36,7 +35,7 @@ import base58
 from coincurve import PublicKey, verify_signature
 
 from essentials import MAX_TX_PUBKEY_LEN, MAX_TX_SIGNATURE_LEN
-from polysign.signer import Signer, SignerType, SignerSubType
+from polysign.signer import Signer, SignerType, SignerSubType, hash160
 
 
 class SignerMultisig(Signer):
@@ -109,7 +108,7 @@ class SignerMultisig(Signer):
     @classmethod
     def redeem_to_address(cls, redeem: bytes,
                           subtype: SignerSubType = SignerSubType.MAINNET_MULTISIG) -> str:
-        h160 = hashlib.new('ripemd160', sha256(redeem).digest()).digest()
+        h160 = hash160(redeem)
         vh = cls.address_version_for_subtype(subtype) + h160
         chk = sha256(sha256(vh).digest()).digest()[:4]
         return base58.b58encode(vh + chk).decode('utf-8')
