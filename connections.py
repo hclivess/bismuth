@@ -59,6 +59,12 @@ def _remaining(deadline: float, timeout: float) -> float:
     return min(timeout, left)
 
 
+def _payload_deadline(size, timeout, max_seconds):
+    """When the payload must be complete. ``max_seconds``: what the caller can spend on it, however large it is."""
+    seconds = message_deadline(size, _receive_grace(timeout))
+    return time.monotonic() + (seconds if max_seconds is None else min(seconds, max_seconds))
+
+
 def _receive_grace(timeout: float) -> float:
     return max(2 * timeout, 10)
 
@@ -102,7 +108,7 @@ if "Linux" in platform.system():
     READ_FLAGS = select.POLLIN | select.POLLPRI
 
 
-    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT, max_len: int = MAX_PAYLOAD):
+    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT, max_len: int = MAX_PAYLOAD, max_seconds=None):
         """Receive JSON data with fixed-length header using poll (Linux)."""
         poller = select.poll()
         poller.register(sdef, READ_OR_ERROR)
@@ -151,7 +157,7 @@ if "Linux" in platform.system():
 
             # Grows with what arrives: the declared length alone must not cost us memory
             result = bytearray()
-            deadline = time.monotonic() + message_deadline(data_len, _receive_grace(timeout))
+            deadline = _payload_deadline(data_len, timeout, max_seconds)
 
             # Receive data in chunks
             while len(result) < data_len:
@@ -185,7 +191,7 @@ if "Linux" in platform.system():
                 pass
 
 else:
-    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT, max_len: int = MAX_PAYLOAD):
+    def receive(sdef, slen: int = SLEN, timeout: int = LTIMEOUT, max_len: int = MAX_PAYLOAD, max_seconds=None):
         """Receive JSON data with fixed-length header using select (non-Linux)."""
         try:
             sdef.setblocking(1)
@@ -224,7 +230,7 @@ else:
 
             # Grows with what arrives: the declared length alone must not cost us memory
             result = bytearray()
-            deadline = time.monotonic() + message_deadline(data_len, _receive_grace(timeout))
+            deadline = _payload_deadline(data_len, timeout, max_seconds)
 
             # Receive data in chunks
             while len(result) < data_len:

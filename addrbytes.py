@@ -41,7 +41,7 @@ def _tag_for_signer_name(name):
         return TAG_ED25519
     if name == "SignerMultisig":
         return TAG_MULTISIG
-    if name in ("SignerSECP256R1", "SignerMLDSA", "SignerMLDSA44", "SignerMLDSA65", "SignerMLDSA87"):
+    if name in ("SignerSECP256R1", "SignerMLDSA44", "SignerMLDSA65", "SignerMLDSA87"):
         return TAG_VERSIONED
     return None
 
@@ -75,7 +75,7 @@ def pack_addr(s):
         elif RE_ECDSA_ADDRESS.match(s):
             tag = TAG_ED25519 if len(s) > 50 else TAG_ECDSA
         else:
-            tag = _tag_for_signer_name(getattr(SignerFactory._versioned_signer(s), "__name__", ""))
+            tag = _tag_for_signer_name(SignerFactory.versioned_signer_name(s))
         if tag is not None:
             body = base58.b58decode(s)
             if base58.b58encode(body).decode() == s:  # canonical-encoding guard (preserves leading '1's)

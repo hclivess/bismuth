@@ -46,9 +46,8 @@ overflow and ring/aggregate DoS bounds.
   the 32-byte content txid, carries a 65-byte recoverable hex signature, **drops the `public_key` field**,
   and the signer is recovered via `ecrecover` and required to equal the sender address — low-s is enforced
   (rejected, never normalised), so the signature is non-malleable and the txid is stable. **RSA, ED25519,
-  ML-DSA and native MULTISIG keep legacy buffer + explicit-pubkey signing** post-fork (multisig verifies
-  N-of-M over the frozen buffer — it does **not** sign the txid); all of them still receive the
-  content-hash txid as their canonical id. (`test_hf2_recoverable`, `test_hf2_fork_transition`.)
+  ML-DSA, secp256r1 and native multisig** sign the same txid, and each accepts a signature and key in one spelling only.
+  (`test_hf2_recoverable`, `test_hf2_fork_transition`.)
 - **Consensus determinism.** All randomness is confined to signing; every verify path (single-sig,
   recoverable, multisig) is pure — no time, float, env, or order-dependent result. Canonical encodings make
   signer and verifier byte-identical.

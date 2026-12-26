@@ -54,7 +54,7 @@ def test_duplicate_not_double_counted(client):
     client.mine(2)
     ts = "%.2f" % (time.time() - 1)
     signed = essentials.sign_rsa(ts, client.address, client.address, 1.0, "", "",
-                                 client.key, client.public_key_b64encoded)
+                                 client.key, client.public_key_b64encoded, client._post_fork_next())
     tx = list(signed)
     client.command("mpinsert", [tx])
     client.command("mpinsert", [tx])  # duplicate submission
@@ -67,7 +67,7 @@ def test_bad_signature_rejected(client):
     client.mine(2)
     ts = "%.2f" % (time.time() - 1)
     signed = list(essentials.sign_rsa(ts, client.address, client.address, 1.0, "", "",
-                                      client.key, client.public_key_b64encoded))
+                                      client.key, client.public_key_b64encoded, client._post_fork_next()))
     sig = signed[4]
     signed[4] = ("B" if sig[0] != "B" else "C") + sig[1:]  # corrupt the signature
     client.command("mpinsert", [signed])

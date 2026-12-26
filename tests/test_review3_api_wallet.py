@@ -167,7 +167,7 @@ def test_testmempoolaccept_reports_a_full_pool(monkeypatch):
     live = mempool.Mempool(api_common._NullLog(), db_lock=threading.Lock(),
                            config=SimpleNamespace(mandatory_message={}, debug=False, version="mainnet"))
     monkeypatch.setattr(mempool, "MEMPOOL", live)
-    monkeypatch.setattr(mempool.Mempool, "size", lambda self: 0.7)      # MB: past the last fee tier
+    monkeypatch.setattr(mempool, "POOL_BYTES_PRE_FORK", 100)
     node = SimpleNamespace(fork_height=None, last_block=100)
     ledger = SimpleNamespace(tip=lambda: 100)
     tx = ["%.2f" % time.time()] + TX[1:]

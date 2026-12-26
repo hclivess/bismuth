@@ -80,7 +80,7 @@ def test_work_is_checked_before_the_signatures(store, monkeypatch):
         raise ValueError("no work")
     monkeypatch.setattr(mining_heavy3, "check_block", no_work)
     node = _node()
-    db = types.SimpleNamespace(store=store)
+    db = types.SimpleNamespace(store=store, last_block_timestamp=lambda: Decimal("1700000001.00"))
     new = ("1700000050.00",) + TX[1:]
     with pytest.raises(ValueError, match="no work"):
         digest.process_block_data(node, [[new, CB]], digest.BlockProcessor(node, db, "t"), db, "t")
@@ -90,9 +90,8 @@ def test_work_is_checked_before_the_signatures(store, monkeypatch):
 # ------------------------------------------------------------------------------------------- replay, fields
 def test_replay_of_a_pre_fork_payment_is_refused_after_the_fork(store):
     node = _node()
-    assert tx_replay.replay_horizon(node, store, FORK, CB[0]) == FORK - 1
-    late = "%.2f" % (1700000001 + tx_replay.LOOKBACK_SECONDS + 1)
-    assert tx_replay.replay_horizon(node, store, FORK + 50, late) is None      # too old to be accepted by now
+    assert [tx_replay.replay_horizon(node, FORK + n) for n in (-1, 0, tx_replay.REPLAY_BLOCKS - 1,
+                                                               tx_replay.REPLAY_BLOCKS)] == [None, FORK - 1, FORK - 1, None]
     proc = digest.BlockProcessor(node, types.SimpleNamespace(store=store), "t")
     replay = TX[:4] + ("b3RoZXI=",) + TX[5:]
     block = types.SimpleNamespace(block_height_new=FORK, tx_count=2, transaction_list_converted=[replay, CB])
@@ -107,7 +106,6 @@ def test_replay_of_a_pre_fork_payment_is_refused_after_the_fork(store):
 def unsigned(monkeypatch):
     """Field checks only: the signature checks pass."""
     monkeypatch.setattr(digest_tx.SignerFactory, "verify_tx_signature", lambda *a, **k: None)
-    monkeypatch.setattr(digest_tx.sigbytes, "is_canonical_wire_signature", lambda *a, **k: True)
 
 
 def _validate(tx, height, node):
@@ -126,7 +124,7 @@ def test_signed_zero_amount(unsigned):
 def test_address_ending_in_a_newline(unsigned):
     bad = TX[:2] + ("Bis1" + "a" * 33 + "\n",) + TX[3:]
     _validate(bad, 2, _node())
-    with pytest.raises(ValueError, match="newline"):
+    with pytest.raises(ValueError, match="Not a valid recipient"):
         _validate(bad, FORK, _node())
 
 

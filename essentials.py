@@ -22,9 +22,9 @@ import wallet_helpers
 # Max base64 lengths for a tx's signature / public-key fields (anti-DoS bounds applied at mempool admission
 # and tx parsing). Originally 684 / 1068 — sized for RSA (512-byte sig, PEM pubkey). Raised to fit the
 # largest post-quantum signer, ML-DSA-87 (doc/20): sig 4627 B -> ~6172 b64, pubkey 2592 B -> ~3456 b64.
-# NOT a malleability guard: the cap bounds size only. Signature uniqueness comes from the canonical-encoding
-# check (sigbytes.is_canonical_wire_signature — mempool at all heights, blocks post-fork) plus, post-fork,
-# the content-txid dedup. Post-fork an over-cap field is rejected; pre-fork blocks keep the frozen truncation.
+# NOT a malleability guard: the cap bounds size only. Post-fork signature uniqueness comes from the
+# canonical-encoding check in SignerFactory.verify_tx_signature plus the content-txid dedup.
+# Post-fork an over-cap field is rejected; pre-fork blocks keep the frozen truncation.
 MAX_TX_SIGNATURE_LEN = 8192
 MAX_TX_PUBKEY_LEN = 4096
 
@@ -70,8 +70,8 @@ For temp. code compatibility, dup code moved to polysign module
 
 
 @lru_cache(maxsize=1024)
-def address_validate(address: str) -> bool:
-    return SignerFactory.address_is_valid(address)
+def address_validate(address: str, post_fork: bool = False) -> bool:
+    return SignerFactory.address_is_valid(address, post_fork)
 
 
 @lru_cache(maxsize=1024)
@@ -275,19 +275,28 @@ def immature_coinbase(address, validate_height, store, maturity, app_log=None):
 
 
 FREE_OPERATION_BYTES = 30      # post-fork: `operation` bytes above the legacy field size are charged like openfield
+FREE_WITNESS_BYTES = 2048      # post-fork: so are signature + public key bytes above this (RSA-4096 has 1752)
+
+
+def witness_bytes(signature, public_key) -> int:
+    """Size of the signature and public-key fields as sent, for ``fee_calculate``."""
+    return len(str(signature).encode("utf-8", "surrogatepass")) + len(
+        str(public_key).encode("utf-8", "surrogatepass"))
 
 
 def fee_calculate(openfield: str, operation: str = '', block: int = 0,
-                  base_fee=None, fork_height=None) -> Decimal:
+                  base_fee=None, fork_height=None, witness: int = 0) -> Decimal:
     # base_fee: the post-fork DYNAMIC base fee (fee_dynamics); None -> the static BASE_FEE (pre-fork, and
     # any caller that doesn't supply it). ``block`` is the height the tx is mined INTO; with ``fork_height``
     # it selects the size charge. Consensus: pre-fork the openfield is charged per CHARACTER and `operation`
     # (capped at 30 chars there) is free. Post-fork both are uncapped, so both are charged, in UTF-8 BYTES:
-    # the whole openfield plus the operation bytes above FREE_OPERATION_BYTES.
+    # the whole openfield, the operation bytes above FREE_OPERATION_BYTES and the ``witness`` bytes
+    # (witness_bytes of the tx) above FREE_WITNESS_BYTES.
     base = BASE_FEE if base_fee is None else Decimal(base_fee)
     if fork.is_post_fork(fork_height, block):
-        size = len(openfield.encode("utf-8", "surrogatepass")) + max(
-            0, len(operation.encode("utf-8", "surrogatepass")) - FREE_OPERATION_BYTES)
+        size = (len(openfield.encode("utf-8", "surrogatepass"))
+                + max(0, len(operation.encode("utf-8", "surrogatepass")) - FREE_OPERATION_BYTES)
+                + max(0, witness - FREE_WITNESS_BYTES))
     else:
         size = len(openfield)
     fee = base + (Decimal(size) / DECIMAL_HUNDRED_THOUSAND)

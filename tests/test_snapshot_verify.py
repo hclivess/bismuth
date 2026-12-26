@@ -2,7 +2,7 @@
 
   * the download is bounded (declared size, actual bytes, disk, rate, sha256);
   * the blocks up to the checkpoint are exactly the committed history, columns the block hash omits included;
-  * the blocks above it are dropped and the derived indexes rebuilt;
+  * the ledger is built from those rows alone: nothing else in the peer's env, and no form of its own, gets in;
   * a refusal leaves nothing behind and an interrupted swap gives the old ledger back.
 
 Hermetic: python3 -m pytest tests/test_snapshot_verify.py
@@ -154,9 +154,8 @@ def test_snapshot_across_the_fork(tmp_path, serve):
 
 @pytest.mark.parametrize("what,why", [
     ("body", "committed"), ("money", "committed"), ("fee", "committed"), ("signature", "committed"),
-    ("tip", "not the checkpoint block"), ("difficulty", "difficulty 51"), ("hashes", "wrongly indexed"),
-    ("stray", "stray"), ("pubkey", "public-key index"), ("genesis", "committed"), ("missing", "block 7 is missing"),
-    ("format", "wrong fork's format")])
+    ("tip", "not the checkpoint block"), ("genesis", "committed"), ("missing", "block 7 is missing"),
+    ("schema", "schema 1"), ("format", "wrong fork's format")])
 def test_forged_history_is_refused(tmp_path, serve, what, why):
     def alter(h, rows):
         if h == 5 and what == "body":
@@ -176,16 +175,8 @@ def test_forged_history_is_refused(tmp_path, serve, what, why):
         src.store.write(lambda txn: txn.put(db, key, value))
     if what == "tip":
         checkpoint = checkpoint._replace(block_hash="00" * 28)
-    if what == "difficulty":
-        src.put_difficulties([(20, "51")])
-    if what == "hashes":
-        put(src.hashes, src._bh(src.block_hash(6)), kvstore.Codec.hkey(7))
-    if what == "stray":
-        put(src.hashes, src._bh("ab" * 28), kvstore.Codec.hkey(7))
-    if what == "pubkey":
-        with src.store.txn() as txn:
-            key = next(iter(txn.iterate(src.pk)))[0]
-        put(src.pk, key, kvstore.Codec.hkey(77))
+    if what == "schema":
+        put(src.meta, b"schema", b"1")
     if what == "genesis":
         rows = [list(ledger_genesis.rows()[0])]
         rows[0][3] = ALICE
@@ -197,6 +188,77 @@ def test_forged_history_is_refused(tmp_path, serve, what, why):
     node, dest = _node(ledger_checkpoint=checkpoint), str(tmp_path / "dst")
     assert sp.fetch_db_from_peers(node, [serve(src)], dest) is None
     assert not os.path.exists(dest) and why in _refused(node)
+
+
+def test_only_the_committed_rows_are_taken_and_in_canonical_form(tmp_path, serve):
+    """A peer's indexes, difficulties and storage forms (int or text) never reach the ledger built from it."""
+    def other_forms(h, rows):
+        if h % 2:
+            for r in rows:
+                r[1], r[4], r[8], r[9] = float(r[1]), float(r[4]), "%.8f" % float(r[8]), "%.8f" % float(r[9])
+    reference = _chain(str(tmp_path / "ref"), tip=20)
+    src = _chain(str(tmp_path / "src"), alter=other_forms)
+    checkpoint = _checkpoint(reference)
+    src.put_difficulties([(20, "51"), (19, "1")])
+    for bh, height in ((src.block_hash(6), 7), ("ab" * 28, 7)):
+        src.store.write(lambda txn: txn.put(src.hashes, src._bh(bh), kvstore.Codec.hkey(height)))
+    with src.store.txn() as txn:
+        key = next(iter(txn.iterate(src.pk)))[0]
+    src.store.write(lambda txn: txn.put(src.pk, key, kvstore.Codec.hkey(77)))
+    node, dest = _node(ledger_checkpoint=checkpoint), str(tmp_path / "dst")
+    assert sp.fetch_db_from_peers(node, [serve(src)], dest), node.logger.app_log.lines
+    copy = BlockStore(dest, map_size=SMALL)
+    try:
+        def dump(s, names):
+            with s.store.txn() as txn:
+                return {n: [(k, v) for k, v in txn.iterate(getattr(s, n))] for n in names}
+        names = ("hashes", "pk", "pkr", "sig", "addr", "bal", "txid", "pkref")
+        assert dump(copy, names) == dump(reference, names)
+        assert [copy.get_block(h) for h in range(1, 21)] == [reference.get_block(h) for h in range(1, 21)]
+        assert copy.difficulty(20) == reference.difficulty(20) and copy.difficulty(19) is None
+        assert lc.fold(copy, 1, 20).hex() == checkpoint.digest
+    finally:
+        copy.close()
+        reference.close()
+
+
+def test_an_interrupted_build_leaves_no_ledger_a_node_would_open(tmp_path):
+    src, dest = _chain(str(tmp_path / "src")), BlockStore(str(tmp_path / "dst"), map_size=SMALL)
+
+    def cut():
+        for i, block in enumerate(sp.committed_blocks(src, _checkpoint(src))):
+            if i == 15:
+                raise RuntimeError("killed")
+            yield block
+    try:
+        with pytest.raises(RuntimeError):
+            dest.import_chain(cut(), 50, {}, batch=5)
+        assert dest.tip() == 15 and dest.schema() != block_store.SCHEMA
+        with pytest.raises(ValueError, match="empty"):
+            dest.import_chain(cut(), 50, {})
+    finally:
+        dest.close()
+        src.close()
+
+
+def test_a_stopping_node_gives_the_snapshot_up(tmp_path, serve, boot, monkeypatch):
+    src = _chain(str(tmp_path / "src"))
+    node, dest = _node(ledger_checkpoint=_checkpoint(src)), str(tmp_path / "dst")
+    peer = serve(src)
+    isolated = sp._isolated
+
+    def stop_first(*a, **k):
+        node.IS_STOPPING = True
+        return isolated(*a, **k)
+    monkeypatch.setattr(sp, "_isolated", stop_first)
+    for d in (dest, dest + ".peer"):                          # and what a killed attempt left goes
+        os.mkdir(d)
+        open(os.path.join(d, "data.mdb"), "w").write("old")
+    assert sp.fetch_db_from_peers(node, [peer], dest) is None
+    assert not os.path.exists(dest) and not os.path.exists(dest + ".peer") and not _refused(node)
+    node = boot(ledger_checkpoint=lc.Checkpoint(20, "00" * 28, "50", "00" * 32), IS_STOPPING=True)
+    with pytest.raises(SystemExit):
+        node_init.open_ledger(node)
 
 
 def test_a_refused_source_does_not_stop_the_next(tmp_path, serve, monkeypatch):
@@ -217,9 +279,13 @@ def test_only_snapshots_that_reach_the_checkpoint_are_fetched(tmp_path, serve, m
     assert sp.fetch_db_from_peers(_node(), [peer], dest) is None            # a network without a checkpoint
 
 
+def _die(progress):
+    os._exit(9)
+
+
 def test_a_malformed_env_cannot_kill_the_node(tmp_path):
-    with pytest.raises(sp.SnapshotRefused, match="died"):
-        sp._isolated(os._exit, 9)
+    with pytest.raises(sp.SnapshotRefused, match="died .exit code 9"):
+        sp._isolated(_die)
     src = _chain(str(tmp_path / "src"), tip=300)
     dest = tmp_path / "dst"
     dest.mkdir()
@@ -229,7 +295,7 @@ def test_a_malformed_env_cannot_kill_the_node(tmp_path):
     src.close()
     os.truncate(dest / "data.mdb", os.path.getsize(dest / "data.mdb") // 2)
     with pytest.raises(sp.SnapshotRefused, match="truncated"):
-        sp._prove_and_rebuild(_node(), str(dest), checkpoint)
+        sp._isolated(sp.build, str(dest), str(tmp_path / "new"), checkpoint, {}, False)
 
 
 class _Body:
@@ -317,6 +383,15 @@ def test_boot_replaces_a_ledger_without_the_committed_history(tmp_path, serve, b
     assert node.fork_height == 10 and fork.load_locked_height(node.ledger_path, "hf2") == 10
     assert fork.load_lockin_height(node.ledger_path, "hf2") is None
     assert os.listdir(os.path.dirname(node.ledger.path)).count("blockstore-ledger.db.old") == 0
+
+
+def test_a_bootstrap_keeps_the_operators_fork_pin(tmp_path, serve, boot, monkeypatch):
+    src = _chain(str(tmp_path / "src"))
+    host, port = serve(src)
+    node = boot(ledger_checkpoint=_checkpoint(src), bootstrap_p2p_peers=[f"{host}:{port}"])
+    monkeypatch.setenv("BISMUTH_HF2_FORK_HEIGHT", "5000")
+    node_init.open_ledger(node)
+    assert node.fork_height == 5000 == fork.load_locked_height(node.ledger_path, "hf2")
 
 
 def test_boot_keeps_a_ledger_that_holds_the_checkpoint(tmp_path, boot, monkeypatch):

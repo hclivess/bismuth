@@ -25,8 +25,8 @@ cryptography
 # / readfp, both removed in 3.12). On 3.12 install from source with setup.py's versioneer.get_version()
 # /get_cmdclass() calls replaced by a literal (e.g. "1.5"); older Pythons pip-install it directly.
 ed25519
-# OPTIONAL (post-quantum, doc/20): pure-Python ML-DSA-65 for polysign/signer_mldsa.py; lazy-imported,
-# inert until a `pq` fork activates the PQ signature type.
+# REQUIRED from hf2 on: ML-DSA signatures (polysign/signer_mldsa.py). A node refuses to start when it cannot
+# load every signature scheme.
 dilithium-py
 # REQUIRED: the ledger is ONE LMDB environment (block_store.py) and every store goes through kvstore.py.
 lmdb

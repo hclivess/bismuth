@@ -81,7 +81,7 @@ A Bismuth tx is the tuple the node validates (`rest_api.py` write body fields):
 `token:transfer` / `alias=` style operation with its data.
 
 **Signing** reuses the node's existing scheme (whatever `mempool.merge` checks today): the wallet builds the
-canonical tuple, signs the digest with the account key, attaches `signature`+`public_key`, and POSTs to
+canonical tuple, signs it with the account key (the content txid from hf2 on, `signature_buffer` before it, decided by `/api/fork`), attaches `signature`+`public_key`, and POSTs to
 `rest_api_write`'s `POST /api/transaction`. That endpoint runs the **same** signature/balance/dup/format
 validation as the socket `mpinsert` — a new transport, **not** a new rule (`rest_api.py` header). The wallet
 lets the user pick/recall a node URL; reads (balance, mempool, height) also go

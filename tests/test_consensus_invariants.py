@@ -13,6 +13,8 @@ is not safe to ship. Run with: python3 -m pytest tests/test_consensus_invariants
 """
 import time
 
+import pytest
+
 import essentials
 
 # valid 56-hex Bismuth addresses we do NOT control (a recipient and an unrelated third party)
@@ -25,7 +27,7 @@ def _sign(client, sender, recipient, amount, operation="", data=""):
     """Build + sign a tx (RSA, in-tree polysign) WITHOUT submitting. `sender` may be spoofed."""
     ts = "%.2f" % (time.time() - 1)
     signed = essentials.sign_rsa(ts, sender, recipient, amount, operation, data,
-                                 client.key, client.public_key_b64encoded)
+                                 client.key, client.public_key_b64encoded, client._post_fork_next())
     assert signed, "local signing failed"
     return list(signed)  # [ts, address, recipient, amount, signature, public_key, operation, openfield]
 
@@ -62,7 +64,14 @@ def test_no_overspend(client):
 
 def test_no_negative_amount(client):
     before = client.balance(RECIP)
-    _submit(client, _sign(client, client.address, RECIP, -25.0))
+    tx = _sign(client, client.address, RECIP, 25.0)
+    if client._post_fork_next():                     # no txid, hence no signature, exists for a negative amount
+        with pytest.raises(AssertionError):
+            _sign(client, client.address, RECIP, -25.0)
+        tx[3] = "-25.00000000"
+    else:
+        tx = _sign(client, client.address, RECIP, -25.0)
+    _submit(client, tx)
     assert abs(_credited(client, RECIP, before)) < TOL, "recipient credited by a negative-amount tx"
 
 

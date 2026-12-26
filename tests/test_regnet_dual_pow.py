@@ -47,7 +47,7 @@ def test_blake2b_and_sha224_differ_so_always_sha224_is_wrong_post_fork():
 
 def test_new_pow_gate_is_height_vs_fork_height():
     # mirror the gate generator/miner/verifier compute: new_pow = fork_height is not None and h >= it
-    # (the PoW swap rides the single hf2 fork, so this is the SAME height that gates LWMA/VM/fees)
+    # (the PoW swap rides the single hf2 fork, so this is the SAME height that gates difficulty and fees)
     def gate(fork_height, next_h):
         return fork_height is not None and next_h >= fork_height
     assert gate(None, 10) is False                     # never, while unlocked

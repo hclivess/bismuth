@@ -16,9 +16,37 @@ validates blocks, maintains the ledger, talks to peers, mines, and serves wallet
 
 ## Quickstart
 
-Requires **Python 3.8+** (developed/tested on 3.12).
+### Download (Windows, Linux, macOS)
 
-### One-command install (Debian/Ubuntu) — recommended
+No Python needed. Get the archive for your system from the
+[latest release](https://github.com/hclivess/bismuth/releases/latest):
+
+| System | File |
+|---|---|
+| Windows x64 | `bismuth-node-<version>-windows-x64.zip` |
+| Linux x64 | `bismuth-node-<version>-linux-x64.tar.gz` |
+| macOS arm64 | `bismuth-node-<version>-macos-arm64.tar.gz` |
+
+Unpack it and run `bismuth-node` (`bismuth-node.exe` on Windows). Everything the node writes — `config.toml`,
+`wallet.der`, the ledger in `static/` — stays in that folder. If you start it from a folder that already has a
+`config.toml`, it uses that folder instead. The first start computes a 1 GiB PoW file and then downloads the ledger from
+a peer. Stop the node with `Ctrl+C`. To upgrade, stop it and unpack the new version over the old folder; back up
+`wallet.der` first.
+
+Every archive has a `.sha256` next to it: `sha256sum -c <file>.sha256` on Linux, `shasum -a 256 -c <file>.sha256` on macOS.
+
+**Windows says the app is not safe.** The Windows build is not signed, so SmartScreen does not know its publisher.
+Compare the output of `Get-FileHash <file>.zip` with the `.sha256`, run `Unblock-File <file>.zip` before you unpack it, or
+choose *More info* → *Run anyway*. If an antivirus removes the program, report the false positive to its vendor
+([Microsoft](https://www.microsoft.com/wdsi/filesubmission)).
+
+**macOS refuses to open it.** The build is not notarized. Run `xattr -dr com.apple.quarantine <folder>` once.
+
+### From source
+
+Requires **Python 3.10+** (developed/tested on 3.12; the release builds use 3.11).
+
+### One-command install (Debian/Ubuntu)
 
 ```bash
 git clone https://github.com/hclivess/bismuth.git && cd bismuth
@@ -78,7 +106,7 @@ regnet `config_custom.toml` is present.
 suite spins one up automatically:
 
 ```bash
-# run the full test suite (launches a throwaway regnet node, ~90 tests)
+# run the full test suite (launches a throwaway regnet node)
 python3 -m pytest
 
 # or run a regnet node yourself (REST API on :3031, socket on :3030)
@@ -94,8 +122,8 @@ Configuration lives in `config.toml` (template: `config.toml.example`; see
 
 ## REST API
 
-A modern, read-only HTTP API runs alongside the legacy socket protocol (opt in with `rest_api=True`;
-default port `5659`, regnet `3031`). It is self-describing — `GET /api` (or the bare root `/`) lists
+A modern, read-only HTTP API runs alongside the legacy socket protocol (on by default,
+`rest_api = false` turns it off; port `5659`, regnet `3031`). It is self-describing — `GET /api` (or the bare root `/`) lists
 every method:
 
 | Endpoint | Purpose |
@@ -168,8 +196,8 @@ Detailed plan: [`doc/17-roadmap.md`](doc/17-roadmap.md). Database deep-dive: [`d
   gzip/br-compressed block fetch client (`rest_client.py`); `mainnet0023` capability signal.
 
 - **The `hf2` hard fork, built and signal-gated** ([`doc/18`](doc/18-hardfork-hf2.md)) — binary/integer
-  serialization, content-hash BLAKE2b txid (secp256k1 single-sig signs it), coinbase compaction,
-  coinbase maturity, LWMA difficulty and the blake2b Heavy3 PoW; activates when miners signal `hf2`.
+  serialization, content-hash BLAKE2b txid (every scheme signs it), coinbase compaction,
+  coinbase maturity, a new difficulty retarget and the blake2b Heavy3 PoW; activates when miners signal `hf2`.
 - **REST sync** — `api_sync` reconstructs a peer's chain over the HTTP API alone (default off until
   mainnet peers serve REST).
 
@@ -177,6 +205,29 @@ Detailed plan: [`doc/17-roadmap.md`](doc/17-roadmap.md). Database deep-dive: [`d
 - **GPU-miner blake2b host path** — the operational gate before hf2 is signalled on mainnet.
 - **Deprecate the blocking socket protocol** in favour of the HTTP API for node-to-node traffic.
 - **Repository reorganization** — group modules, retire dead files.
+
+---
+
+## Building the release archives
+
+```bash
+pip3 install -r requirements-node.txt pyinstaller
+python3 build.py                                     # dist/bismuth-node-<version>-<os>-<arch>.*
+python3 tests/packaged_smoke.py dist/bismuth-node-*.tar.gz
+```
+
+Pushing a tag builds and tests all three systems and attaches the archives to the release
+(`.github/workflows/release.yml`).
+
+## Changes in 4.7.0.4
+
+- Downloads for Windows, Linux and macOS, with the token plugin included.
+- From hf2 every signature scheme signs the transaction id. Third-party wallets need this change before hf2.
+- The post-hf2 difficulty rule is steadier and cannot be moved with false timestamps.
+- A full mempool keeps the transactions that pay most per byte.
+- The token index builds in the background.
+
+All changes: [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ---
 

@@ -108,9 +108,8 @@ class BlockProcessor:
         if post_fork and len(set(txid_list)) != len(txid_list):
             raise ValueError("There are duplicate transactions in this block (txid), rejected")
 
-        # Pre-fork rows have no txid entry: for the first hours after the fork they are matched by content.
-        replay_tip = tx_replay.replay_horizon(node, store, block_instance.block_height_new,
-                                              block_instance.transaction_list_converted[-1][0])
+        # Pre-fork rows have no txid entry: for the first days after the fork they are matched by content.
+        replay_tip = tx_replay.replay_horizon(node, block_instance.block_height_new)
         if replay_tip is not None:
             tx_replay.check_block(store, block_instance.transaction_list_converted[:-1], replay_tip)
 
@@ -165,11 +164,12 @@ class BlockProcessor:
 
         return max(reward, 0.5)
 
-    def tx_fee(self, height: int, openfield: str, operation: str) -> Decimal:
+    def tx_fee(self, height: int, openfield: str, operation: str, signature: str, public_key: str) -> Decimal:
         """The fee of a transaction in block ``height``."""
         return essentials.fee_calculate(openfield, operation, block=height,
                                         base_fee=getattr(self.node, "base_fee", None),
-                                        fork_height=getattr(self.node, "fork_height", None))
+                                        fork_height=getattr(self.node, "fork_height", None),
+                                        witness=essentials.witness_bytes(signature, public_key))
 
     def process_transaction_balances(self, block: list, block_instance: Block, miner_tx: MinerTransaction) -> List[
         Decimal]:
@@ -235,7 +235,8 @@ class BlockProcessor:
             else:
                 # Regular transaction
                 reward = 0
-                fee = self.tx_fee(block_instance.block_height_new, db_openfield, db_operation)
+                fee = self.tx_fee(block_instance.block_height_new, db_openfield, db_operation, db_signature,
+                                  db_public_key_b64encoded)
                 fees_block.append(quantize_eight(fee))
 
                 # Validate balance
@@ -273,7 +274,7 @@ class BlockProcessor:
             debit = quantize_eight(debit + Decimal(x[3]))
             # Exclude mining tx from fees (post-fork by position; pre-fork the legacy value comparison)
             if (i != last) if post_fork else (x != block[-1]):
-                fee = self.tx_fee(height, x[7], x[6])
+                fee = self.tx_fee(height, x[7], x[6], x[4], x[5])
                 fees = quantize_eight(fees + Decimal(fee))
             totals[address] = (debit, fees)
         return totals
@@ -431,32 +432,28 @@ def digest_block(node, data, sdef, peer_ip, db_handler, base_hash=None):
     # Acquire database lock
     if node.db_lock.acquire(blocking=False):
         node.logger.app_log.warning("Database lock acquired")
-        if base_hash is not None and node.last_block_hash != base_hash:
-            node.db_lock.release()
-            node.logger.app_log.warning(f"Chain: Our tip moved while {peer_ip} was sending blocks, dropping them")
-            node.plugin_manager.execute_action_hook('digestblock', {'failed': "skipped", 'ip': peer_ip})
-            return None
-
-        # Wait for mempool to unlock
-        while mp.MEMPOOL.lock.locked():
-            time.sleep(0.1)
-            node.logger.app_log.info(f"Chain: Waiting for mempool to unlock {peer_ip}")
-
-        node.logger.app_log.warning(f"Chain: Digesting started from {peer_ip}")
-        started = time.time()
-
-        # Log block size
-        block_size = Decimal(sys.getsizeof(str(data))) / Decimal(1000000)
-        node.logger.app_log.warning(f"Chain: Block size: {block_size} MB")
-
+        started, before, skipped = time.time(), node.last_block, False
         try:
+            if base_hash is not None and node.last_block_hash != base_hash:
+                skipped = True
+                node.logger.app_log.warning(f"Chain: Our tip moved while {peer_ip} was sending blocks, dropping them")
+                return None
+
+            # Wait for mempool to unlock
+            while mp.MEMPOOL.lock.locked():
+                time.sleep(0.1)
+                node.logger.app_log.info(f"Chain: Waiting for mempool to unlock {peer_ip}")
+
+            node.logger.app_log.warning(f"Chain: Digesting {len(data)} block(s) from {peer_ip}")
+
             # Process all blocks in the data
             processor = BlockProcessor(node, db_handler, peer_ip)
             last_block_hash = process_block_data(node, data, processor, db_handler, peer_ip)
 
             # "validate the height is real" (Bitcoin-style): the peer backed its claim with PoW-valid
-            # block(s) — reward its reputation.
-            node.peers.reward(peer_ip)
+            # block(s) — reward its reputation. Serving nothing backs nothing.
+            if node.last_block > before:
+                node.peers.reward(peer_ip)
             checkpoint_set(node)
             return last_block_hash
 
@@ -476,7 +473,7 @@ def digest_block(node, data, sdef, peer_ip, db_handler, base_hash=None):
             handle_processing_error(node, db_handler, sdef, peer_ip, e, benign)
 
         finally:
-            cleanup_after_processing(node, db_handler, peer_ip, started)
+            cleanup_after_processing(node, peer_ip, started, skipped)
 
     else:
         node.logger.app_log.warning(f"Chain: Skipping processing from {peer_ip}, someone delivered data faster")
@@ -523,9 +520,7 @@ def update_fork_height(node, db_handler) -> None:
         node._fork_caught_up = False
 
     rd = fork_mod.db_fork_signal_reader(db_handler)
-    w = getattr(node, "fork_window", fork_mod.FORK2_WINDOW)
-    b = getattr(node, "fork_boundary", fork_mod.FORK2_BOUNDARY)
-    u = getattr(node, "fork_bury", fork_mod.FORK2_BURY)
+    w, b, u = fork_mod.activation_params(node)
     lock_in = None
     state = getattr(node, "_fork_scan_state", _UNSET)
     if state is _UNSET:
@@ -591,6 +586,7 @@ def process_block_data(node, data, processor, db_handler, peer_ip) -> str:
         # Keep the mempool's fork view in sync so it admits post-fork-signed txs and rejects pre-fork-signed
         # ones aimed at a post-fork block. The digester stays the authority.
         sync_mempool_fork_view(node, db_handler)
+        node.last_block_timestamp = db_handler.last_block_timestamp()
 
         # Create block instance
         block_instance = Block(node)
@@ -781,16 +777,18 @@ def handle_processing_error(node, db_handler, sdef, peer_ip, error, benign=False
     raise ValueError("Chain: digestion aborted")
 
 
-def cleanup_after_processing(node, db_handler, peer_ip, started=None):
+def cleanup_after_processing(node, peer_ip, started, skipped=False):
     """Clean up after block processing."""
     node.hdd_block = node.last_block
     node.hdd_hash = node.last_block_hash
     node.db_lock.release()
     node.logger.app_log.warning("Database lock released")
 
+    if skipped:
+        node.plugin_manager.execute_action_hook('digestblock', {'failed': "skipped", 'ip': peer_ip})
+        return
     # Execute cleanup hook (deltat = wall time of this digest call)
-    delta_t = time.time() - float(started) if started is not None else 0.0
-
+    delta_t = time.time() - started
     node.plugin_manager.execute_action_hook('digestblock', {
         'failed': '',
         'ip': peer_ip,

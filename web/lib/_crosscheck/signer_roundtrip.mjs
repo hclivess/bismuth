@@ -48,7 +48,12 @@ const built = tx.buildTx(signer, recipient, 0, "", "crosscheck", { timestamp: 17
 const awkward = "a\\b'c\"d \n\r\t\x00\x7f\x85\xa0\xad\u2028\u200b\u3000\ue000\u{e0001} \u017elu\u0165 \u{1f600}";
 const text = tx.buildTx(signer, recipient, "1.5", "it's", awkward, { timestamp: 1700000001.0 });
 
-writeFileSync(join(__dirname, "signed_tx.json"), JSON.stringify({ tx: built.tx, more: [text.tx] }, null, 1));
+// The same for a block at/after hf2 (the content txid is signed), plus a field of more than one blake2b block.
+const postFork = [["0", "", ""], ["1.5", "it's", awkward], ["123.00000001", "o".repeat(200), "\u017e".repeat(500)]]
+  .map(([amount, op, data]) => tx.buildTx(signer, recipient, amount, op, data, { timestamp: 1700000002.5, postFork: true }));
+
+writeFileSync(join(__dirname, "signed_tx.json"), JSON.stringify(
+  { tx: built.tx, more: [text.tx], post_fork: postFork.map((b) => b.tx), txids: postFork.map((b) => b.txid) }, null, 1));
 console.log("JS signer built + wrote signed_tx.json");
 console.log("  address     :", address);
 console.log("  operation   :", built.tx[6]);

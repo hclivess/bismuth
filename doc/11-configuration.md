@@ -112,7 +112,7 @@ always in memory, and tokens/aliases are always indexed by the `tokens_aliases` 
 | `rollback_depth` | int | legacy fixed rollback anchor (superseded by `rollback_consensus`) |
 | `ledger_integer_amounts` | bool | store amounts as integer atomic units (`amounts.py`); default off on mainnet |
 | `fork_signal` | bool | emit the `hf2` coinbase signal when generating blocks (upgraded miners) — asserts readiness for the WHOLE bundle, including the blake2b Heavy3 (doc/18-D) |
-| `fork_window` / `fork_boundary` / `fork_bury` | int | hf2 activation parameters (signal window, round boundary, burial margin) — `/api/fork` reports status |
+| `fork_window` / `fork_boundary` / `fork_bury` | int | hf2 activation parameters (signal window, round boundary, burial margin), honoured on regnet and testnet only; on mainnet they are constants — `/api/fork` reports status |
 | `mine` | bool | run the built-in solo miner (`miner.py`): real Heavy3, embeds mempool txs, writes the hf2 coinbase (doc/21) |
 | `rest_api` / `rest_api_port` | bool/int | the read-only REST API (doc/15) and its port; **on by default** (port 5659) — set `rest_api = false` to disable |
 | `snapshot_serve` | bool | expose `/api/snapshot[/info]`, generated **on demand, DB-direct** from the live LMDB ledger (doc/43); **on by default** |

@@ -28,8 +28,33 @@ def rollback(node, db_handler, block_height):
     node.logger.app_log.warning(f"Status: Rolling back below: {block_height}")
     removed = db_handler.rollback_under(block_height)
     _rollback_plugin_stores(node, db_handler, block_height)
+    _revalidate_mempool(node, db_handler)
     node.logger.app_log.warning(f"Status: Chain rolled back below {block_height} and will be resynchronized")
     return removed
+
+
+def _revalidate_mempool(node, db_handler):
+    """Judge the pooled txs against the chain a finished rollback left: a tx paid for by a removed block is not
+    affordable any more, and one such tx makes every block template that carries it invalid."""
+    if mp.MEMPOOL is None:
+        return
+    try:
+        mp.MEMPOOL.revalidate(ledger=db_handler)
+    except Exception as e:
+        node.logger.app_log.warning(f"Mempool: revalidation after a rollback failed: {type(e).__name__}: {e}")
+
+
+def _merge_removed(node, db_handler, rows, peer_ip):
+    """Put the non-coinbase txs of rolled-back ``rows`` back into the mempool; its merge drops the ones the chain
+    still contains. Returns how many were offered."""
+    txs = [r for r in rows or [] if r[9] == 0]
+    for tx in txs:
+        try:
+            node.logger.app_log.info(mp.MEMPOOL.merge((tx[1], tx[2], tx[3], tx[4], tx[5], tx[6], tx[10], tx[11]),
+                                                      peer_ip, db_handler, False, revert=True))
+        except Exception as e:
+            node.logger.app_log.warning(f"Error during moving tx back to mempool: {e}")
+    return len(txs)
 
 
 def blocknf(node, block_hash_delete, peer_ip, db_handler, hyperblocks=False, peer_height=None, peer_port=None):
@@ -209,7 +234,7 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
         if not node.db_lock.acquire(blocking=False):
             return _skip("other ledger operation in progress", fr.UNKNOWN, tip, tip_hash)
         log.warning("Database lock acquired")
-        backup_data, adopted, new_tip, failure = None, False, tip, None
+        backup_data, theirs_removed, adopted, new_tip, failure = None, [], False, tip, None
         try:
             # the measurement ran without db_lock: if another thread digested in the meantime, the measured tip
             # is stale and rolling back to the ancestor could discard blocks the held branch never beat
@@ -223,8 +248,7 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
                              tip_hash)
             log.warning(f"Fork resolution ({peer_ip}): REORG — rolling back {tip - ancestor} block(s) to the measured "
                         f"ancestor {ancestor} to adopt a held branch of {len(held)} block(s) reaching {their_tip}")
-            backup_data = db_handler.backup_higher(ancestor + 1)
-            _roll_to_locked(node, db_handler, ancestor)
+            backup_data = _roll_to_locked(node, db_handler, ancestor)
             fr.invalidate(node)                  # the tip every cached verdict described no longer exists
             failure = _apply_blocks_locked(node, db_handler, held, src_ip)
             new_tip = int(node.last_block)
@@ -234,12 +258,13 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
                 log.warning(f"Fork resolution ({peer_ip}): peer's branch validated only to {new_tip} (< our {tip}) — "
                             f"restoring our own branch from the backup")
                 if int(node.last_block) > ancestor:
-                    _roll_to_locked(node, db_handler, ancestor)
+                    theirs_removed = _roll_to_locked(node, db_handler, ancestor)
                 fr.invalidate(node)
                 _apply_blocks_locked(node, db_handler, fr.blocks_from_rows(backup_data), "127.0.0.1")
                 if int(node.last_block) < tip:
                     log.warning(f"Fork resolution ({peer_ip}): our branch restored only to {node.last_block} of {tip}; "
                                 f"the rest will re-sync from peers")
+            _revalidate_mempool(node, db_handler)
         finally:
             node.db_lock.release()
             log.warning("Database lock released")
@@ -249,6 +274,7 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
                         f"(ancestor {ancestor}, {new_tip - ancestor} block(s) applied)")
             _return_txs_to_mempool(node, db_handler, backup_data, peer_ip, my_time, tip_hash, "")
             return {"rolled": True, "state": fr.REORG, "reason": f"adopted longer branch from {ancestor}"}
+        _merge_removed(node, db_handler, theirs_removed, src_ip)     # applying their blocks took these from the pool
         if int(node.last_block) < tip:           # not all of our branch came back: its transactions must not be lost
             _return_txs_to_mempool(node, db_handler, backup_data, peer_ip, my_time, tip_hash, "")
         fr._cache_put(node, (tip_hash, peer_ip), fr.UNKNOWN)
@@ -273,15 +299,16 @@ def _blocknf_measured(node, block_hash_delete, peer_ip, db_handler, hyperblocks=
 
 
 def _roll_to_locked(node, db_handler, ancestor):
-    """Ledger + plugin stores + node tip variables -> ``ancestor`` (caller holds node.db_lock and has already
-    taken its backup). Mirrors the legacy blocknf mutation, for N blocks at once."""
-    db_handler.rollback_under(ancestor + 1)
+    """Ledger + plugin stores + node tip variables -> ``ancestor`` (caller holds node.db_lock). Returns the
+    removed rows."""
+    removed = db_handler.rollback_under(ancestor + 1)
     _rollback_plugin_stores(node, db_handler, ancestor + 1)
     node.last_block_timestamp = db_handler.last_block_timestamp()
     node.last_block_hash = db_handler.last_block_hash()
     node.last_block = ancestor
     node.hdd_hash = node.last_block_hash
     node.hdd_block = ancestor
+    return removed
 
 
 def _apply_blocks_locked(node, db_handler, blocks, peer_ip):
@@ -290,12 +317,14 @@ def _apply_blocks_locked(node, db_handler, blocks, peer_ip):
     digest.digest_block minus its own lock handling. Never raises: a rejected block leaves the chain at the
     last valid height (handle_processing_error) and the caller reads node.last_block. Returns the error, if any."""
     import digest
+    before = node.last_block
     while mp.MEMPOOL is not None and mp.MEMPOOL.lock.locked():
         time.sleep(0.1)
     try:
         processor = digest.BlockProcessor(node, db_handler, peer_ip)
         digest.process_block_data(node, blocks, processor, db_handler, peer_ip)
-        node.peers.reward(peer_ip)
+        if node.last_block > before:
+            node.peers.reward(peer_ip)
         essentials.checkpoint_set(node)
         return None
     except Exception as e:
@@ -313,18 +342,11 @@ def _return_txs_to_mempool(node, db_handler, backup_data, peer_ip, my_time, old_
     """After an adopted reorg: put the rolled-back non-coinbase txs back into the mempool (the mempool's
     merge de-duplicates against the ledger, so txs the new branch also contains are dropped) and fire the
     'rollback' hook — the same bookkeeping the legacy path did."""
-    nb_tx, miner, height = 0, "", None
+    miner, height = "", None
     try:
+        nb_tx = _merge_removed(node, db_handler, backup_data, peer_ip)
         for tx in backup_data or []:
-            if tx[9] == 0:
-                try:
-                    nb_tx += 1
-                    node.logger.app_log.info(
-                        mp.MEMPOOL.merge((tx[1], tx[2], tx[3], tx[4], tx[5], tx[6], tx[10], tx[11]),
-                                         peer_ip, db_handler, False, revert=True))
-                except Exception as e:
-                    node.logger.app_log.warning(f"Error during moving tx back to mempool: {e}")
-            else:
+            if tx[9] != 0:
                 miner, height = tx[3], tx[0]
         node.plugin_manager.execute_action_hook('rollback', {"timestamp": my_time, "height": height, "ip": peer_ip,
                                                              "miner": miner, "hash": old_hash, "tx_count": nb_tx,
@@ -383,8 +405,9 @@ def _blocknf_legacy(node, block_hash_delete, peer_ip, db_handler, hyperblocks=Fa
             else:
                 node.logger.app_log.warning(f"Node {peer_ip} didn't find block {db_block_height}({db_block_hash})")
                 # ledger + every index in one transaction, then the plugin stores
-                backup_data = db_handler.backup_higher(db_block_height)
+                backup_data = db_handler.rollback_under(db_block_height)
                 _rollback_plugin_stores(node, db_handler, db_block_height)
+                _revalidate_mempool(node, db_handler)
 
                 node.last_block_timestamp = db_handler.last_block_timestamp()
                 node.last_block_hash = db_handler.last_block_hash()
@@ -512,9 +535,8 @@ def bootstrap(node):
             return False
         # The sidecar describes the ledger being replaced. It goes first, so a kill in between cannot leave it.
         fork.clear_locked_height(node.ledger_path, "hf2")
-        node.fork_height = checkpoint.fork_height
-        if checkpoint.fork_height is not None:
-            fork.save_locked_height(node.ledger_path, "hf2", checkpoint.fork_height)
+        node.fork_height = checkpoint.fork_height if checkpoint.fork_height is not None else fork.operator_pin(node)
+        fork.save_locked_height(node.ledger_path, "hf2", node.fork_height)
         _swap_in_ledger(got, dest)
         log.warning(f"Status: installed the ledger history up to block {checkpoint.height}; the rest syncs from peers")
         return True
@@ -544,7 +566,7 @@ DIFF_DIVERGENCE_ABS_THRESHOLD = 0.5    # diff-units: |local - median| floor that
 DIFF_DIVERGENCE_REL_THRESHOLD = 0.02   # 2% relative: whichever (abs/rel) is LARGER is the threshold
 DIFF_DIVERGENCE_HEIGHT_TOL = 1         # peer block_height must be within ±this of node.last_block
 DIFF_DIVERGENCE_AGREE_FRAC = 0.75      # >=75% of samples must agree among themselves (within thr/2)
-DIFF_DIVERGENCE_FORK_WINDOW = 1440     # skip ±this many blocks around node.fork_height (LWMA transition)
+DIFF_DIVERGENCE_FORK_WINDOW = 1440     # skip ±this many blocks around node.fork_height (retarget transition)
 
 # Heal guards (doc/35 §Guarded self-heal). Per-ledger sidecar, NOT in the db.
 DIFF_HEAL_COOLDOWN_S = 3600            # >=1h between heals (one full resync+stabilize window)

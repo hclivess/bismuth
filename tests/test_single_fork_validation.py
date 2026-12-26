@@ -1,6 +1,6 @@
 """
 ONE fork encompasses everything (the 2026-06-12 unification): hf2 is the only signalled fork, and its
-single activation height flips the whole bundle together — LWMA difficulty, dynamic fees
+single activation height flips the whole bundle together — the difficulty retarget, dynamic fees
 gates AND the blake2b Heavy3 PoW (the short-lived separate "pow2" PoW fork was folded into hf2).
 
 Live regnet validation, end to end:

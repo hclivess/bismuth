@@ -23,6 +23,8 @@ DIFFICULTY_WINDOW = 1440             # rolling window (blocks) used to average b
 KD_GAIN = 10                         # derivative gain of the feedback controller
 DIFF_ADJUST_DIVISOR = 720            # damps the per-block difficulty change
 MAX_DIFF_ADJUST = Decimal(1.0)       # cap on a single-block upward adjustment
+HALF_LIFE = 3600                     # hf2: seconds of lead or lag that halve or double the required work
+MAX_SOLVE_TIME = 360                 # hf2: a block counts as at most this slow (the emergency drop covers the rest)
 DIFF_DROP_TIME = Decimal(180)        # seconds before the broadcast difficulty begins to drop
 MIN_DIFFICULTY = 50                  # difficulty floor
 
@@ -37,18 +39,14 @@ def coinbase_ts(store, height):
     return None if cb is None else cb[1]
 
 
-def _recent_solvetimes(db_handler, block_height, window):
-    """The last ~window inter-block solvetimes (seconds), oldest->newest, from the miner-tx timestamps of
-    the blocks above block_height - window - 1. Fed to the LWMA retarget."""
-    store = _ledger(db_handler)
-    first = store.first() or 1
-    lo = max(int(first), int(block_height) - int(window))
-    ts = []
-    for h in range(lo, int(block_height) + 1):
-        t = coinbase_ts(store, h)
-        if t is not None:
-            ts.append(float(t))
-    return [ts[i] - ts[i - 1] for i in range(1, len(ts))]
+def parent_timestamp(store, fork_height):
+    """The tip's timestamp, as the next block's is compared with it: the exact 2-decimal value it is from hf2 on.
+    The legacy rule is against the raw float. 0 for an empty ledger."""
+    tip = store.tip()
+    if tip is None:
+        return Decimal("0.00")
+    ts = Decimal(coinbase_ts(store, tip))
+    return ts.quantize(Decimal("0.01")) if is_post_fork(fork_height, tip + 1) else ts
 
 
 def retarget(diff_block_previous, timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440):
@@ -66,6 +64,16 @@ def retarget(diff_block_previous, timestamp_last, timestamp_before_last, timesta
     if diff_adjustment > MAX_DIFF_ADJUST:
         diff_adjustment = MAX_DIFF_ADJUST
     return quantize_ten(diff_block_previous + diff_adjustment), hashrate, diff_adjustment, block_time
+
+
+def retarget_hf2(diff_block_previous, timestamp_last, timestamp_before_last):
+    """The hf2 retarget: the difficulty after a block that took ``t`` seconds is
+    ``previous + 2 * (60 - min(t, MAX_SOLVE_TIME)) / HALF_LIFE``. Difficulty is logarithmic (+2 is twice the work), so
+    the sum over blocks depends only on how far the chain is ahead of or behind one block a minute: it has nothing
+    to oscillate around, and moving a timestamp moves the next step back by as much. Integer arithmetic."""
+    solve_time = min(int((timestamp_last - timestamp_before_last).quantize(Decimal("0.01")) * 100), MAX_SOLVE_TIME * 100)
+    step = 2 * (int(TARGET_BLOCK_TIME) * 100 - solve_time) * 10 ** 10 // (HALF_LIFE * 100)
+    return quantize_ten(max(Decimal(MIN_DIFFICULTY), diff_block_previous + Decimal(step).scaleb(-10)))
 
 
 def window_timestamps(store, block_height, first=None):
@@ -87,17 +95,11 @@ def next_difficulty(store, block_height, diff_block_previous, timestamps, fork_h
     """The difficulty the block after ``block_height`` must satisfy, by the rules of its era, before the floor.
     Returns what ``retarget`` does."""
     result = retarget(diff_block_previous, *timestamps)
-    # hf2: past the activation height the LWMA retarget replaces the legacy controller's output
-    # (symmetric, delicate, deterministically calculable — doc/18). Inert until a fork is signalled
-    # and reached (the fork height is None otherwise), so every historical block is unchanged;
-    # regnet never reaches here (it uses REGNET_DIFF).
-    if is_post_fork(fork_height, block_height + 1):
-        import difficulty_lwma
-        solvetimes = _recent_solvetimes(store, block_height, difficulty_lwma.WINDOW)
-        if solvetimes:
-            return (quantize_ten(difficulty_lwma.lwma_next_difficulty(
-                solvetimes, diff_block_previous, target=float(TARGET_BLOCK_TIME))),) + result[1:]
-    return result
+    if not is_post_fork(fork_height, block_height + 1):
+        return result
+    _, hashrate, _, block_time = result            # reported, not a rule
+    new = retarget_hf2(diff_block_previous, *timestamps[:2])
+    return new, hashrate, new - diff_block_previous, block_time
 
 
 def recorded(difficulty):
@@ -112,10 +114,7 @@ def difficulty(node, db_handler):
         block_height = store.tip()
         timestamp_last, timestamp_before_last, timestamp_1441, timestamp_1440 = window_timestamps(store, block_height)
 
-        # hf2 compares block times as the exact 2-decimal values they are. The legacy rule is against the raw float.
-        node.last_block_timestamp = (timestamp_last.quantize(Decimal("0.01"))
-                                     if is_post_fork(getattr(node, "fork_height", None), block_height + 1)
-                                     else timestamp_last)
+        node.last_block_timestamp = parent_timestamp(store, getattr(node, "fork_height", None))
         node.last_block_ago = int(time.time() - int(timestamp_last))
 
         _dh, _dtext = store.last_difficulty()
@@ -163,8 +162,8 @@ def difficulty(node, db_handler):
     except Exception as e:
         # The [24,...] sentinel (below MIN_DIFFICULTY) is ONLY valid for a genuinely empty/bootstrap
         # chain (new chain / fresh regnet), where the window queries legitimately return no rows.
-        # On a MATURE chain a transient failure here (a store read error, a None fetch, a bug in the LWMA
-        # branch) must NOT silently collapse the acceptance threshold
+        # On a MATURE chain a transient failure here (a store read error, a None fetch, a bug in the
+        # retarget) must NOT silently collapse the acceptance threshold
         # to 24 — digest feeds diff[0] straight into the PoW check, so that would validate trivially
         # mined blocks. Fail closed instead so the digest attempt is retried rather than accepted.
         tip = getattr(node, "last_block", 0) or 0

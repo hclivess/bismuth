@@ -51,6 +51,8 @@ BEHIND, SYNCED, REORG, DEAD_FORK, UNKNOWN, TIE_WIN = "behind", "synced", "reorg"
 # ---- tunables --------------------------------------------------------------------------------------------
 PROBE_TIMEOUT_S = 5            # one round trip; a peer that cannot answer in 5 s is "no answer", never "no"
 CONNECT_TIMEOUT_S = 5
+REPLY_MAX_S = 30               # the longest one reply may take to arrive: fork_lock is held meanwhile
+REPLY_MAX_BYTES = 16 * 1024 * 1024   # the largest batch: ~500 KB plus one full block, in JSON
 LINEAR_PROBES = 6              # walk back this many heights one-by-one before binary-searching (shallow reorgs)
 MAX_PROBE_DEPTH = 720          # never search for an ancestor deeper than this below our tip (matches the
                                # consensus pool's "too old" horizon); deeper = refuse (dead fork), no local remedy
@@ -220,6 +222,10 @@ class PeerLink:
                 pass
             self.sock = None
 
+    def _receive(self, timeout=None):
+        return connections.receive(self.sock, timeout=timeout or self.timeout, max_len=REPLY_MAX_BYTES,
+                                   max_seconds=REPLY_MAX_S)
+
     def _rpc(self, *frames):
         """Send frames, receive one reply. ``_FAIL`` on any transport failure (and the link is dropped) —
         a peer's own JSON ``null`` answer comes back as None and is a REAL answer."""
@@ -228,7 +234,7 @@ class PeerLink:
         try:
             for f in frames:
                 connections.send(self.sock, f)
-            r = connections.receive(self.sock, timeout=self.timeout)
+            r = self._receive()
             if r == "*":                         # logical timeout — the peer said nothing
                 self.non_answers += 1
                 self.close()
@@ -276,7 +282,7 @@ class PeerLink:
         try:
             connections.send(self.sock, "blockheight")
             connections.send(self.sock, int(height))
-            their_h = connections.receive(self.sock, timeout=self.timeout)
+            their_h = self._receive()
             if their_h == "*":
                 self.close(); return None
             self.last_peer_height = int(their_h)
@@ -285,10 +291,10 @@ class PeerLink:
                 # (it sent its hash); we can't fetch from a shorter peer anyway
                 self.close(); return None
             connections.send(self.sock, block_hash)
-            r = connections.receive(self.sock, timeout=self.timeout)
+            r = self._receive()
             if r == "blocksfnd":
                 connections.send(self.sock, "blockscf")
-                blocks = connections.receive(self.sock, timeout=max(self.timeout, 30))
+                blocks = self._receive(REPLY_MAX_S)
                 if blocks == "*" or not isinstance(blocks, list):
                     self.close(); return None
                 return blocks

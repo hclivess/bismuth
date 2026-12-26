@@ -58,6 +58,7 @@ import block_store
 import dbhandler
 import essentials
 import mempool as mp
+import snapshot_p2p
 import transport
 from quantizer import quantize_eight
 
@@ -85,15 +86,16 @@ PROXY_MAX_REDIRECTS = 0      # the relay NEVER follows redirects (audit H-2): a 
 # Bounded concurrency + a coarse per-IP token bucket for /api/proxy, shared across all handler threads.
 MAX_TX_OFFSET = 1_000_000          # /api/address/{a}/transactions: rows a request may skip (an index walk)
 MAX_HEIGHT = 2 ** 63 - 1
+RANGE_BYTES = 8 * 1024 * 1024      # a block range answer ends after the block that fills this
+ROW_BYTES = 400                    # the fixed-size fields of one row
 _PROXY_SEM = threading.BoundedSemaphore(PROXY_MAX_CONCURRENCY)
 _proxy_rl_lock = threading.Lock()
 _proxy_rl = {}               # client_ip -> deque-ish list of recent request timestamps
 
 
 # /api/snapshot: each stream reads the whole ledger and holds an LMDB read transaction (which stops page reuse)
-# until it ends, so only a few run at once, one per client, and a client slower than the minimum rate is cut off.
+# until it ends, so only a few run at once, one per client, and a client slower than snapshot_p2p.MIN_RATE is cut off.
 SNAPSHOT_MAX_STREAMS = 2
-SNAPSHOT_MIN_RATE = 1024 * 1024   # average bytes per second a client has to keep up
 SNAPSHOT_MIN_DEADLINE = 600       # seconds any stream gets, however small the ledger
 _SNAPSHOT_SEM = threading.BoundedSemaphore(SNAPSHOT_MAX_STREAMS)
 _snapshot_lock = threading.Lock()
@@ -105,7 +107,7 @@ def _snapshot_deadline(store):
         size = os.path.getsize(os.path.join(store.path, "data.mdb"))
     except (OSError, AttributeError, TypeError):
         size = 0
-    return max(SNAPSHOT_MIN_DEADLINE, size / SNAPSHOT_MIN_RATE)
+    return max(SNAPSHOT_MIN_DEADLINE, size / snapshot_p2p.MIN_RATE)
 
 
 def _shutdown_socket(sock):
@@ -466,7 +468,6 @@ def _make_handler(node):
             # LMDB ledger (tip height + tip_hash, read O(1)). Gated by snapshot_serve.
             if not getattr(node, "snapshot_serve", False):
                 raise _NotFound("snapshot serving disabled")
-            import snapshot_p2p
             info = snapshot_p2p.db_snapshot_info(node)
             return info if info is not None else {"available": False}
 
@@ -476,7 +477,6 @@ def _make_handler(node):
             # and consistent even while the node writes.
             if not getattr(node, "snapshot_serve", False):
                 raise _NotFound("snapshot serving disabled")
-            import snapshot_p2p
             info = snapshot_p2p.db_snapshot_info(node)
             if info is None:
                 raise _NotFound("no snapshot available")
@@ -792,7 +792,7 @@ def _make_handler(node):
                         "/api/block/height/{n}": "block at a given height",
                         "/api/block/hash/{hash}": "block by hash",
                         "/api/blocks/since/{height}": "positive-height blocks after {height} (?limit=N, parallel sync)",
-                        "/api/blocks/range/{start}/{end}": "blocks in the inclusive height range (parallel sync; "
+                        "/api/blocks/range/{start}/{end}": "blocks in the inclusive height range, up to about 8 MB: `end` is the last one included (parallel sync; "
                                                           "?format=sync for consensus-faithful digester tuples)",
                         "/api/headers/range/{start}/{end}": "compact block headers (height/hash/timestamp/txs) for "
                                                             "Bitcoin-style headers-first quick sync",
@@ -1000,13 +1000,11 @@ def _make_handler(node):
             cached = getattr(node, "_rest_fork_cache", None)
             if cached is not None and cached[0] == tip:
                 return cached[1]
-            window = int(getattr(node, "fork_window", fork.FORK2_WINDOW))
+            window, boundary, bury = fork.activation_params(node)
             sigset = _fork_signal_set(node, int(tip or 0))
             if sigset is None:
                 return {"tip": tip, "window": window, "status": "computing"}
-            result = fork.fork_status(lambda h: int(h) in sigset, tip, window,
-                                      getattr(node, "fork_boundary", fork.FORK2_BOUNDARY),
-                                      getattr(node, "fork_bury", fork.FORK2_BURY))
+            result = fork.fork_status(lambda h: int(h) in sigset, tip, window, boundary, bury)
             result["coinbase_maturity"] = essentials.coinbase_maturity(node.is_regnet)   # doc/42, post-fork
             node._rest_fork_cache = (tip, result)
             return result
@@ -1124,7 +1122,8 @@ def _make_handler(node):
             it scales with recent block WEIGHT (tx count + operation and openfield bytes // w_unit) over a
             window, clamped — wallets should read `base_fee` here for the live minimum. A tx pays that plus
             size / `size_divisor`; for a block at/after `fork_height` size = openfield UTF-8 bytes + the
-            operation bytes above `free_operation_bytes`, before it openfield characters. `size_unit` is the
+            operation bytes above `free_operation_bytes` + the signature and public key characters above
+            `free_witness_bytes`, before it openfield characters. `size_unit` is the
             rule of the next block. Post-fork a tx above `max_tx_bytes` fits no block."""
             import fee_dynamics
             bf = getattr(node, "base_fee", None)
@@ -1141,6 +1140,7 @@ def _make_handler(node):
                     "size_unit": "bytes" if next_post_fork else "chars",
                     "size_divisor": int(essentials.DECIMAL_HUNDRED_THOUSAND),
                     "free_operation_bytes": essentials.FREE_OPERATION_BYTES,
+                    "free_witness_bytes": essentials.FREE_WITNESS_BYTES,
                     "max_tx_bytes": block_limits.MAX_TX_BYTES if next_post_fork else None}
 
         def _stats(self, db, which, query=None):
@@ -1213,7 +1213,8 @@ def _make_handler(node):
             if node.token_index is None:
                 return {"count": 0, "tokens": []}
             rows = node.token_index.tokens_list(500)
-            return {"count": len(rows), "tokens": [{"token": t, "transfers": c} for t, c in rows]}
+            return {"count": len(rows), "indexed_height": node.token_index.indexed_height(),   # behind while it catches up
+                    "tokens": [{"token": t, "transfers": c} for t, c in rows]}
 
         def _token_tx(self, db, address, query):
             """Token transfers (sent OR received) for an address, newest first, each a dict
@@ -1267,8 +1268,15 @@ def _make_handler(node):
             return [essentials.format_raw_tx(row, fh) for row in rows]
 
         def _range_rows(self, start, end):
-            """Every row of the blocks in [start, end], ascending."""
-            return [r for _h, rows in self._ledger().blocks_in_range(start, end) for r in rows]
+            """(rows, last): every row of the blocks in [start, end], ascending, up to ``RANGE_BYTES`` of them.
+            ``last`` is ``end``, or the last block included when the byte budget ended the answer early."""
+            out, size = [], 0
+            for h, rows in self._ledger().blocks_in_range(start, end):
+                size += sum(ROW_BYTES + len(str(r[5])) + len(str(r[6])) + len(str(r[10])) + len(str(r[11])) for r in rows)
+                if out and size > RANGE_BYTES:
+                    return out, h - 1
+                out.extend(rows)
+            return out, end
 
         @staticmethod
         def _height(raw, what="height", lowest=0):
@@ -1353,27 +1361,27 @@ def _make_handler(node):
                 raise _BadRequest("limit must be an integer")
             limit = max(1, min(limit, 1000))
             # > since AND <= since+limit  ==  the inclusive range [since+1, since+limit]
-            rows = self._range_rows(since + 1, since + limit)
-            return {"since": since, "limit": limit, "blocks": self._grouped_blocks(rows or [])}
+            rows, _last = self._range_rows(since + 1, since + limit)
+            return {"since": since, "limit": limit, "blocks": self._grouped_blocks(rows)}
 
         def _blocks_range(self, db, raw_start, raw_end, query=None):
             start, end = self._height(raw_start, "start"), self._height(raw_end, "end")
             if end < start:
                 raise _BadRequest("end must be >= start")
             end = min(end, start + 1000)  # cap the span
-            rows = self._range_rows(start, end)
+            rows, end = self._range_rows(start, end)
             fmt = (query or {}).get("format", ["json"])[0]
             if fmt == "binary":
                 # compact TRUE-BYTES sync payload (sync_codec): raw hashes, varint amounts, raw sig/pubkey
                 # bytes — ~30-40% of the JSON size. Pure transport encoding: decode_blocks reconstructs the
                 # byte-identical sync tuples, so the digester sees the same input as the JSON path.
                 import sync_codec
-                return sync_codec.encode_blocks(self._grouped_sync_blocks(rows or []))
+                return sync_codec.encode_blocks(self._grouped_sync_blocks(rows))
             if fmt == "sync":
                 # consensus-faithful tuples a syncing peer can feed straight to its digester
                 return {"start": start, "end": end, "format": "sync",
-                        "blocks": self._grouped_sync_blocks(rows or [])}
-            return {"start": start, "end": end, "blocks": self._grouped_blocks(rows or [])}
+                        "blocks": self._grouped_sync_blocks(rows)}
+            return {"start": start, "end": end, "blocks": self._grouped_blocks(rows)}
 
         def _balance(self, db, address):
             if not essentials.address_validate(address):

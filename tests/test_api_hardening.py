@@ -163,8 +163,8 @@ class _FakeStore:
         self.txids = txids or {}      # txid -> height
         self.prefix_calls = 0
 
-    def txid_height(self, t):
-        return self.txids.get(t)
+    def txid_height(self, t, coinbase=False):
+        return None if coinbase else self.txids.get(t)
 
     def get_block(self, h):
         return self.blocks.get(h)
@@ -276,7 +276,7 @@ def test_probe_runs_real_validation_without_touching_live_pool(live_mempool):
     assert verdicts[0] == (True, "")
     assert verdicts[1][0] is False and "Signature" in verdicts[1][1]
     assert verdicts[2][0] is False and "more than owned" in verdicts[2][1]      # unfunded sender
-    assert not live_mempool._txs                             # nothing inserted into the LIVE pool
+    assert not live_mempool.pool.rows                             # nothing inserted into the LIVE pool
     # package semantics: a second spend sees the first one's pending debit
     _, second = _ecdsa_tx("a" * 64, "1.5", ts=time.time() - 4)
     v = api_common.probe_transactions(node, [good, second], "1.2.3.4", ledger)
@@ -381,7 +381,7 @@ def test_rpc_testmempoolaccept_end_to_end(live_mempool, monkeypatch):
         assert res[0]["allowed"] is True and res[0]["txid"] == good[4][:56]
         assert res[1]["allowed"] is False and "Signature" in res[1]["reject-reason"]
         assert res[2]["allowed"] is False and res[2]["txid"] is None
-        assert not live_mempool._txs
+        assert not live_mempool.pool.rows
     finally:
         srv.shutdown()
         srv.server_close()

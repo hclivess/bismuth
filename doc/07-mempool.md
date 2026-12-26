@@ -5,7 +5,7 @@
 
 ## Storage
 
-The pool is held **in memory**: an insertion-ordered dict keyed by signature, each entry a 9-tuple —
+The pool is held **in memory** (`TxPool`), indexed by signature, content txid, sender and fee per byte. An entry is a 9-tuple:
 the 8 wire fields `(timestamp, address, recipient, amount, signature, public_key, operation,
 openfield)` plus `mergedts`, the local receive time (not broadcast to peers). Every mutation is under
 `self.lock`. Nothing is persisted: the pool is not consensus (the digester re-validates every
@@ -19,24 +19,24 @@ transaction it includes), and a restarted node refills it from its peers.
 `revert=True` because the rollback caller already holds `db_lock`).
 
 Per transaction (inside `self.lock`):
-1. size gate (`space_left_for_tx`, unless `size_bypass`);
-2. parse timestamp / amount; validate sender & recipient addresses; enforce field max-lengths;
+1. parse timestamp / amount; validate sender & recipient addresses (from hf2 on their checksum too); enforce field
+   max-lengths;
+2. room: when the pool is full the tx must pay more per byte than those it would displace (see Capacity below).
+   Checked before the signature, which is the costly part;
 3. mandatory-message check (exchanges in `config.mandatory_message` require a non-trivial openfield);
 4. amount ≥ 0, not future-dated, not older than `REFUSE_OLDER_THAN = 7200 s` (2 h);
-5. signature verifies via the fork-aware `SignerFactory.verify_tx_signature`, bound to the
-   **destination** block height (next block). Post-fork an ordinary single-sig secp256k1 tx is
-   recovered from its recoverable sig over the content txid (no pubkey, signer via `ecrecover`,
-   low-s enforced); pre-fork txs and post-fork RSA / ED25519 / native-multisig keep the legacy
-   buffer + explicit-pubkey check (multisig: N-of-M over the frozen buffer, never the txid). This is
-   only a pre-filter — the digester re-verifies and is authoritative;
+5. signature verifies via `SignerFactory.verify_tx_signature` under the rules of the **destination** height (next
+   block). Before hf2 it is over `signature_buffer`, and text whose spelling in that buffer depends on the Python
+   version is refused (`bismuth_serialize.is_portable_text`). From hf2 on every scheme signs the content txid. This is
+   only a pre-filter: the digester verifies again and is authoritative;
 6. not already in mempool (`sig_check`) nor in the ledger (`BlockStore.signature_rows` over the `sig`
    index). Pre-fork the same *content* with another signature is refused too, because a signature can be
    re-encoded (`tx_replay.py`, see [03](03-consensus-blocks-digest.md)). Post-fork the content txid does this,
    and a tx too large for any block is refused (`block_limits.MAX_TX_BYTES`);
 7. balance: the confirmed balance (`BlockStore.balance`, O(1) from the `bal` index) minus this
    address's still-valid pending sends + fees; `amount <= confirmed balance` **and** `balance - fee >= 0`
-   (fee via `essentials.fee_calculate(..., block=last_block)`; see fee note below);
-8. insert (with `mergedts = now`), append the literal string `"Success"` (callers match on it
+   (fee at the rate the next block charges; see fee note below);
+8. drop the txs it displaces, if any, and insert it (with `mergedts = now`), append the literal string `"Success"` (callers match on it
    — do not change it).
 
 > A fix applied during the revival: an invalid-timestamp transaction now `continue`s instead of
@@ -46,10 +46,10 @@ Per transaction (inside `self.lock`):
 
 `fee = base + data/100000`, plus +1 BIS for an `alias=` openfield and +10 BIS for a
 `token:issue` operation, quantized to 8 dp. `data` is the character count of `openfield` pre-fork; post-fork it
-is the UTF-8 bytes of `openfield` plus the bytes of `operation` above 30. `base` is the static `BASE_FEE` pre-fork. Post-fork
+is the UTF-8 bytes of `openfield` plus the bytes of `operation` above 30 and the signature + public-key bytes above 2,048. `base` is the static `BASE_FEE` pre-fork. Post-fork
 (`hf2`) the base becomes the **dynamic base
 fee** from `fee_dynamics.base_fee(BASE_FEE, recent_block_weights)`: a smooth, calculable, EIP-1559-style
-analogue of the LWMA difficulty. The congestion signal is per-block **WEIGHT**, not tx count — each
+analogue of the difficulty retarget. The congestion signal is per-block **WEIGHT**, not tx count — each
 block's load is `tx count + (operation + openfield bytes) // W_UNIT` (`W_UNIT=1000`), a gas/vbyte-style measure, so a
 block of large-openfield txs prices in its real footprint, not merely how many txs it holds. `base_fee`
 scales the base over a `WINDOW=20`-block demand window toward `TARGET_WEIGHT=30`, clamped to `[0.5×, 10×]`
@@ -58,25 +58,15 @@ restarts). The weight window is read from the post-fork **block store (LMDB)**
 (`block_store.recent_block_weights`, computed once per block in `digest.py`). The mempool charges the same
 rules for the block the tx would be mined into.
 
-## Size tiers (`space_left_for_tx`, MB of valid txs)
+## Capacity
 
-Anti-spam admission (the doc/17 rewrite): as the pool fills, the gate tightens to higher-**fee** txs.
-The priority is the tx's actual deterministic fee (`essentials.fee_calculate(openfield, operation)`) —
-the one thing a spammer cannot inflate without paying it — **not** the nominal `amount` (a self-send
-inflates that for free) and **not** a per-address allow-list (addresses are free to mint, so it was
-Sybil-trivial). The earlier `amount > 5 BIS` / `config.mempool_allowed` tiers are gone.
+The pool holds at most `POOL_BYTES_PRE_FORK` (1 MB) of transactions, from hf2 on `POOL_BYTES` (four full blocks). When it is
+full, a transaction gets in only by dropping ones that pay less per byte: as many as needed, the worst-paying first,
+the newest first among equals. If those left would pay as much or more, it is refused. The fee is the deterministic
+`fee_calculate` one, which a spammer cannot raise without paying it. The amount sent and the sender address buy nothing.
 
-| mempool size | admitted |
-|---|---|
-| < 0.3 | everything |
-| 0.3–0.4 | fee > `BASE_FEE` (data / token / alias txs — anything above the bare base fee) |
-| 0.4–0.5 | fee ≥ 1 BIS (alias-register / token-issue economic tier and up) |
-| 0.5–0.6 | fee ≥ 10 BIS (token-issue tier — the highest deterministic fee) |
-| ≥ 0.6 | nothing |
-
-`size_bypass=True` skips the gate. Only the re-insertion of transactions from a rolled-back block uses it; every
-submission route (`mpinsert`, REST, the RPC adapters) goes through the gate. The hard protections — every tx pays a fee out of a *funded* balance, and total pool
-size is bounded — live in `merge()`; this routine only orders admission under congestion.
+`size_bypass=True` skips the rule. Only the re-insertion of transactions from a rolled-back block uses it; every
+submission route (`mpinsert`, REST, the RPC adapters) is subject to it.
 
 ## Interaction with consensus
 
@@ -86,7 +76,7 @@ size is bounded — live in `merge()`; this routine only orders admission under 
 `tx_to_send()` (new txs since the peer's last sync, minus signatures the peer already has), `sent()`.
 
 The **built-in solo miner** (`miner.py`, opt-in `mine=True`) is the other consumer: it pulls pending
-txs with `mp.MEMPOOL.transactions()` (largest amount first, capped at `MAX_TX_PER_BLOCK`), appends its signed hf2 coinbase, and digests the assembled block — the same
+txs with `mp.MEMPOOL.transactions()` (best fee per byte first, capped at `MAX_TX_PER_BLOCK`), appends its signed hf2 coinbase, and digests the assembled block — the same
 mempool feed the regnet `regtest_mine` command and the regnet `generate_one_block` use. See
 [21](21-mining.md).
 

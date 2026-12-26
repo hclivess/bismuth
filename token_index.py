@@ -23,9 +23,9 @@ The overspend rule that decides whether a transfer is recorded is preserved EXAC
 ``credit: block_height < h`` / ``debit: block_height <= h`` asymmetry (you cannot re-spend tokens received
 in the same block) — so the same transfers are accepted/rejected and the same balances result.
 
-It never touches the canonical ledger. It is built incrementally from ``token_anchor()`` /
-``alias_anchor()`` by the plugin (``backfill`` over the LMDB ledger, then ``on_block``); a fresh store has
-anchor 0, so the first pass backfills the whole chain.
+It never touches the canonical ledger. The plugin projects whole blocks in height order, each run of blocks in
+one ``batch()``: the ops and the anchors land together, so an anchor means "every block up to here is in", and a
+fresh store has anchor 0.
 
 The sub-dbs are opened through ``kvstore.open_store`` (LMDB). Keys are raw byte layouts (token\0party\0HQ,
 big-endian heights, ...) and values are JSON / decimal-string / b"" bytes (JSON via ``json.dumps`` with
@@ -34,9 +34,11 @@ and the per-db entry count in ``stats()`` uses ``KVStore.stat(db)``.
 
 Deps: ``kvstore`` (``lmdb``). Values are JSON (small, readable).
 """
+import contextlib
 import json
 import os
 import struct
+import threading
 
 from kvstore import open_store
 
@@ -69,20 +71,29 @@ def _party_prefix(token: str, party: str = None) -> bytes:
     return token.encode() + _SEP + party.encode() + _SEP
 
 
-def has_nul(*names) -> bool:
-    """NUL separates the fields of a key, so a name carrying one could pass for another party's rows."""
-    return any("\0" in str(n) for n in names)
+MAX_KEY = 511                                      # LMDB's limit
 
 
-# Bumped when the projection rules change; a store without this version is checked once at open and,
-# if it holds rows today's rules refuse, emptied so the plugin rebuilds it from the ledger.
-INDEX_VERSION = 2
+def storable(*names) -> bool:
+    """Can these names make up the keys of an op? NUL separates the fields of a key, so a name carrying one could
+    pass for another party's rows; and the names of one key, with its height and sequence, must fit an LMDB key."""
+    try:
+        names = [str(n).encode() for n in names]
+    except UnicodeEncodeError:                     # half a surrogate pair
+        return False
+    return all(n and _SEP not in n for n in names) and sum(map(len, names)) + len(names) + 16 <= MAX_KEY
+
+
+# Bumped when the projection rules change. A store of an older version is brought up to date once at open: emptied
+# if it holds rows today's rules refuse, otherwise cut back to the part it certainly has whole. The plugin projects
+# the rest again.
+INDEX_VERSION = 3
 
 
 class TokenIndex:
     """LMDB token + alias projection for ONE ledger. Single writer, many readers (LMDB MVCC); each mutating
-    method is its own atomic write txn, so a crash mid-pass just re-scans from the anchor (idempotent via
-    the registry / txid dedup). Reorg rollback is a height range-delete + counter/refcount adjustment."""
+    method is its own atomic write txn, or part of the ``batch()`` around it. Reorg rollback is a height
+    range-delete + counter/refcount adjustment."""
 
     def __init__(self, path: str, map_size: int = 4 * _GIB, readonly: bool = False, sync: bool = True,
                  backend: str = "lmdb"):
@@ -102,15 +113,38 @@ class TokenIndex:
         self.ajournal = self.store.open_db("ajournal")
         # kept for back-compat with callers/tests that introspect the env directly (lmdb backend only)
         self.env = getattr(self.store, "env", None)
+        self._local = threading.local()             # .txn: the write txn of this thread's open batch
         if not readonly:
             self._upgrade()
 
-    def _upgrade(self):
+    def _txn(self, write=False):
+        current = getattr(self._local, "txn", None)
+        return self.store.txn(write=write) if current is None else contextlib.nullcontext(current)
+
+    @contextlib.contextmanager
+    def batch(self):
+        """Everything this thread does with the store inside the block is one atomic write txn; an exception
+        leaves the store as it was. Other threads read the state before it, and wait to write."""
+        if getattr(self._local, "txn", None) is not None:
+            yield
+            return
         with self.store.txn(write=True) as txn:
+            self._local.txn = txn
+            try:
+                yield
+            finally:
+                self._local.txn = None
+
+    def _upgrade(self):
+        with self.batch(), self._txn() as txn:
             if self._get_int(txn, self.meta, b"version", 0) >= INDEX_VERSION:
                 return
-            if not txn.count(self.meta):        # nothing projected yet
-                return
+            if txn.count(self.meta):
+                # Up to version 2 the history was not projected in height order, so an interrupted run could leave
+                # an anchor above ops it had not applied; the lower anchor's own block may be half done as well.
+                low = min(self.token_anchor(), self.alias_anchor())
+                self.tokens_rollback(low)
+                self.aliases_rollback(low)
             if self._has_refused_rows(txn):
                 for db in (self.meta, self.tokreg, self.seen, self.cred, self.deb, self.addrtok, self.tokset,
                            self.journal, self.alias_fwd, self.alias_rev, self.ajournal):
@@ -126,7 +160,7 @@ class TokenIndex:
             if bytes(k).count(_SEP) != 1:
                 return True
         for k, v in txn.iterate(self.alias_fwd):
-            if _SEP in bytes(k) or has_nul(json.loads(v)["a"]):
+            if _SEP in bytes(k) or "\0" in json.loads(v)["a"]:
                 return True
         return False
 
@@ -147,13 +181,13 @@ class TokenIndex:
     def advance_anchors(self, height):
         """Both anchors -> ``height`` (never backwards): every block up to it has been projected, op or not,
         so a restart resumes there instead of rescanning from the last height that carried an op."""
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             self._bump_anchor(txn, b"tok_anchor", height)
             self._bump_anchor(txn, b"alias_anchor", height)
 
     def indexed_height(self) -> int:
         """The highest height this store reflects: its anchors and its newest undo-journal entries."""
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             top = max(self._get_int(txn, self.meta, b"tok_anchor", 0),
                       self._get_int(txn, self.meta, b"alias_anchor", 0))
             for db in (self.journal, self.ajournal):
@@ -163,20 +197,20 @@ class TokenIndex:
         return top
 
     def token_anchor(self) -> int:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             return self._get_int(txn, self.meta, b"tok_anchor", 0)
 
     def alias_anchor(self) -> int:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             return self._get_int(txn, self.meta, b"alias_anchor", 0)
 
     # ---- token registry / dedup reads (used by the scanner) --------------
     def has_token(self, token: str) -> bool:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             return txn.get(self.tokreg, token.encode()) is not None
 
     def has_txid(self, txid: str) -> bool:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             return txn.get(self.seen, txid.encode()) is not None
 
     # ---- bounded credit/debit (the EXACT overspend-check sums) ------------
@@ -185,7 +219,7 @@ class TokenIndex:
         Credits count at block_height < h and debits at <= h (no same-block re-spend)."""
         prefix = _party_prefix(token, party)
         total = 0
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             for k, v in txn.iterate(db, prefix=prefix):
                 if len(k) != len(prefix) + 16:            # another party's row
                     continue
@@ -207,15 +241,15 @@ class TokenIndex:
         """Register a new token (issuance). First name wins; idempotent (already-registered or
         already-seen-txid → no-op). The issuance row credits ``issuer`` with the full supply (legacy stores
         recipient=issuer, address='issued'), and counts as one ``tokset`` row (matches GROUP BY token).
-        A negative supply, or a NUL in a name, registers nothing."""
+        A negative supply, or names no key can be made of (``storable``), registers nothing."""
         try:
             supply = int(supply)
         except (TypeError, ValueError):
             supply = 0
-        if supply < 0 or has_nul(token, issuer):
+        if supply < 0 or not (storable(token, issuer) and storable(token, "issued")):
             return False
         tb, xb = token.encode(), txid.encode()
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             if txn.get(self.tokreg, tb) is not None or txn.get(self.seen, xb) is not None:
                 return False
             seq = self._next_seq(txn)
@@ -236,11 +270,11 @@ class TokenIndex:
     def apply_transfer(self, height, ts, token: str, sender: str, recipient: str, txid: str, amount) -> bool:
         """Record a VALID transfer (caller already checked the balance). Debits sender, credits recipient,
         links both addresses to the token, counts one ``tokset`` row. Idempotent on txid."""
-        if has_nul(token, sender, recipient):
+        if not (storable(token, sender) and storable(token, recipient)):
             return False
         amount = int(amount)
         xb = txid.encode()
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             if txn.get(self.seen, xb) is not None:
                 return False
             seq = self._next_seq(txn)
@@ -259,7 +293,7 @@ class TokenIndex:
         """Record an INVALID transfer as a no-op (legacy inserts an empty placeholder row): mark the txid
         seen so it is never reprocessed, journal it (kind=noop) so a rollback re-opens it. No balance/links."""
         xb = txid.encode()
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             if txn.get(self.seen, xb) is not None:
                 return False
             seq = self._next_seq(txn)
@@ -295,7 +329,7 @@ class TokenIndex:
         ``[(token,), ...]`` the wire command iterates."""
         prefix = address.encode() + _SEP
         out = []
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             for k, _ in txn.iterate(self.addrtok, prefix=prefix):
                 out.append((k[len(prefix):].decode(),))
         return out
@@ -309,7 +343,7 @@ class TokenIndex:
         self-transfer appears in both cred and deb under the same (height, seq) and is deduped."""
         tokens = [t for (t,) in self.tokens_user(address)]
         rows = {}                                          # (height,seq) bytes -> row, dedups self-sends
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             for token in tokens:
                 prefix = _party_prefix(token, address)
                 for db in (self.cred, self.deb):
@@ -336,22 +370,22 @@ class TokenIndex:
         """{party: Σ amount} over all of a token's cred/deb rows (the GROUP BY recipient/address queries)."""
         prefix = _party_prefix(token)
         sums = {}
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             for k, v in txn.iterate(db, prefix=prefix):
                 party = k[len(prefix):-17].decode()      # strip token\0 ... and the \0 + 16-byte tail
-                if len(k) < len(prefix) + 17 or has_nul(party):
+                if len(k) < len(prefix) + 17 or "\0" in party:
                     continue
                 sums[party] = sums.get(party, 0) + int(v)
         return sums
 
     def token_transfers(self, token: str) -> int:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             return self._get_int(txn, self.tokset, token.encode(), 0)
 
     def tokens_list(self, limit: int = 500):
         """All tokens ranked by row count desc (``/api/tokens``): [{"token","transfers"}]."""
         rows = []
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             for k, v in txn.iterate(self.tokset):
                 rows.append((k.decode(), int(v)))
         rows.sort(key=lambda r: -r[1])
@@ -390,7 +424,7 @@ class TokenIndex:
         each op's cred/deb/addrtok/count/registry/seen effects, and lower the anchor to height-1. Mirrors
         dropping every token op at or above ``height`` (so a later pass re-applies the range)."""
         floor = _hbe(int(height))
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             entries = [(bytes(k), json.loads(v)) for k, v in txn.range(self.journal, start=floor)]
             for jk, op in entries:
                 h, seq = struct.unpack(">QQ", jk)
@@ -415,15 +449,15 @@ class TokenIndex:
 
     # ---- alias writes ----------------------------------------------------
     def has_alias(self, alias: str) -> bool:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             return txn.get(self.alias_fwd, alias.encode()) is not None
 
     def register_alias(self, height, address: str, alias: str) -> bool:
         """Register ``alias -> address`` (first claimant wins; idempotent if already registered)."""
-        if has_nul(address, alias):
+        if not storable(address, alias):
             return False
         ab = alias.encode()
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             if txn.get(self.alias_fwd, ab) is not None:
                 self._bump_anchor(txn, b"alias_anchor", height)
                 return False
@@ -436,17 +470,17 @@ class TokenIndex:
 
     def alias_owner(self, alias: str):
         """Current owner address of ``alias``, or None if unclaimed/free."""
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             v = txn.get(self.alias_fwd, alias.encode())
         return json.loads(v)["a"] if v is not None else None
 
     def transfer_alias(self, height, sender: str, recipient: str, alias: str) -> bool:
         """Move ``alias`` ownership sender -> recipient (alias:transfer). No-op unless ``sender`` is the
         current owner. Records a reorg-undo entry carrying the prior owner + height so a rollback restores it."""
-        if has_nul(recipient, alias):
+        if not storable(recipient, alias):
             return False
         ab = alias.encode()
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             cur = txn.get(self.alias_fwd, ab)
             if cur is None or json.loads(cur)["a"] != sender:
                 self._bump_anchor(txn, b"alias_anchor", height)
@@ -464,8 +498,10 @@ class TokenIndex:
     def free_alias(self, height, sender: str, alias: str) -> bool:
         """Release ``alias`` (alias:free) so it can be claimed again. No-op unless ``sender`` is the current
         owner. The reorg-undo entry restores the prior owner on a rollback."""
+        if not storable(alias):
+            return False
         ab = alias.encode()
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             cur = txn.get(self.alias_fwd, ab)
             if cur is None or json.loads(cur)["a"] != sender:
                 self._bump_anchor(txn, b"alias_anchor", height)
@@ -481,7 +517,7 @@ class TokenIndex:
 
     # ---- alias reads -----------------------------------------------------
     def addfromalias(self, alias: str) -> str:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             v = txn.get(self.alias_fwd, alias.encode())
         return json.loads(v)["a"] if v is not None else "No alias"
 
@@ -489,7 +525,7 @@ class TokenIndex:
         """Every alias of ``address`` in registration (height) order — the suffix of the alias_rev keys."""
         prefix = address.encode() + _SEP
         out = []
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             for k, _ in txn.iterate(self.alias_rev, prefix=prefix):
                 out.append(k[len(prefix) + 8 + 1:].decode())   # strip address\0 + 8B height + \0
         return out
@@ -518,7 +554,7 @@ class TokenIndex:
         ``alias=`` and ``alias:register``), ``alias:transfer`` and ``alias:free``. Ops are undone in REVERSE
         (newest first) so a register->transfer->free stack on one alias unwinds to the correct prior state."""
         floor = _hbe(int(height))
-        with self.store.txn(write=True) as txn:
+        with self._txn(write=True) as txn:
             entries = [(bytes(k), json.loads(v)) for k, v in txn.range(self.ajournal, start=floor)]
             for jk, op in reversed(entries):
                 h = struct.unpack(">QQ", jk)[0]
@@ -547,7 +583,7 @@ class TokenIndex:
 
     # ---- stats / lifecycle -----------------------------------------------
     def stats(self) -> dict:
-        with self.store.txn() as txn:
+        with self._txn() as txn:
             tok_anchor = self._get_int(txn, self.meta, b"tok_anchor", 0)
             alias_anchor = self._get_int(txn, self.meta, b"alias_anchor", 0)
         return {"tokens": self.store.stat(self.tokreg)["entries"],

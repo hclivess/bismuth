@@ -28,7 +28,6 @@ imported library; *script* = run directly.
 | `mining_heavy3.py` | module | Heavy3 PoW + `check_block`; manages `heavy3a.bin`; **dual-algo** (`new_pow`: sha224→blake2b) at the single hf2 fork height |
 | `miner.py` | module | built-in solo miner — builds + mines (Heavy3) + digests on the tip; stamps the `hf2` coinbase signal; opt-in `mine=True` (doc/21) |
 | `difficulty.py` | module | difficulty retarget (legacy PID controller) |
-| `difficulty_lwma.py` | module | hf2 LWMA retarget — symmetric/delicate/calculable; pure + **live fork-gated**: at/after `node.fork_height` `difficulty.py` (`difficulty.py:101`) routes its output through `lwma_next_difficulty` (doc/18) |
 | `fork.py` | module | hardfork heights + post-fork reward validation; **+ the deterministic signal-activated `dynamic_fork_height` scheduler** (doc/18) — **live**: `digest.py` (`digest.py:448`) runs it each digest and persists the locked height (replayed at startup) |
 | `hmac_drbg.py` | module | HMAC-DRBG (SHA512) that seeds `heavy3a.bin` |
 | `bismuth_serialize.py` | module | the FROZEN consensus byte forms (signing buffer, block hash) centralised — the boundary storage/API rework must not move; **+ hf2 stage-0** `signature_buffer_v2`/`tx_id_v2` (native-integer + binary pre-image, dormant, caller-gated on `fork_height`) folded into the single hf2 fork (doc/29) |
@@ -49,14 +48,13 @@ imported library; *script* = run directly.
 | `balances.py` | module | `balanceget` — authoritative mempool-aware balance for the `balanceget*` socket commands, from the ledger's `bal` entry (lifted from `node.py` by DI) |
 | `snapshot_p2p.py` | module | DB-direct ledger snapshot: serve `/api/snapshot[/info]` from the live LMDB env (`env.copyfd`), fetch one from peers and prove it against the ledger checkpoint (doc/43) |
 | `quantizer.py` | module | `Decimal` rounding helpers (2/8/10 dp) |
-| `mempool.py` | module | `Mempool` — the in-memory pending-tx pool (signature-keyed, insertion-ordered) + admission (`merge`, `space_left_for_tx`) |
+| `mempool.py` | module | `Mempool` — the in-memory pending-tx pool (`TxPool`, indexed by signature, txid, sender and fee per byte) + admission (`merge`) |
 
 ## Modernization
 
 | File | Kind | Description |
 |---|---|---|
 | `fee_dynamics.py` | module | dynamic/EIP-1559-style fee schedule (post-fork, gated) — see doc/18 |
-| `difficulty_lwma.py` | module | fork-gated LWMA retarget (also listed under Consensus/PoW) — pure; live at/after `node.fork_height` (doc/18) |
 
 ## Networking
 
@@ -137,8 +135,9 @@ deps + systemd unit; `scripts/install-node-service.sh` companion), `scripts/upgr
 pre-LMDB-only block store to the current ledger schema: difficulty replay anchored on peers'
 `/api/stats/difficulty`, then `BlockStore.reindex`; node stopped; doc/05), `scripts/migrate_config.py`
 (legacy `config.txt` → `config.toml` by hand; the node also migrates automatically), `tools/` (soak /
-validation-exception finders), `graphics/` (doc plots), `auto-install/`, `.github/workflows/release.yml`
-(PyInstaller release binaries, doc/12), `pytest.ini`, `doc/`.
+validation-exception finders), `graphics/` (doc plots), `auto-install/`, `build.py` (one-folder release archive + checksum), `selftest.py`
+(`BISMUTH_SELFTEST=1`), `tests/packaged_smoke.py` (runs a built archive through hf2 on regnet),
+`.github/workflows/release.yml` (all three systems, doc/12), `pytest.ini`, `doc/`.
 
 ## Pool, GPU miners, web
 

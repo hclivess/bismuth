@@ -128,15 +128,6 @@ def test_window_timestamps_full_and_clamped(tmp_path):
         s.close()
 
 
-def test_recent_solvetimes(tmp_path):
-    s = _build(str(tmp_path / "st"), 30, 60, jitter=False)
-    try:
-        st = D._recent_solvetimes(DbHandler(s), 30, 10)
-        assert len(st) == 10 and all(abs(x - 60) < 0.02 for x in st)
-    finally:
-        s.close()
-
-
 # ---------------------------------------------------------------------------------------- difficulty(node, db)
 class _Node:
     is_regnet = False

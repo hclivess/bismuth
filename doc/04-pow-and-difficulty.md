@@ -1,8 +1,8 @@
 # 04 — Proof-of-Work (Heavy3) & difficulty
 
 PoW lives in `mining_heavy3.py`, `hmac_drbg.py` (the DRBG
-that seeds the lookup file), `difficulty.py` (retarget) and `difficulty_lwma.py` (the fork-gated LWMA
-retarget — see [18](18-hardfork-hf2.md)). `miner.py` is the built-in solo miner that drives this PoW
+that seeds the lookup file), `difficulty.py` (both retargets; the hf2 one is described in
+[18](18-hardfork-hf2.md) §C). `miner.py` is the built-in solo miner that drives this PoW
 ([21](21-mining.md)). `digest.py` calls `check_block()` for every block; `difficulty()` is recomputed
 after each block.
 
@@ -54,7 +54,7 @@ in, every node mines and validates today's sha224 Heavy3. See [21](21-mining.md)
 diff_adjustment, block_height)` (10-dp floats, `block_height` int). On a brand-new chain it returns
 `[24,…]`; on regnet it returns `REGNET_DIFF = 16` immediately.
 
-Mechanism (target = **60 s/block**, window = **1440 blocks**):
+Before hf2 (target = **60 s/block**, window = **1440 blocks**; `retarget`):
 1. Read the last two reward-bearing blocks and the 1440-block-old timestamps; derive the current and
    previous rolling average block times.
 2. Implied `hashrate = 2^(prev_diff/2) / (block_time * ceil(28 - prev_diff/16))`.
@@ -64,6 +64,9 @@ Mechanism (target = **60 s/block**, window = **1440 blocks**):
 6. `difficulty = quantize_ten(prev_diff + diff_adjustment)`.
 7. Compute the broadcast `diff_dropped` (same 180/360 s drop tiers as `check_block`).
 8. Floor both `difficulty` and `diff_dropped` at **50**.
+
+From hf2 on steps 1-6 are replaced by `retarget_hf2`: `prev_diff + 2 * (60 - min(t, 360)) / 3600`, with `t` the time
+between the last two blocks ([18](18-hardfork-hf2.md) §C).
 
 ## Key constants
 

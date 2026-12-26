@@ -12,8 +12,8 @@ Run with: python3 -m pytest tests/test_headers_sync.py -v
 """
 from time import sleep
 
-import bismuth_serialize
 import rest_client
+from fork import is_post_fork
 from polysign.signerfactory import SignerFactory
 from quantizer import quantize_two, quantize_eight
 
@@ -29,13 +29,12 @@ def _is_real_pubkey(field):
         return False
 
 
-def _verify_faithful_tx(tx):
+def _verify_faithful_tx(tx, post_fork):
     """Re-derive the signed buffer from a ?format=sync tuple and verify it. Raises if the bytes the
     signature commits to (notably the public key and amount) were not reproduced exactly."""
     ts = "%.2f" % quantize_two(tx[0])
     amt = "%.8f" % quantize_eight(tx[3])
-    buffer = bismuth_serialize.signature_buffer(ts, tx[1], tx[2], amt, tx[6], tx[7])
-    SignerFactory.verify_bis_signature(tx[4], tx[5], buffer, tx[1])  # raises on mismatch
+    SignerFactory.verify_tx_signature(post_fork, ts, tx[1], tx[2], amt, tx[6], tx[7], tx[4], tx[5])  # raises on mismatch
 
 
 def test_headers_chain_is_contiguous(client):
@@ -52,6 +51,7 @@ def test_faithful_sync_bodies_match_headers_and_verify(client):
     client.mine(4)
     sleep(0.3)
     last = client.command("blocklastjson")["block_height"]
+    fork_height = rest_client._get_json(rest_client.base_url(HOST, PORT) + "/fork")["fork_height"]
 
     headers = rest_client.fetch_headers(HOST, PORT, 1, last)
     hash_by_height = {h["block_height"]: h["block_hash"] for h in headers}
@@ -72,7 +72,7 @@ def test_faithful_sync_bodies_match_headers_and_verify(client):
                 # pre-fork coinbase is an ordinary signed tx and IS verified. Detect by the pubkey slot:
                 # a real one is base64 of a PEM public key.
                 if tx[4] and tx[5] and _is_real_pubkey(tx[5]):
-                    _verify_faithful_tx(tx)
+                    _verify_faithful_tx(tx, is_post_fork(fork_height, b["block_height"]))
                     verified += 1
     assert verified > 0, "expected at least one signed tx to verify against the faithful serialization"
 

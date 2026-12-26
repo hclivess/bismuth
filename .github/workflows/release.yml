@@ -1,82 +1,130 @@
 name: release
 
-# Build standalone node executables for Windows, Linux and macOS and attach them to the GitHub Release.
-# Fires automatically when a v* tag is pushed; also runnable on demand (workflow_dispatch) for an
-# existing tag — the workflow definition is read from the default branch, so it can build a tag whose
-# commit predates this file.
-#
-# PyInstaller (onefile) is used for reproducible cross-platform CI builds. Python 3.11 is pinned because
-# the ed25519 sdist's bundled versioneer is broken on 3.12 (configparser.SafeConfigParser/readfp); 3.11
-# installs it cleanly.
-#
-# Plugins are loaded from a folder at run time, so PyInstaller cannot find them by following imports:
-# --add-data bundles plugins/ (tokens_aliases) and --hidden-import adds token_index, which only that plugin
-# imports. PluginManager falls back to the bundled folder when there is no ./plugins next to the node.
+# Test, build and check the packaged node on Windows, Linux and macOS (build.py, tests/packaged_smoke.py).
+# A pushed tag attaches the archives to its GitHub Release; a manual run without a tag only keeps them as artifacts.
+# Python 3.11 is pinned: the ed25519 sdist does not install on 3.12.
 
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build + attach binaries for (e.g. v4.6.0.1)'
-        required: true
+        description: "Existing release tag to build and attach the archives to (empty: only keep artifacts)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: build ${{ matrix.label }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: linux-x86_64
-            ext: ''
-          - os: windows-latest
-            label: windows-x86_64
-            ext: '.exe'
-          - os: macos-latest
-            label: macos-arm64
-            ext: ''
-    runs-on: ${{ matrix.os }}
+          - { os: windows-latest, name: windows }
+          - { os: ubuntu-22.04,   name: linux }
+          - { os: macos-latest,   name: macos }
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-node.txt
 
       - name: Install dependencies
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          # the node's runtime deps (same set as requirements-node.txt; ed25519 builds fine on 3.11)
-          pip install PySocks pycryptodomex requests base58 coincurve cryptography lmdb msgpack dilithium-py ed25519
-          pip install pyinstaller
+          python -m pip install -r requirements-node.txt pyinstaller pytest
 
-      - name: Build node executable
+      # The tests that need no running node; the packaged node itself is exercised below.
+      - name: Test
         shell: bash
-        run: |
-          pyinstaller --onefile --name bismuth-node \
-            --collect-all Cryptodome --collect-all coincurve --collect-all lmdb --collect-all dilithium_py \
-            --collect-submodules polysign --collect-submodules ed25519 \
-            --add-data "plugins:plugins" --hidden-import token_index \
-            node.py
+        run: >
+          python -m pytest -q -p no:cacheprovider
+          tests/test_amounts.py tests/test_block_binding.py tests/test_block_store.py tests/test_characterization.py
+          tests/test_config_toml.py tests/test_crypto.py tests/test_difficulty_hf2.py tests/test_dynamic_fork.py
+          tests/test_fee_dynamics.py tests/test_hf2_recoverable.py tests/test_kvstore.py tests/test_ledger_store.py
+          tests/test_mempool_antispam.py tests/test_mempool_memory.py tests/test_plugin_folder_frozen.py
+          tests/test_pq_signer.py tests/test_review4_consensus.py tests/test_review4_signing.py
+          tests/test_signature_types.py tests/test_snapshot_verify.py tests/test_storage_codecs.py
+          tests/test_token_index.py
 
-      - name: Stage asset
+      - name: Build
         shell: bash
+        env:
+          # With these two repository secrets the Windows build is signed; without them SmartScreen warns about
+          # an unknown publisher (README, "Windows says the app is not safe").
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
         run: |
-          mkdir -p out
-          cp "dist/bismuth-node${{ matrix.ext }}" "out/bismuth-node-${{ matrix.label }}${{ matrix.ext }}"
+          if [ "$RUNNER_OS" = "Windows" ] && [ -n "$WINDOWS_PFX_BASE64" ]; then
+            echo "$WINDOWS_PFX_BASE64" | base64 -d > "$RUNNER_TEMP/cert.pfx"
+            SIGNTOOL=$(cygpath -w "$(ls -1 "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe | tail -1)")
+            export SIGN_COMMAND="\"$SIGNTOOL\" sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f \"$(cygpath -w "$RUNNER_TEMP/cert.pfx")\" /p \"$WINDOWS_PFX_PASSWORD\" {file}"
+          fi
+          python build.py
+          rm -f "$RUNNER_TEMP/cert.pfx"
 
-      - name: Attach to the GitHub Release
-        uses: softprops/action-gh-release@v2
+      # Code signing through SignPath, skipped until its secret and the SIGNPATH_ORGANIZATION_ID variable are set.
+      - name: Upload the unsigned Windows archive for signing
+        id: unsigned
+        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: out/bismuth-node-${{ matrix.label }}${{ matrix.ext }}
-          fail_on_unmatched_files: true
+          name: bismuth-node-windows-unsigned
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Sign the Windows archive (SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: bismuth-node
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: windows-zip
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist
+
+      - name: Refresh the checksum of the signed archive
+        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
+        shell: bash
+        run: python build.py --checksum dist/*.zip
+
+      - name: Run the packaged node
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then ARCHIVE=$(ls dist/*.zip); else ARCHIVE=$(ls dist/*.tar.gz); fi
+          python tests/packaged_smoke.py "$ARCHIVE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bismuth-node-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes --repo "$GITHUB_REPOSITORY" \
+            || true   # another job of this run made it first
+          gh release upload "$RELEASE_TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

@@ -26,11 +26,11 @@ variants return named dicts; the others return raw tuples.
 | `getversion`, `portget`, `diffget(json)`, `difflast(json)` | version / port / difficulty |
 | `blocklast(json)`, `blockget(json)`, `block_height_from_hash` | block lookups |
 | `balanceget(json)`, `balancegethyper(json)` | address balance (balance, credit, debit, fees, rewards, balance-no-mempool); the `hyper` variant is a legacy alias answered from the same ledger |
-| `addlist`, `addlistlim(json)`, `addlistlimmir(json)`, `listlim(json)` | transaction history (by address / global); `addlistlimmir` is kept for wire compatibility and returns an empty list — the ledger has no reward mirror rows |
+| `addlist`, `addlistlim(json)`, `addlistlimmir(json)`, `listlim(json)` | transaction history (by address / global), at most 10,000 rows per call; `addlistlimmir` is kept for wire compatibility and returns an empty list — the ledger has no reward mirror rows |
 | `mpget(json)`, `mpgetjson`, `mpinsert`, `mpclear` | mempool read / insert / clear (clear = localhost) |
 | `aliasget`, `aliasesget`, `addfromalias`, `aliascheck` | alias lookups |
 | `tokensget` | token balances for an address (uses the fixed `tokens_user` query) |
-| `pubkeyget`, `addvalidate`, `keygen(json)` | pubkey / address validation / new keypair |
+| `pubkeyget`, `addvalidate`, `keygen(json)` | pubkey / address validation / new keypair (`keygen`: localhost or an address listed by name only) |
 | `annget`, `annverget`, `peersget`, `addpeers` | announcements / peers |
 | `block` | submit a mined block |
 | `stop` | raise `IS_STOPPING` for a graceful shutdown (localhost / whitelisted); same flag the `SIGTERM`/`SIGINT` handler sets — see [06](06-networking-protocol.md) |

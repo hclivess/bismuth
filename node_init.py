@@ -14,6 +14,7 @@ import ledger_checkpoint
 import ledger_genesis
 import mining_heavy3
 import regnet
+from polysign.signerfactory import require_all_signers
 from chain_ops import bootstrap, ledger_usable, seed_genesis, undo_interrupted_swap
 from difficulty import difficulty
 from digest import digest_block
@@ -46,6 +47,13 @@ def setup_net_type(node):
         node.is_regnet = True
         node.is_testnet = False
         node.is_mainnet = False
+
+    try:
+        require_all_signers()
+    except ImportError as e:
+        node.logger.app_log.error(f"FATAL: {e}. Without them the node would refuse valid blocks: "
+                                  f"pip install -r requirements-node.txt")
+        sys.exit(1)
 
     node.logger.app_log.warning(f"Testnet: {node.is_testnet}")
     node.logger.app_log.warning(f"Regnet : {node.is_regnet}")
@@ -120,9 +128,7 @@ def setup_net_type(node):
         # supplied explicitly for exactly that case. It is cross-checked against the sidecar: a DISAGREEMENT
         # is a guaranteed chain split, so we HALT loudly rather than pick one. When only the pin is present it
         # becomes the source of truth and is persisted to the sidecar so restarts replay it.
-        import os as _os_pin
-        _pin = _os_pin.environ.get("BISMUTH_HF2_FORK_HEIGHT") or getattr(node, "hf2_fork_height", None)
-        _pin = int(_pin) if _pin not in (None, "", "0", 0) else None
+        _pin = _fork_persist.operator_pin(node)
         if _pin is not None:
             if node.fork_height is not None and int(node.fork_height) != _pin:
                 node.logger.app_log.error(
@@ -160,7 +166,11 @@ def open_ledger(node):
             sys.exit(1)
         if not bootstrap(node):
             node.logger.app_log.warning(f"Status: retrying the ledger snapshot in {BOOTSTRAP_RETRY_S} s")
-            time.sleep(BOOTSTRAP_RETRY_S)
+            for _ in range(BOOTSTRAP_RETRY_S):
+                if getattr(node, "IS_STOPPING", False):
+                    node.logger.app_log.warning("Status: stopping before a ledger was installed")
+                    sys.exit(0)
+                time.sleep(1)
     node.ledger = block_store.open_ledger(path)
     node.block_store = node.ledger
     schema = node.ledger.schema()

@@ -74,13 +74,21 @@ def _commit(ctx, blocks):
         ctx.ledger.commit_block(h, "%040x" % h, [list(r) for r in blocks.get(h, [])])
 
 
+def _feed(p, height, rows):
+    """Commit the block (and empty ones up to it) to the plugin's ledger and hand each to the plugin, like digest."""
+    for h in range((p.ctx.ledger.tip() or 0) + 1, height + 1):
+        block = rows if h == height else []
+        p.ctx.ledger.commit_block(h, "%040x" % h, [list(r) for r in block])
+        p.on_block(h, block)
+
+
 def test_backfill_alias_order_matches_on_block(tmp_path):
     # live: on_block per committed block
     live_ctx = _ctx(tmp_path, "live")
     live = _load_plugin()
     live.setup(live_ctx)
     for h in sorted(BLOCKS):
-        live.on_block(h, BLOCKS[h])
+        _feed(live, h, BLOCKS[h])
     assert live.ti.alias_owner("x") == "B"
 
     # the same chain, projected by a historical backfill
@@ -120,4 +128,109 @@ def test_rollback_still_lowers_an_anchor_above_the_rollback(tmp_path):
     p.ti.tokens_rollback(11)
     p.ti.aliases_rollback(11)
     assert p.ti.token_anchor() == 10 and p.ti.alias_anchor() == 10
+    p.teardown()
+
+
+# ------------------------------------------------------------------------- the store stays in step (4.7.0.3)
+def _token_chain(n):
+    """A issues at 2, then sends 1 to B in every third block: a wrong order or a skipped block shows."""
+    return {2: [_row(2, "A", "A", "iss", "token:issue", "tokx:1000000")],
+            **{h: [_row(h, "A", "B", "t%d" % h, "token:transfer", "tokx:1")] for h in range(3, n + 1, 3)}, n: []}
+
+
+def _state(ti):
+    with ti.store.txn() as txn:
+        return {db: [(bytes(k), bytes(v)) for k, v in txn.iterate(getattr(ti, db))]
+                for db in ("tokreg", "seen", "addrtok", "tokset", "alias_fwd", "alias_rev")}
+
+
+def _live(tmp_path, blocks):
+    p = _load_plugin()
+    p.setup(_ctx(tmp_path, "reference"))
+    for h in sorted(blocks):
+        _feed(p, h, blocks[h])
+    return p
+
+
+def test_error_inside_a_batch_loses_and_skips_nothing(tmp_path, monkeypatch):
+    chain = _token_chain(60)
+    ref = _live(tmp_path, chain)
+    p = _load_plugin()
+    p.setup(_ctx(tmp_path, "x"))
+    _commit(p.ctx, chain)
+    monkeypatch.setitem(p._catch_up.__func__.__globals__, "BATCH", 10)
+    real, calls = p.ti.apply_transfer, []
+
+    def flaky(*a):
+        calls.append(a[0])
+        if len(calls) == 10:
+            raise OSError("disk")
+        return real(*a)
+    monkeypatch.setattr(p.ti, "apply_transfer", flaky)
+    with pytest.raises(OSError):
+        p.backfill()
+    assert p._anchor() == p.ti.indexed_height() == 20            # block 30 failed: 21..30 are not in at all
+    _feed(p, 61, [])                                             # the next block closes the gap
+    p._worker and p._worker.join()
+    assert p._anchor() == 61 and _state(p.ti) == _state(ref.ti)
+    p.teardown()
+    ref.teardown()
+
+
+def test_failed_store_rollback_is_made_up_for(tmp_path):
+    p = _live(tmp_path, _token_chain(30))
+    p.ctx.ledger.rollback(20)                                    # the store never heard of it
+    _feed(p, 21, [_row(21, "A", "C", "other", "token:transfer", "tokx:5")])
+    assert p.ti.token_balance("tokx", "B") == 6 and p.ti.token_balance("tokx", "C") == 5
+    assert p._anchor() == p.ti.indexed_height() == 21
+    p.teardown()
+
+
+def test_long_history_is_projected_in_the_background_across_a_rollback(tmp_path, monkeypatch):
+    chain = _token_chain(300)
+    p = _load_plugin()
+    p.setup(_ctx(tmp_path, "x"))
+    _commit(p.ctx, chain)
+    glob = p._catch_up.__func__.__globals__
+    monkeypatch.setitem(glob, "BATCH", 5)
+    monkeypatch.setitem(glob, "INLINE", 10)
+    p.backfill()
+    worker = p._worker
+    p.ctx.ledger.rollback(200)
+    p.ti.tokens_rollback(201)
+    p.ti.aliases_rollback(201)
+    for h in range(201, 231):
+        _feed(p, h, [_row(h, "A", "C", "n%d" % h, "token:transfer", "tokx:1")])
+    for t in (worker, p._worker):
+        t and t.join()
+    assert p._anchor() == 230
+    assert p.ti.token_balance("tokx", "B") == 66 and p.ti.token_balance("tokx", "C") == 30
+    p.teardown()
+
+
+def test_names_that_fit_no_key_are_skipped(tmp_path):
+    long = "n" * 600
+    p = _live(tmp_path, {1: [
+        _row(1, "A", "A", "i1", "token:issue", long + ":5"), _row(1, "A", "A", "i2", "token:issue", ":5"),
+        _row(1, "A", "A", "i3", "token:issue", "nosupply"), _row(1, "A", "B", "t1", "token:transfer", long + ":1"),
+        _row(1, "A", "B", "t2", "token:transfer", ""), _row(1, "A", "A", "a1", "", "alias=" + long),
+        _row(1, "A", "A", "a2", "", "alias="), _row(1, "A", "A", "a3", "alias:free", long),
+        _row(1, "A", "A", "a4", "alias:transfer", "B"), _row(1, "A", "A", "a5", "alias:register", "ok")]})
+    assert p.ti.tokens_list() == [] and p.ti.aliases_of("A") == ["ok"] and p._anchor() == 1
+    p.teardown()
+
+
+def test_store_of_an_older_version_resumes_at_its_lower_anchor(tmp_path):
+    chain = _token_chain(30)
+    p = _live(tmp_path, chain)
+    want = _state(p.ti)
+    with p.ti.store.txn(write=True) as txn:                      # an interrupted run: transfers missing, anchor high
+        txn.put(p.ti.meta, b"version", b"2")
+        txn.put(p.ti.meta, b"alias_anchor", b"0")
+        for h in range(3, 10, 3):
+            txn.delete(p.ti.seen, b"t%d" % h)
+    p.ti.close()
+    p.setup(p.ctx)
+    p.backfill()
+    assert _state(p.ti) == want and p.ti.token_balance("tokx", "B") == 9
     p.teardown()

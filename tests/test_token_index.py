@@ -196,7 +196,7 @@ def test_on_disk_bytes_identical_to_direct_lmdb(tmp_path):
 
     # seq order: issue=1, transfer=2, noop=3, alias register=4
     assert on_disk["meta"] == {
-        b"seq": b"4", b"tok_anchor": b"9", b"alias_anchor": b"3",
+        b"seq": b"4", b"tok_anchor": b"9", b"alias_anchor": b"3", b"version": b"3",
     }
     assert on_disk["tokreg"] == {
         b"tokx": _json.dumps({"h": 5, "ts": 1000, "issuer": "ADDR_A",

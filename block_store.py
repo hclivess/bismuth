@@ -11,11 +11,14 @@ Sub-databases (all keys big-endian so LMDB's ordered keys give O(1) tips and ord
                   post-fork: one ``txrec`` blob per tx + the per-block address dict "a", doc/40)
   * ``hashes``  : raw block-hash bytes -> u64 height
   * ``pk``/``pkr``: public-key dedup (blake2b-32(key) -> id, id -> key)
-  * ``diff``    : u64 height -> difficulty text (the value the PoW check was satisfied against)
-  * ``sig``     : signature[:56] || 0x00 || s64 height || u16 idx -> ""   (txid / signature lookups)
+  * ``diff``    : u64 height -> difficulty text (the value the PoW check was satisfied against); a ledger installed
+                  from a snapshot starts at its checkpoint
+  * ``sig``     : signature[:56] || 0x00 || s64 height || u16 idx -> ""   (txid / signature lookups; not the
+                  post-fork coinbase, whose signature slot holds the nonce)
   * ``addr``    : role(0 sender, 1 recipient) || u8 len || address || s64 height || u16 idx -> ""
   * ``bal``     : address -> 4 x i128 LE (credited amount, rewards, debited amount, fees), integer units
-  * ``txid``    : raw content txid -> u64 height (post-fork rows, doc/29)
+  * ``txid``    : raw content txid -> u64 height (post-fork rows, doc/29); b"cb" || txid for a coinbase, which is
+                  no transaction the replay check may meet
   * ``pkref``   : address -> u64 first-seen height || pubkey (post-fork pubkey-by-reference, doc/40)
   * ``meta``    : b"schema", b"txcount", b"alloc" (fixed balance allocations, see ``set_allocations``)
 
@@ -55,6 +58,7 @@ H, TS, ADDR, RECIP, AMOUNT, SIG, PUB, HASH, FEE, REWARD, OP, OF = range(12)
 
 SIG_KEY_LEN = 56          # the legacy txid length: signature[:56]
 ROLE_SENDER, ROLE_RECIPIENT = 0, 1
+COINBASE_KEY = b"cb"      # prefix of a coinbase's txid key
 
 
 # --------------------------------------------------------------------------- column typing
@@ -317,17 +321,22 @@ class BlockStore:
     # ------------------------------------------------------------------ index maintenance
     def _index_rows(self, txn, height, rows, acc, fork_height, delete=False):
         """Write (or delete) the sig/addr/txid/pkref entries of one block + fold its balance deltas."""
-        put = (lambda db, k, v=b"": txn.delete(db, k)) if delete else (lambda db, k, v=b"": txn.put(db, k, v))
+        put = (lambda db, k: txn.delete(db, k)) if delete else (lambda db, k: txn.put(db, k, b""))
         sign = -1 if delete else 1
         post_fork = fork_height is not None and int(height) >= int(fork_height)
         for idx, r in enumerate(rows):
-            if _indexable_sig(r[SIG]):
+            nonce_slot = post_fork and is_coinbase_row(r)
+            if _indexable_sig(r[SIG]) and not nonce_slot:
                 put(self.sig, _sig_key(r[SIG], height, idx))
             put(self.addr, _addr_key(ROLE_SENDER, r[ADDR], height, idx))
             put(self.addr, _addr_key(ROLE_RECIPIENT, r[RECIP], height, idx))
             _fold(acc, r, sign)
             if post_fork:
-                put(self.txid, self._txid_key(txid_of(r, fork_height)), _hk(height))
+                key = (COINBASE_KEY if nonce_slot else b"") + self._txid_key(txid_of(r, fork_height))
+                if not delete:
+                    txn.put(self.txid, key, _hk(height))
+                elif txn.get(self.txid, key) == _hk(height):
+                    txn.delete(self.txid, key)
         if post_fork and delete:
             for r in rows:       # a registration made at this height goes with it (the caller deletes on rollback)
                 if not is_coinbase_row(r):
@@ -379,6 +388,11 @@ class BlockStore:
         return None
 
     # ------------------------------------------------------------------ write
+    def _append(self, txn, height, block_hash, rows, fork_height, keys, acc):
+        """One block's body and index entries; its balance changes go to ``acc``."""
+        self._put_body(txn, height, block_hash, rows, fork_height, keys)
+        self._index_rows(txn, height, rows, acc, fork_height)
+
     def commit_block(self, height, block_hash, rows, difficulty=None, fork_height=None):
         """Append one block atomically: body, hash index, difficulty, and every derived
         index (signature, address, balances, post-fork txid + pubkey registry). ``height`` must be tip+1."""
@@ -388,11 +402,10 @@ class BlockStore:
             tip = self._tip_in(txn, self.blocks)
             if tip is not None and height != tip + 1:
                 raise ValueError(f"commit_block: height {height} does not extend the tip {tip}")
-            self._put_body(txn, height, block_hash, rows, fork_height, {})
+            acc = {}
+            self._append(txn, height, block_hash, rows, fork_height, {}, acc)
             if difficulty is not None:
                 txn.put(self.diff, _hk(height), text(difficulty).encode())
-            acc = {}
-            self._index_rows(txn, height, [list(r) for r in rows], acc, fork_height)
             self._apply_balances(txn, acc)
             self._bump(txn, b"txcount", len(rows))
         self.store.write(commit)
@@ -430,20 +443,6 @@ class BlockStore:
             self.generation += 1
         return removed
 
-    def truncate(self, height, batch=2000):
-        """Drop the blocks above ``height`` WITHOUT touching the derived indexes: only for a store that is reindexed
-        right after (a snapshot). ``rollback`` is the consistent one."""
-        def drop(txn, db):
-            entries = list(itertools.islice(txn.range(db, start=_hk(int(height) + 1)), batch))
-            for k, v in entries:
-                if db is self.blocks:
-                    txn.delete(self.hashes, self._bh(_unpack(v)["h"]))
-                txn.delete(db, k)
-            return len(entries)
-        for db in (self.blocks, self.diff):
-            while self.store.write(lambda txn, db=db: drop(txn, db)):
-                pass
-
     def put_difficulties(self, items):
         """Backfill ``(height, difficulty)`` pairs in one transaction (store upgrade)."""
         items = list(items)
@@ -476,13 +475,57 @@ class BlockStore:
             txn.put(self.meta, b"alloc", _pack(alloc))
         self.store.write(put)
 
+    # A build spans many transactions. The schema mark is withheld until the last one, so a build that dies
+    # part-way leaves a store the node refuses to open instead of one it would run consensus on.
+    def _finish_build(self, acc, ntx, schema, difficulty=None):
+        def finish(txn):
+            v = txn.get(self.meta, b"alloc")
+            total = {a: list(d) for a, d in acc.items()}
+            for a, u in ({} if v is None else _unpack(v)).items():
+                total.setdefault(str(a), [0, 0, 0, 0])[1] += int(u)
+            self._apply_balances(txn, total)
+            txn.put(self.meta, b"txcount", _hk(ntx))
+            if difficulty is not None:
+                txn.put(self.diff, _hk(self._tip_in(txn, self.blocks)), text(difficulty).encode())
+            if schema is not None:
+                txn.put(self.meta, b"schema", schema)
+        self.store.write(finish)
+
+    @staticmethod
+    def _merge(acc, part):
+        for a, d in part.items():
+            acc[a] = [x + y for x, y in zip(acc[a], d)] if a in acc else d
+
+    def import_chain(self, blocks, difficulty, allocations, fork_height=None, batch=2000):
+        """Fill this EMPTY store with ``blocks``, an iterable of ``(height, block_hash, rows)`` from block 1 up.
+        ``difficulty`` is the last block's; the ones below it stay unrecorded."""
+        def start(txn):
+            if txn.count(self.blocks):
+                raise ValueError("import_chain needs an empty store")
+            txn.delete(self.meta, b"schema")
+            txn.put(self.meta, b"alloc", _pack({str(k): int(u) for k, u in allocations.items()}))
+        self.store.write(start)
+        blocks, acc, ntx, tip = iter(blocks), {}, 0, 0
+        while True:
+            chunk = list(itertools.islice(blocks, batch))
+            if not chunk:
+                break
+            if [h for h, _bh, _rows in chunk] != list(range(tip + 1, tip + 1 + len(chunk))):
+                raise ValueError(f"blocks after {tip} are not consecutive")
+            tip += len(chunk)
+
+            def append(txn, chunk=chunk):
+                part, keys = {}, {}
+                for height, block_hash, rows in chunk:
+                    self._append(txn, height, block_hash, rows, fork_height, keys, part)
+                return part
+            self._merge(acc, self.store.write(append))
+            ntx += sum(len(rows) for _h, _bh, rows in chunk)
+        self._finish_build(acc, ntx, str(SCHEMA).encode(), difficulty)
+
     def reindex(self, fork_height=None, batch=2000, progress=None):
         """Rebuild every derived index (sig, addr, bal, txid, pkref, txcount) from the blocks.
-        Recovery / upgrade tool; the live node maintains them incrementally in commit_block/rollback.
-
-        The rebuild spans many transactions, so the schema mark is withheld until it completes: a reindex
-        that dies part-way leaves a store the node refuses to open (half-built indexes, no balances)
-        instead of one it would run consensus on."""
+        Recovery / upgrade tool; the live node maintains them incrementally in commit_block/rollback."""
         def clear(txn):
             schema = txn.get(self.meta, b"schema")
             for db in (self.sig, self.addr, self.bal, self.txid, self.pkref):
@@ -493,11 +536,10 @@ class BlockStore:
         schema = self.store.write(clear)
         tip = self.tip() or 0
         acc, ntx = {}, 0
-        h = 1
-        while h <= tip:
-            hi = min(tip, h + batch - 1)
+        for lo in range(1, tip + 1, batch):
+            hi = min(tip, lo + batch - 1)
 
-            def index(txn, lo=h, hi=hi):
+            def index(txn, lo=lo, hi=hi):
                 part, n = {}, 0
                 for k, v in txn.range(self.blocks, start=_hk(lo), end=_hk(hi + 1)):
                     bh = _uh(k)
@@ -507,22 +549,10 @@ class BlockStore:
                 return part, n
             part, n = self.store.write(index)
             ntx += n
-            for a, d in part.items():
-                acc[a] = [x + y for x, y in zip(acc[a], d)] if a in acc else d
+            self._merge(acc, part)
             if progress:
                 progress(hi, tip)
-            h = hi + 1
-
-        def finish(txn):
-            v = txn.get(self.meta, b"alloc")
-            total = {a: list(d) for a, d in acc.items()}
-            for a, u in ({} if v is None else _unpack(v)).items():
-                total.setdefault(str(a), [0, 0, 0, 0])[1] += int(u)
-            self._apply_balances(txn, total)
-            txn.put(self.meta, b"txcount", _hk(ntx))
-            if schema is not None:
-                txn.put(self.meta, b"schema", schema)
-        self.store.write(finish)
+        self._finish_build(acc, ntx, schema)
         return ntx
 
     # ------------------------------------------------------------------ block reads
@@ -817,9 +847,10 @@ class BlockStore:
                 yield bytes(k).decode("utf-8", "replace"), tuple(_bal_unpack(v))
 
     # ------------------------------------------------------------------ txid / pubkey registry
-    def txid_height(self, txid):
+    def txid_height(self, txid, coinbase=False):
+        """The height of the post-fork transaction ``txid`` (``coinbase``: of the coinbase with that id), or None."""
         with self.store.txn() as txn:
-            v = txn.get(self.txid, self._txid_key(txid))
+            v = txn.get(self.txid, (COINBASE_KEY if coinbase else b"") + self._txid_key(txid))
         return _uh(v) if v is not None else None
 
     def pkref_get(self, address):

@@ -34,8 +34,9 @@ def test_txid_is_blake2b256_of_signature_buffer():
     assert len(got) == 64 and got == got.lower()
     # excludes signature/pubkey by construction (only 6 args) and is stable
     assert bismuth_serialize.tx_id(*f) == got
-    assert bismuth_serialize.signed_message(got) == bytes.fromhex(got)
-    assert len(bismuth_serialize.signed_message(got)) == 32
+    # what is signed: the binary txid from hf2 on, the legacy buffer before it
+    assert bismuth_serialize.signing_message(True, *f) == bytes.fromhex(bismuth_serialize.tx_id_v2_s(*f))
+    assert bismuth_serialize.signing_message(False, *f) == bismuth_serialize.signature_buffer(*f)
 
 
 def test_single_sig_ecdsa_detection():

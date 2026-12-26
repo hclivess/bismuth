@@ -11,6 +11,7 @@ for p in (ROOT, os.path.join(ROOT, "polysign")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import bismuth_serialize
 from polysign.signerfactory import SignerFactory
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +25,12 @@ for tx in signed.get("more", []) + [signed["tx"]]:
     ts, address, recipient, amount, signature, public_key, operation, openfield = tx
     SignerFactory.verify_tx_signature(False, ts, address, recipient, amount, operation, openfield,
                                       signature, public_key)
-print("NODE VERIFIER ACCEPTED the JS-signed txs (RSA-PKCS1-v1_5 / SHA-1 over the canonical buffer)")
+for tx, txid in zip(signed["post_fork"], signed["txids"]):
+    ts, address, recipient, amount, signature, public_key, operation, openfield = tx
+    assert bismuth_serialize.tx_id_v2_s(ts, address, recipient, amount, operation, openfield) == txid
+    SignerFactory.verify_tx_signature(True, ts, address, recipient, amount, operation, openfield,
+                                      signature, public_key)
+print("NODE VERIFIER ACCEPTED the JS-signed txs (RSA-PKCS1-v1_5 / SHA-1 over the canonical buffer, post-fork the content txid)")
 print("  address  :", address)
 print("  amount   :", amount)
 print("  operation:", operation)

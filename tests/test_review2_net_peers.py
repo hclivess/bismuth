@@ -71,9 +71,10 @@ def test_is_allowed_is_not_a_substring_match():
 
 def test_is_allowed_any_still_works():
     p = _peers(allowed="127.0.0.1, any")
-    assert p.is_allowed("8.8.8.8", "keygen")
+    assert p.is_allowed("8.8.8.8", "addlist")
+    assert p.is_allowed("127.0.0.1", "keygen") and not p.is_allowed("8.8.8.8", "keygen")     # a private key
     p = _peers(allowed=["127.0.0.1", "any"])     # a TOML list form
-    assert p.is_allowed("8.8.8.8", "keygen")
+    assert p.is_allowed("8.8.8.8", "addlist")
     p = _peers(allowed=["127.0.0.1"])
     assert not p.is_allowed("27.0.0.1", "keygen")
 

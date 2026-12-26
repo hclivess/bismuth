@@ -120,11 +120,9 @@ def tag_for_address(address, signature_str=""):
         return TAG_RECOVERABLE if _looks_recoverable_hex(signature_str) else TAG_ECDSA
     # versioned post-quantum / NIST families (ML-DSA, secp256r1) — map signer class -> tag
     try:
-        sc = SignerFactory._versioned_signer(a)
-        name = getattr(sc, "__name__", "")
         return {"SignerSECP256R1": TAG_SECP256R1, "SignerMLDSA44": TAG_MLDSA44,
-                "SignerMLDSA": TAG_MLDSA65, "SignerMLDSA65": TAG_MLDSA65,
-                "SignerMLDSA87": TAG_MLDSA87}.get(name, TAG_OPAQUE)
+                "SignerMLDSA65": TAG_MLDSA65,
+                "SignerMLDSA87": TAG_MLDSA87}.get(SignerFactory.versioned_signer_name(a), TAG_OPAQUE)
     except Exception:
         return TAG_OPAQUE
 
@@ -154,32 +152,3 @@ def to_wire(blob):
     """READ: packed blob -> byte-identical wire signature string (branches on the stored tag alone)."""
     tag, raw = unpack_signature(blob)
     return _encode(tag, raw)
-
-
-def is_canonical_wire_signature(signature_str, address, post_fork=False):
-    """ADMISSION/VALIDATION check (A2): is ``signature_str`` the ONE canonical wire encoding of its raw
-    bytes for the scheme ``address`` verifies with?
-
-    The signer decoders are lenient — ``base64.b64decode`` ignores non-alphabet junk and spare bits in the
-    final character, ``bytes.fromhex`` accepts uppercase and whitespace — so one signature has many wire
-    spellings that all verify. Signature dedup (mempool pool key, ledger ``signature_exists``, the in-block
-    set) compares exact strings, so a re-spelled signature would replay a confirmed tx. Rule:
-    - post-fork single-sig secp256k1 (the recoverable form, verified via ``bytes.fromhex``): lowercase,
-      even-length hex — ``bytes.fromhex(s).hex() == s``;
-    - every other scheme / era (RSA, legacy ECDSA DER, ED25519, ML-DSA, secp256r1, multisig — all verified
-      via ``b64decode``): strict padded base64 — ``b64encode(b64decode(s, validate=True)) == s``.
-    Every Bismuth signer emits exactly these forms, so honest txs always pass."""
-    s = signature_str if isinstance(signature_str, str) else str(signature_str)
-    recoverable = False
-    if post_fork:
-        try:
-            from polysign.signerfactory import SignerFactory
-            recoverable = SignerFactory.is_single_sig_ecdsa(str(address))
-        except Exception:
-            recoverable = False
-    try:
-        if recoverable:
-            return bytes.fromhex(s).hex() == s
-        return base64.b64encode(base64.b64decode(s, validate=True)).decode("ascii") == s
-    except Exception:
-        return False

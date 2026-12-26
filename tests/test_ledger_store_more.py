@@ -321,11 +321,11 @@ def test_dbhandler_sync_and_listing(db):
     assert [r[0] for r in db.address_rows(B, limit=2)] == [5, 4]
 
 
-def test_dbhandler_rollback_under_and_backup_higher(db):
+def test_dbhandler_rollback_under(db):
     removed = db.rollback_under(4)
     assert {r[0] for r in removed} == {4, 5}
     assert db.block_height_max() == 3
-    removed = db.backup_higher(3)
+    removed = db.rollback_under(3)
     assert {r[0] for r in removed} == {3}
 
 

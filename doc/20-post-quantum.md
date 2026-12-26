@@ -74,9 +74,9 @@ class SignerType(Enum):
     CRW = 1001
 ```
 
-The non-RSA signers are **lazy-loaded** (`_load_optional_signer` in `signerfactory.py`), so adding a
-signer with a heavy native dependency does **not** burden an RSA-only mainnet node until that signer is
-actually used. Verification is fully indirected: `digest.py` does not know what RSA is — it calls
+The non-RSA signers are imported on first use, so an RSA-only wallet or miner does not need their packages. A **node**
+needs all of them, because a block may carry any scheme: it checks this at startup
+(`signerfactory.require_all_signers`) and does not run without them. Verification is fully indirected: `digest.py` does not know what RSA is — it calls
 `SignerFactory.verify_bis_signature(...)`, which resolves the signer from the address and delegates.
 **A new algorithm plugs into exactly that seam.**
 
@@ -244,9 +244,7 @@ Four pieces:
    **address shape** (`address_to_signer`); a PQ family needs its own recognizable form — its own
    `_address_versions` prefix in `signer_mldsa.py`, yielding a distinct `Bis…`/prefixed address class
    that `address_to_signer` and `address_is_valid` learn to route. (The `hf2` serialization rework — now
-   byte-specified in [`29-hf2-serialization-v2.md`](29-hf2-serialization-v2.md) and still **design-stage**:
-   only the dormant Stage-0 siblings `bismuth_serialize.signature_buffer_v2` / `tx_id_v2` exist, with **no
-   consensus site routing through them yet** — moves sig/pubkey to canonical raw-byte encoding; a PQ tag
+   byte-specified in [`29-hf2-serialization-v2.md`](29-hf2-serialization-v2.md), moves sig/pubkey to canonical raw-byte encoding; a PQ tag
    fits cleanly into that post-fork encoding.) Note that the `hf2` **"public key by reference"** is the
    secp256k1 **ecrecover pubkey-DROP** ([18 §A](18-hardfork-hf2.md), single-sig-secp256k1-only) and does
    **not** apply to a non-recoverable ML-DSA key — a PQ tx still carries its ~2 KB pubkey on the wire; what

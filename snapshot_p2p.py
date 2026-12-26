@@ -12,35 +12,42 @@ are ON by default:
     proves it, and only then does ``chain_ops.bootstrap`` install it.
 
 Trust model: nothing in the stream is believed. The ledger checkpoint (``ledger_checkpoint``) commits to every row up
-to its height, and exactly that much of a snapshot is kept. The blocks above it are dropped and come through the
-ordinary sync, so there is one validator and no second, weaker proof for recent blocks. ``_download`` bounds size, disk
-and time. The rest runs in a child process, because a malformed env may crash liblmdb:
-  * ``prove`` compares the digest and what it does not cover (block format, hash and public-key indexes, the
-    difficulty the next block builds on),
-  * ``rebuild`` drops the blocks above and derives every other index, balances included, from the proven rows.
+to its height, and exactly that much of a snapshot is taken: ``build`` reads those rows, puts each in its one canonical
+form, digests that form and writes the same rows into a NEW ledger, which derives every index itself. Nothing else of
+the peer's env is ever used, so there is nothing else to check. The result counts only if the digest is the committed
+one. The blocks above the checkpoint come through the ordinary sync, so there is one validator and no second, weaker
+proof for recent blocks. ``_download`` bounds size, disk and time. ``build`` runs in a child process, because a
+malformed env may crash liblmdb.
 """
 import hashlib
 import json
+import multiprocessing
 import os
 import random
 import shutil
 import time
 import urllib.request
 
+import amounts
 import fork
 import ledger_checkpoint
 import ledger_genesis
-from block_store import HASH, SCHEMA, BlockStore, _hk, _uh, _unpack, typed_row
+from block_store import AMOUNT, FEE, HASH, REWARD, SCHEMA, TS, BlockStore, _hk, _uh, _unpack, numeric, text, units
 
 MAX_SNAPSHOT_BYTES = 64 * 1024 ** 3   # hard cap on a streamed env (``node.snapshot_max_bytes`` overrides)
 DISK_RESERVE = 2 * 1024 ** 3          # free space a download must always leave
-MIN_RATE = 256 * 1024                 # bytes/s a snapshot stream must average once RATE_GRACE_S has passed
-RATE_GRACE_S = 120
+MIN_RATE = 256 * 1024                 # bytes/s a snapshot stream must average, on both ends of it
+RATE_GRACE_S = 120                    # ... once this much time has passed
 MAX_ATTEMPTS = 3                      # snapshot sources tried before giving up
+BUILD_SILENCE_S = 3600                # a build that reports nothing for this long is stuck
 
 
 class SnapshotRefused(ValueError):
     pass
+
+
+class Stopped(Exception):
+    """The node is shutting down."""
 
 
 def _ledger(node):
@@ -87,10 +94,10 @@ def _get_json(url, timeout, max_bytes=64 * 1024):
     return json.loads(raw.decode("utf-8"))
 
 
-def _download(url, dest, timeout, max_bytes=MAX_SNAPSHOT_BYTES, size=None, sha256=None):
+def _download(url, dest, timeout, max_bytes=MAX_SNAPSHOT_BYTES, size=None, sha256=None, stopping=lambda: False):
     """Stream ``url`` into the NEW file ``dest``, bounded in size, disk use and time. The declared size
     (manifest ``size`` / Content-Length) and ``sha256`` (manifest) are enforced when the peer states them;
-    the current DB-direct stream states neither, so its integrity rests on ``prove``."""
+    the current DB-direct stream states neither, so its integrity rests on ``build``."""
     req = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
     tmp = dest + ".part"
     digest, got, t0 = hashlib.sha256(), 0, time.monotonic()
@@ -110,6 +117,8 @@ def _download(url, dest, timeout, max_bytes=MAX_SNAPSHOT_BYTES, size=None, sha25
         with os.fdopen(fd, "wb") as f:
             checked = 0
             while True:
+                if stopping():
+                    raise Stopped
                 b = r.read(1 << 20)
                 if not b:
                     break
@@ -186,132 +195,136 @@ def _check_complete(dest_dir):
         raise SnapshotRefused(f"truncated env: {have} of {need} bytes")
 
 
-def _check_public_keys(store, txn):
-    """The two halves of the public-key dictionary must agree: later blocks are stored through it."""
-    n = -1
-    for n, (k, pub) in enumerate(txn.iterate(store.pkr)):
-        at = txn.get(store.pk, hashlib.blake2b(bytes(pub), digest_size=32).digest())
-        if _uh(k) != n or at is None or _uh(at) != n:
-            raise SnapshotRefused(f"public-key index entry {n} is wrong")
-    if txn.count(store.pk) != n + 1:
-        raise SnapshotRefused("the public-key index has stray entries")
+def _canonical(row):
+    """The one form a ledger row has in this node's ledger, whatever the peer stored (``block_digest`` commits to its
+    fields only as text and units)."""
+    def money(v):
+        u = units(v)
+        return u if amounts.LEDGER_INTEGER else numeric(amounts.from_units(u))
+    row = [text(v) for v in row]
+    row[TS] = numeric("%.2f" % float(row[TS]))
+    for i in (AMOUNT, FEE, REWARD):
+        row[i] = money(numeric(row[i]))
+    return row
 
 
-def prove(store, checkpoint, progress=None):
-    """Raise ``SnapshotRefused`` unless blocks 1..checkpoint.height of ``store`` are exactly the committed history."""
+def committed_blocks(store, checkpoint, progress=None):
+    """Yield ``(height, block_hash, rows)`` for blocks 1..checkpoint.height of the untrusted ``store``, the rows in their
+    canonical form. Raises ``SnapshotRefused``, after the last one at the latest, unless they are the committed
+    history."""
     top = checkpoint.height
     if store.schema() != SCHEMA:
         raise SnapshotRefused(f"store schema {store.schema()}, need {SCHEMA}")
     if store.block_hash(top) != checkpoint.block_hash:
         raise SnapshotRefused(f"block {top} is not the checkpoint block")
-    if store.difficulty(top) != checkpoint.difficulty:
-        raise SnapshotRefused(f"difficulty {store.difficulty(top)} at block {top}, must be {checkpoint.difficulty}")
-
     state, want = ledger_checkpoint.EMPTY, 1
-    for lo in range(1, top + 1, ledger_checkpoint.BATCH):
-        hi = min(top, lo + ledger_checkpoint.BATCH - 1)
-        with store.store.txn() as txn:
-            for k, v in txn.range(store.blocks, start=_hk(lo), end=_hk(hi + 1)):
-                height, record = _uh(k), _unpack(v)
-                rows = store._expand(txn, height, record)
-                if height != want or not rows:
-                    raise SnapshotRefused(f"block {want} is missing or empty")
-                if any(isinstance(t, (bytes, bytearray, memoryview)) != fork.is_post_fork(checkpoint.fork_height, height)
-                       for t in record["t"]):
-                    raise SnapshotRefused(f"block {height}: stored in the wrong fork's format")
-                at = txn.get(store.hashes, store._bh(rows[0][HASH]))
-                if at is None or _uh(at) != height:
-                    raise SnapshotRefused(f"block {height} is wrongly indexed by its hash")
-                state = ledger_checkpoint.extend(
-                    state, ledger_checkpoint.block_digest(height, [typed_row(r) for r in rows]))
-                want += 1
-        if want != hi + 1:
-            raise SnapshotRefused(f"block {want} is missing or empty")
-        if progress:
-            progress(hi, top)
+    with store.store.txn() as txn:
+        for k, v in txn.range(store.blocks, start=_hk(1), end=_hk(top + 1)):
+            height, record = _uh(k), _unpack(v)
+            rows = store._expand(txn, height, record)
+            if height != want or not rows:
+                break
+            if any(isinstance(t, (bytes, bytearray, memoryview)) != fork.is_post_fork(checkpoint.fork_height, height)
+                   for t in record["t"]):
+                raise SnapshotRefused(f"block {height}: stored in the wrong fork's format")
+            rows = [[height] + _canonical(r)[1:] for r in rows]
+            state = ledger_checkpoint.extend(state, ledger_checkpoint.block_digest(height, rows))
+            yield height, rows[0][HASH], rows
+            want += 1
+            if progress and height % ledger_checkpoint.BATCH == 0:
+                progress(f"{height} of {top} blocks")
+    if want != top + 1:
+        raise SnapshotRefused(f"block {want} is missing or empty")
     if state.hex() != checkpoint.digest:
         raise SnapshotRefused(f"the history up to block {top} is not the committed one")
-    with store.store.txn() as txn:
-        _check_public_keys(store, txn)
 
 
-def rebuild(node, store, checkpoint, progress=None):
-    """Reduce a proven ``store`` to the committed history and build every derived index from its rows."""
-    store.truncate(checkpoint.height)
-    with store.store.txn() as txn:
-        if txn.count(store.hashes) != checkpoint.height:
-            raise SnapshotRefused("the block-hash index has stray entries")
-    store.set_allocations(ledger_genesis.allocations(node))
-    store.reindex(fork_height=checkpoint.fork_height, progress=progress)
-    store.sync()
-
-
-def _prove_and_rebuild(node, dest_dir, checkpoint, log=None):
-    """The child-process half of ``fetch_db_from_peers``."""
-    last = [time.monotonic()]
-
-    def progress(what):
-        def report(h, top):
-            if log and time.monotonic() - last[0] >= 60:
-                last[0] = time.monotonic()
-                log.warning(f"Status: snapshot: {what} block {h} of {top}")
-        return report
-
-    _check_complete(dest_dir)
-    store = BlockStore(dest_dir, readonly=True, sync=False)
+def build(src_dir, dest_dir, checkpoint, allocations, integer_amounts, progress=None):
+    """Write the committed history found in the env ``src_dir`` into a new ledger at ``dest_dir``. If this raises,
+    ``dest_dir`` holds no ledger a node would open."""
+    amounts.LEDGER_INTEGER = integer_amounts          # a spawned process starts with the default
+    _check_complete(src_dir)
+    src = BlockStore(src_dir, readonly=True, sync=False)
     try:
-        prove(store, checkpoint, progress("proving"))
-    finally:
-        store.close()
-    store = BlockStore(dest_dir, sync=False)
-    try:
-        rebuild(node, store, checkpoint, progress("indexing"))
-    finally:
-        store.close()
-
-
-def _isolated(fn, *args):
-    """Run ``fn(*args)`` in a forked child and return its result; an exception or a crash there raises
-    ``SnapshotRefused`` here."""
-    import multiprocessing
-    ctx = multiprocessing.get_context("fork")
-    rx, tx = ctx.Pipe(duplex=False)
-
-    def child():
+        dest = BlockStore(dest_dir, sync=False)
         try:
-            tx.send((True, fn(*args)))
-        except BaseException as e:
-            tx.send((False, f"{type(e).__name__}: {e}"))
+            dest.import_chain(committed_blocks(src, checkpoint, progress), checkpoint.difficulty, allocations,
+                              fork_height=checkpoint.fork_height, batch=ledger_checkpoint.BATCH)
+            if progress:
+                progress("writing it to disk")
+            dest.sync()
         finally:
-            tx.close()
-            os._exit(0)                          # no inherited atexit handlers
+            dest.close()
+    finally:
+        src.close()
 
-    proc = ctx.Process(target=child, daemon=True)
+
+def _child(tx, fn, args):
+    try:
+        result = ("done", fn(*args, progress=lambda what: tx.send(("progress", what))))
+    except BaseException as e:
+        result = ("failed", f"{type(e).__name__}: {e}")
+    tx.send(result)
+    tx.close()
+
+
+def _isolated(fn, *args, log=None, stopping=lambda: False):
+    """Run ``fn(*args, progress=...)`` in a process of its own; ``fn`` is a module-level function. An exception, a crash
+    or a long silence there raises ``SnapshotRefused`` here."""
+    ctx = multiprocessing.get_context("spawn")        # the one start method every platform has
+    rx, tx = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_child, args=(tx, fn, args), daemon=True)
     proc.start()
     tx.close()
+    heard = logged = time.monotonic()
     try:
-        ok, result = rx.recv()
-    except EOFError:
-        proc.join()
-        raise SnapshotRefused(f"the verifier died (exit code {proc.exitcode}): malformed env")
+        while True:
+            if stopping():
+                raise Stopped
+            if not rx.poll(1.0):
+                if time.monotonic() - heard > BUILD_SILENCE_S:
+                    raise SnapshotRefused("building the ledger got stuck")
+                continue
+            try:
+                kind, what = rx.recv()
+            except EOFError:
+                proc.join()
+                raise SnapshotRefused(f"the build process died (exit code {proc.exitcode}): malformed env")
+            heard = time.monotonic()
+            if kind == "failed":
+                raise SnapshotRefused(what)
+            if kind == "done":
+                return what
+            if log and heard - logged >= 60:
+                logged = heard
+                log.warning(f"Status: ledger snapshot: {what}")
     finally:
+        if proc.is_alive():
+            proc.join(5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join()
         rx.close()
-    proc.join()
-    if not ok:
-        raise SnapshotRefused(result)
-    return result
 
 
 def fetch_db_from_peers(node, cands, dest_dir, timeout=300, info_timeout=8):
-    """Stream a snapshot that reaches the network's checkpoint from one of ``cands`` into ``dest_dir`` and prove it
-    (module docstring). A refused source is dropped and the next one tried, up to MAX_ATTEMPTS. Returns ``dest_dir``,
-    now holding exactly the committed history, or None with nothing left there. Never raises."""
+    """Stream a snapshot that reaches the network's checkpoint from one of ``cands`` and build a ledger from it in
+    ``dest_dir`` (module docstring). A refused source is dropped and the next one tried, up to MAX_ATTEMPTS. Returns
+    ``dest_dir``, now holding exactly the committed history, or None with nothing left there. Never raises."""
     log = node.logger.app_log
+    peer_dir = dest_dir + ".peer"
+    for d in (dest_dir, peer_dir):               # left by a killed attempt
+        _discard_dir(d)
     checkpoint = ledger_checkpoint.of(node)
     if checkpoint is None:
         return None
+
+    def stopping():
+        return getattr(node, "IS_STOPPING", False)
     offers = []
     for host, port in cands:
+        if stopping():
+            return None
         try:
             info = _get_json(f"http://{host}:{port}/api/snapshot/info", info_timeout)
             if info.get("available") and info.get("db_direct") and int(info["height"]) >= checkpoint.height:
@@ -320,22 +333,31 @@ def fetch_db_from_peers(node, cands, dest_dir, timeout=300, info_timeout=8):
             continue
     random.shuffle(offers)                       # any of them will do: spread the load
     for host, port, info in offers[:MAX_ATTEMPTS]:
-        _discard_dir(dest_dir)
+        built = False
         try:
             log.warning(f"Status: ledger snapshot from {host}:{port}: downloading")
-            os.makedirs(dest_dir)
-            _download(f"http://{host}:{port}/api/snapshot", os.path.join(dest_dir, "data.mdb"), timeout,
-                      max_bytes=int(getattr(node, "snapshot_max_bytes", None) or MAX_SNAPSHOT_BYTES),
-                      size=info.get("size"), sha256=info.get("sha256"))
+            os.makedirs(peer_dir)
+            env = _download(f"http://{host}:{port}/api/snapshot", os.path.join(peer_dir, "data.mdb"), timeout,
+                            max_bytes=int(getattr(node, "snapshot_max_bytes", None) or MAX_SNAPSHOT_BYTES),
+                            size=info.get("size"), sha256=info.get("sha256"), stopping=stopping)
+            if shutil.disk_usage(peer_dir).free - DISK_RESERVE < os.path.getsize(env):
+                raise SnapshotRefused("not enough free disk space to build the ledger from the snapshot")
             log.warning(f"Status: ledger snapshot: proving every block up to {checkpoint.height} and building the "
-                        f"indexes (this takes a while)")
-            _isolated(_prove_and_rebuild, node, dest_dir, checkpoint, log)
-            try:                                 # reader slots of this process, not part of the ledger
+                        f"ledger from them (this takes a while)")
+            _isolated(build, peer_dir, dest_dir, checkpoint, ledger_genesis.allocations(node), amounts.LEDGER_INTEGER,
+                      log=log, stopping=stopping)
+            try:                                 # reader slots of that process, not part of the ledger
                 os.unlink(os.path.join(dest_dir, "lock.mdb"))
             except OSError:
                 pass
+            built = True
             return dest_dir
+        except Stopped:
+            return None
         except Exception as e:
-            _discard_dir(dest_dir)
             log.warning(f"Status: ledger snapshot from {host}:{port} refused: {e}")
+        finally:
+            _discard_dir(peer_dir)
+            if not built:
+                _discard_dir(dest_dir)
     return None

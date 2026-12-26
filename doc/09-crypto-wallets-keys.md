@@ -28,7 +28,7 @@ family is self-identifying):
 The ML-DSA family and secp256r1 keep their wallet key as a **32-byte seed** (deterministic KeyGen /
 key-derivation) and use a **hash-of-pubkey address** (`base58(version + sha256(pubkey) + checksum)`),
 exactly like RSA — the full pubkey rides in the tx's `public_key` field. Their crypto deps
-(`dilithium_py`, `cryptography`) are lazy-imported, so RSA-only nodes are unaffected. The post-quantum
+(`dilithium_py`, `cryptography`) are imported on first use, so an RSA-only wallet does not need them. A node does. The post-quantum
 ML-DSA signers are **inert on consensus** until a signalled `pq` fork (see [20](20-post-quantum.md)).
 
 ## `wallet.der`
@@ -74,8 +74,8 @@ address)`) recovers the signer via **ecrecover** and requires the derived addres
 — there is no explicit public key to check. **Low-s is enforced** (high-s/zero is rejected, never
 normalised) so the signature is non-malleable.
 
-Every other scheme keeps signing the frozen `signature_buffer` post-fork, and all of them get the
-content-hash txid as their canonical id. What goes into `public_key` differs:
+Every scheme signs the content txid post-fork, and it is the canonical id of every transaction. Signatures and keys are
+accepted in one spelling only. What goes into `public_key` differs:
 
 - **ED25519**: must be **empty**. The key is embedded in the address, the node takes it from there, and a
   tx that carries one is rejected.
@@ -91,7 +91,7 @@ to 8 dp. `block` is the height the tx is mined into and selects the size rule:
 
 - **pre-fork**: `size` = the characters of `openfield`; `operation` (30 characters at most) is free.
 - **post-fork**: `size` = the UTF-8 **bytes** of `openfield` plus the bytes of `operation` above
-  `FREE_OPERATION_BYTES`. Both fields are uncapped by themselves; the block limits bound the whole tx.
+  `FREE_OPERATION_BYTES` and the bytes of signature + public key above `FREE_WITNESS_BYTES` (2,048). Both fields are uncapped by themselves; the block limits bound the whole tx.
 
 `base` is the static `BASE_FEE = 0.01` when `base_fee is None`.
 This **static** formula is the **pre-fork** consensus fee — pinned by the characterization checks in

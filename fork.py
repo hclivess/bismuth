@@ -35,6 +35,15 @@ def has_fork_signal(openfield):
 # ordinary inert transaction data and never execute.
 
 
+def activation_params(node):
+    """(window, boundary, bury) of the activation rule. On mainnet they are consensus constants; the config
+    options shorten them on a test network only."""
+    if not (getattr(node, "is_regnet", False) or getattr(node, "is_testnet", False)):
+        return FORK2_WINDOW, FORK2_BOUNDARY, FORK2_BURY
+    return (int(getattr(node, "fork_window", FORK2_WINDOW)), int(getattr(node, "fork_boundary", FORK2_BOUNDARY)),
+            int(getattr(node, "fork_bury", FORK2_BURY)))
+
+
 def next_fork_boundary(height, boundary=FORK2_BOUNDARY):
     """The next multiple of ``boundary`` STRICTLY above ``height``."""
     return ((int(height) // boundary) + 1) * boundary
@@ -141,7 +150,7 @@ def lockin_path(ledger_path):
 
     The namespacing is load-bearing: mainnet (ledger.db) and regnet (regmode.db) share one
     static/ directory, and the earlier shared ``fork_lockin.json`` let a regnet test run hand a
-    restarting MAINNET node its regnet lock-in ({"hf2": 10}) — silently activating LWMA difficulty
+    restarting MAINNET node its regnet lock-in ({"hf2": 10}) — silently activating the hf2 difficulty
     and dynamic fees against the live chain (2026-06-09 incident). The legacy shared file is now
     ignored entirely."""
     base = _os.path.basename(ledger_path) or "ledger.db"
@@ -176,6 +185,12 @@ def load_locked_height(ledger_path, key):
         return int(v) if v is not None else None
     except Exception:
         return None
+
+
+def operator_pin(node):
+    """The activation height the operator pinned (BISMUTH_HF2_FORK_HEIGHT, else ``node.hf2_fork_height``), or None."""
+    pin = _os.environ.get("BISMUTH_HF2_FORK_HEIGHT") or getattr(node, "hf2_fork_height", None)
+    return int(pin) if pin not in (None, "", "0", 0) else None
 
 
 def load_lockin_height(ledger_path, key):

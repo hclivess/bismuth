@@ -9,8 +9,7 @@ identical under the available test coverage).
 ### Reintegration & wiring
 - **polysign vendored in-tree** (`polysign/`). It was an external pip dependency *and* gitignored, so
   it never shipped with the repo; legacy versions also fail to build on Python 3.12. The non-RSA
-  signers (coincurve/ed25519) are now **lazy-loaded**, so an RSA-only mainnet node depends only on
-  `pycryptodomex`. RSA signing/verification behavior is unchanged (verified by the test suite).
+  signers are imported on first use, so an RSA-only wallet depends only on `pycryptodomex`. A node needs all of them. RSA signing/verification behavior is unchanged (verified by the test suite).
 - **`from digest import *` removed from `node.py`.** The wildcard silently re-exported digest.py's own
   imports; because digest.py imports `regnet` only *locally*, `regnet` (and `os`) were undefined at
   regnet startup — the node crashed with `NameError`. Imports are now explicit. (`pyflakes` is clean
@@ -94,7 +93,7 @@ snapshot, else genesis + sync), and refuses to start on a store with an older sc
 - **`api_getblocksafterwhere` is hard-disabled** (`raise ValueError("Unsafe…")`): free-form
   where-conditions were never safe to evaluate; it needs a structured filter before re-exposure.
   `api_gettransaction_for_recipients` validates its recipient list but is a slow scan.
-- **`keygen` returns a private key** over the socket — localhost-only; a candidate for removal
+- **`keygen` returns a private key** over the socket — only to localhost or an address listed by name (never through `any`); a candidate for removal
   (`txsend`, which took one, is removed).
 - **Dead code**: `digest.block_already_exists` can never return
   `True` (its caller's `continue` is unreachable); a wrong return annotation on

@@ -81,7 +81,7 @@ Activation is the hf2 signalling itself (`fork.dynamic_fork_height`):
 - when the trailing window is all-signalled it locks in and activates at a buried boundary;
 - the digester caches `node.fork_height`; `block_height >= node.fork_height` ⇒ `new_pow=True`,
   fed to `check_block` (validation) and used by `miner.py` (mining) — the same height that gates
-  LWMA, fees and the serialization era.
+  the retarget, fees and the serialization era.
 
 So the miner runs old→new across the fork automatically: below the height it mines/validates sha224, at
 and above it mines/validates blake2b. The CPU paths already do this (`mining_heavy3.diffme_heavy3:87` —

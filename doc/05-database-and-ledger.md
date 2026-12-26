@@ -109,7 +109,7 @@ constructing one per thread is free. It keeps the semantic helpers the node has 
 | tip | `block_height_max`, `block_height_max_diff`, `last_block_hash`, `last_block_timestamp`, `last_mining_tx`, `block_max_ram`, `difflast` |
 | lookups | `block_height_from_hash`, `pubkeyget`, `annget`, `annverget`, `blocksync` (8-field sync form, ~500 KB cap), `latest_rows`, `address_rows`, `balance_get` |
 | tokens / aliases | `addfromalias`, `aliasget`, `aliasesget`, `tokens_user`, `tokens_rollback`, `aliases_rollback` — delegated to the `tokens_aliases` plugin's LMDB index ([27](27-plugins.md)) |
-| writes | `commit_block`, `rollback_under` (`backup_higher` alias), `clear_caches` |
+| writes | `commit_block`, `rollback_under`, `clear_caches` |
 
 Concurrency is LMDB's: any number of MVCC read snapshots, one writer. Readers in another process (e.g.
 `replay_verify.py`) see a consistent view while the node writes.

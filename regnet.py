@@ -99,7 +99,7 @@ def generate_one_block(blockhash, mempool_txs, node, db_handler):
             work_hash = bismuth_serialize.mining_hash_v2(block_send + [coinbase], blockhash)
         else:
             work_hash = blockhash
-        mining_condition = work_hash[0:diff_hex]
+        mining_condition = blockhash[0:diff_hex]     # what check_block looks for, whatever the work is over
 
         def _inner(s):     # the 224-bit inner digest fed to the Heavy3 anneal (blake2b post-fork)
             b = s.encode("utf-8")
@@ -176,7 +176,6 @@ def command(sdef, data, blockhash, node, db_handler):
             # reachable on a live chain).
             below = int(connections.receive(sdef))
             if getattr(node, "is_regnet", False):
-                from decimal import Decimal
                 import chain_ops
                 chain_ops.rollback(node, db_handler, below)
                 # reflect the new tip in the node's height pointers (a resync does this in production)
@@ -184,7 +183,7 @@ def command(sdef, data, blockhash, node, db_handler):
                 node.last_block = below - 1
                 row = db_handler.store.coinbase(below - 1)
                 if row:
-                    node.last_block_timestamp = Decimal(row[1])
+                    node.last_block_timestamp = db_handler.last_block_timestamp()
                     node.last_block_hash = row[7]
             connections.send(sdef, 'OK')
     except Exception as e:

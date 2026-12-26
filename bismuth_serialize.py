@@ -11,6 +11,7 @@ These functions reproduce the legacy forms EXACTLY and are locked by characteriz
 tests/test_characterization.py. DO NOT change their output.
 """
 import hashlib
+import unicodedata
 from decimal import Decimal
 
 __version__ = "0.0.1"
@@ -28,6 +29,18 @@ def signature_buffer(timestamp, address, recipient, amount, operation, openfield
     return str((timestamp, address, recipient, amount, operation, openfield)).encode("utf-8")
 
 
+# Emoji blocks whose every character has been printable since Unicode 13 (Python 3.9).
+_EMOJI = ((0x1F300, 0x1F64F), (0x1F680, 0x1F6C5), (0x1F90D, 0x1F971))
+
+
+def is_portable_text(text: str) -> bool:
+    """Does every Python version write the same ``signature_buffer`` for ``text``? ``repr`` escapes characters its
+    Unicode database does not know, so nodes disagree on a signature over a recently added character. True when
+    all of them are in Unicode 3.2 or in the emoji blocks above. Pre-fork admission policy, not a block rule."""
+    return text.isascii() or all(
+        unicodedata.ucd_3_2_0.category(c) != "Cn" or any(lo <= ord(c) <= hi for lo, hi in _EMOJI) for c in text)
+
+
 def tx_id(timestamp, address, recipient, amount, operation, openfield) -> str:
     """Post-hf2 content-addressed transaction id (nado model): BLAKE2b-256 (32 bytes) over the
     SAME frozen pre-image the signature is computed on (``signature_buffer``), hex-encoded -> 64 lowercase
@@ -40,11 +53,13 @@ def tx_id(timestamp, address, recipient, amount, operation, openfield) -> str:
         digest_size=32).hexdigest()
 
 
-def signed_message(txid_hex: str) -> bytes:
-    """Post-hf2 a single-sig secp256k1 signature signs the txid itself (Ethereum-shape: sign a 32-byte
-    content hash); every other scheme keeps signing the legacy ``signature_buffer``. This returns the 32 raw
-    bytes of the hex txid that a single-sig secp256k1 signer signs / is recovered over."""
-    return bytes.fromhex(txid_hex)
+def signing_message(post_fork, timestamp, address, recipient, amount, operation, openfield) -> bytes:
+    """The bytes a transaction signature is computed and verified over, whatever its scheme.
+
+    From hf2 on: the 32 raw bytes of the binary content txid (``tx_id_v2_s``). Before it: the legacy
+    ``signature_buffer``, whose ``repr`` depends on the Unicode version of the Python that runs it."""
+    fields = (timestamp, address, recipient, amount, operation, openfield)
+    return bytes.fromhex(tx_id_v2_s(*fields)) if post_fork else signature_buffer(*fields)
 
 
 def block_hash(transaction_list_converted, previous_hash: str) -> str:
@@ -110,9 +125,8 @@ def _v2_opof(operation, openfield) -> bytes:
 
 def signature_buffer_v2(timestamp_cs, address, recipient, amount_units, operation, openfield) -> bytes:
     """Post-hf2 canonical BINARY transaction pre-image (doc/29 §2.A): the exact bytes ``tx_id_v2`` hashes
-    into the content txid. Only a single-sig secp256k1 signature signs that txid post-fork; RSA / ED25519 /
-    ML-DSA / multisig keep signing the legacy ``signature_buffer``. ``timestamp_cs`` = integer centiseconds (preserves the
-    legacy '%.2f' precision), ``amount_units`` = integer atomic units (1 BIS = 1e8). Deterministic,
+    into the content txid, which every signature signs post-fork (``signing_message``). ``timestamp_cs`` = integer
+    centiseconds (preserves the legacy '%.2f' precision), ``amount_units`` = integer atomic units (1 BIS = 1e8). Deterministic,
     little-endian, length-prefixed; signature/public_key excluded. Layout (doc/41):
     MAGIC u8 | VERSION u8 | ts_cs u64 | amount u64 | addr(lp u8) | recip(lp u8) | FLAGS u8 | [op(lp u32)] | [of(lp u32)]
     — operation/openfield are omit-when-empty via FLAGS (see _v2_opof)."""

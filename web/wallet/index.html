@@ -144,17 +144,19 @@ async function nodePostTx(tx){
   if (j.accepted != null ? !j.accepted : !lines.some(l => l === "Success")) throw new Error(lines.pop() || "rejected by the node");
   return j;
 }
-// The fee this tx will pay (doc/09), from the node's live parameters; null when the node cannot be reached.
-async function txFee(operation, openfield){
-  try {
-    const f = await nodeGet("/api/fee");
-    const size = f.size_unit === "bytes"
-      ? btx.utf8Length(openfield) + Math.max(0, btx.utf8Length(operation) - f.free_operation_bytes)
-      : [...openfield].length;
-    const extra = operation === "token:issue" ? 10 : (openfield.startsWith("alias=") ? 1 : 0);
-    const fee = Number(f.base_fee) + size / f.size_divisor + extra;
-    return Number.isFinite(fee) ? fee.toFixed(8) : null;
-  } catch(e){ return null; }
+// The node's rules for the next block (doc/09); null when the node cannot be reached.
+async function feeParams(){
+  try { return await nodeGet("/api/fee"); } catch(e){ return null; }
+}
+// The fee this tx will pay, null when unknown.
+function txFee(f, operation, openfield){
+  if (!f) return null;
+  const size = f.size_unit === "bytes"
+    ? btx.utf8Length(openfield) + Math.max(0, btx.utf8Length(operation) - f.free_operation_bytes)
+    : [...openfield].length;
+  const extra = operation === "token:issue" ? 10 : (openfield.startsWith("alias=") ? 1 : 0);
+  const fee = Number(f.base_fee) + size / f.size_divisor + extra;
+  return Number.isFinite(fee) ? fee.toFixed(8) : null;
 }
 async function networkId(){
   try { const d = await nodeGet("/api/fork"); return (d && (d.network || d.genesis || d.fork_height!=null)) ? ("fork@"+d.fork_height) : "node"; }
@@ -312,7 +314,7 @@ async function handleRpc(origin, source, msg){
         if (!/^\d+(\.\d{1,8})?$/.test(value))
           return reply(origin, source, id, null, {code:4000,message:"amount must be a decimal string with at most 8 decimals"});
         const amount = btx.fmtAmount(value);
-        const fee = await txFee(operation, openfield);
+        const fee = txFee(await feeParams(), operation, openfield);
         const ok = await approve({
           title:"Approve transaction", origin,
           bodyHtml: kv("Site", origin) +
@@ -324,13 +326,17 @@ async function handleRpc(origin, source, msg){
           valueWarn: Number(amount) > 0 ? ("This transaction moves " + amount + " BIS of your funds.") : "" });
         if (!ok) return reply(origin, source, id, null, REJECTED());
 
-        // Build + sign with the in-origin key (bismuth-tx.js owns the canonical buffer/framing).
-        const built = btx.buildTx(wallet.account, recipient, amount, operation, openfield);
+        // Build + sign with the in-origin key (bismuth-tx.js owns the canonical buffer/framing). What is signed
+        // depends on the next block's rules, so ask again: the approval may have taken a while.
+        const rules = await feeParams();
+        if (!rules) return reply(origin, source, id, null, {code:4900,message:"node unreachable, nothing signed"});
+        const postFork = rules.fork_height != null && rules.next_height >= rules.fork_height;
+        const built = btx.buildTx(wallet.account, recipient, amount, operation, openfield, { postFork });
         if (method === "bismuth_signTransaction") return reply(origin, source, id, { tx: built.tx });
         // sendTransaction: submit to the node and return the txid echo.
         try {
           const res = await nodePostTx(built.tx);
-          const txid = (res.txids && res.txids[0]) || built.txidPrefix;
+          const txid = (res.txids && res.txids[0]) || built.txid;
           log("submitted tx -> " + txid);
           return reply(origin, source, id, { txid, result: res.result });
         } catch(e){

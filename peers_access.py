@@ -76,6 +76,8 @@ class PeersAccessMixin:
         if command in ('stop', 'addpeers'):
             return peer_ip == '127.0.0.1'
         allowed = self._allowed_set()
+        if command in ('keygen', 'keygenjson'):     # sends a private key in the clear: only to a named address
+            return peer_ip == '127.0.0.1' or peer_ip in allowed
         return peer_ip in allowed or "any" in allowed
 
     def _allowed_set(self):

@@ -12,7 +12,6 @@ from decimal import Decimal
 from typing import Any
 
 import essentials
-import sigbytes
 from essentials import address_is_rsa, MAX_TX_SIGNATURE_LEN, MAX_TX_PUBKEY_LEN
 from fork import is_post_fork
 from polysign.signerfactory import SignerFactory
@@ -143,14 +142,10 @@ class Transaction:
             raise ValueError("Signed zero amount")
 
         # Address validation
-        if not essentials.address_validate(self.received_address):
+        if not essentials.address_validate(self.received_address, post_fork):
             raise ValueError("Not a valid sender address")
-        if not essentials.address_validate(self.received_recipient):
+        if not essentials.address_validate(self.received_recipient, post_fork):
             raise ValueError("Not a valid recipient address")
-        # the address patterns end in "$", which also matches before a trailing newline
-        if post_fork and (
-                self.received_address.endswith("\n") or self.received_recipient.endswith("\n")):
-            raise ValueError("address ends in a newline")
 
         # doc/41 coinbase field bounds (post-fork). The coinbase is sig-less and fee-free, so its wire slots
         # are free, unauthenticated miner data; the mining-header slots (nonce/commitment) are hashed into the
@@ -173,17 +168,8 @@ class Transaction:
                 raise ValueError("post-fork coinbase openfield exceeds %d bytes"
                                  % essentials.COINBASE_FREEFIELD_MAX)
 
-        # A2: post-fork a NON-coinbase signature must be in its canonical wire encoding (strict padded
-        # base64, or lowercase even-length hex for the recoverable secp256k1 form). The decoders are lenient
-        # (spare bits in the last base64 char, junk chars, uppercase hex): this keeps ONE signature string per tx.
-        if post_fork and not is_coinbase and not sigbytes.is_canonical_wire_signature(
-                self.received_signature_enc, self.received_address, post_fork=True):
-            raise ValueError("post-fork signature is not canonically encoded")
-
         # Signature verification (expensive operation last). Fork-gated on the single hf2 fork_height:
-        # at/after it an ordinary single-sig secp256k1 tx is verified by ecrecover over the content txid
-        # (Ethereum-shape, public key dropped); pre-fork txs and post-fork RSA/ED25519/multisig keep the
-        # legacy buffer+explicit-pubkey verification.
+        # at/after it every scheme signs the content txid and has one accepted spelling.
         # hf2 §2.C: PRE-FORK the coinbase must be a legacy RSA address (frozen rule — a non-upgraded node
         # rejects a non-RSA coinbase, so an upgraded node must too, for chain-split safety). POST-FORK any
         # valid scheme may mine (already address_validate'd above; PoW + reward formula authorize it).

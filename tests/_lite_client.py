@@ -16,9 +16,10 @@ import essentials
 
 
 class LiteClient:
-    def __init__(self, wallet_file, ip="127.0.0.1", port=3030, timeout=30):
+    def __init__(self, wallet_file, ip="127.0.0.1", port=3030, timeout=30, api_port=None):
         self.ip = ip
         self.port = int(port)
+        self.api_port = int(api_port or self.port + 1)
         self.timeout = timeout
         # keys_load_new -> (key, pub_readable, priv_readable, encrypted, unlocked, pub_b64, address, keyfile)
         loaded = essentials.keys_load_new(wallet_file)
@@ -94,7 +95,7 @@ class LiteClient:
         timestamp = "%.2f" % (time.time() - 1)
         signed = essentials.sign_rsa(
             timestamp, self.address, recipient, amount, operation, data,
-            self.key, self.public_key_b64encoded,
+            self.key, self.public_key_b64encoded, post_fork=self._post_fork_next(),
         )
         if not signed:
             raise RuntimeError("local signing failed")
@@ -102,11 +103,11 @@ class LiteClient:
         self.command("mpinsert", [tx])
         return signed[4][:56]
 
-    def _post_fork_next(self, api_port=3031):
+    def _post_fork_next(self, api_port=None):
         """True iff the NEXT block (tip+1) is at/after the hf2 fork_height — i.e. a tx built now must use
-        the post-fork (Ethereum-shape single-sig) scheme. Reads /api/fork; defaults pre-fork if unreadable."""
+        sign the content txid. Reads /api/fork; defaults pre-fork if unreadable."""
         try:
-            url = "http://%s:%d/api/fork" % (self.ip, int(api_port))
+            url = "http://%s:%d/api/fork" % (self.ip, int(api_port or self.api_port))
             with urllib.request.urlopen(url, timeout=self.timeout) as r:
                 d = json.load(r)
             fh = d.get("fork_height")
@@ -139,21 +140,21 @@ class LiteClient:
         return tx[4][:56]
 
     # --- API submission (the post-hardfork write path; no socket) ----------
-    def api_submit(self, tx, api_port=3031):
+    def api_submit(self, tx, api_port=None):
         """Submit a signed 8-field tx over the REST API (POST /api/transaction) — the post-hardfork
         transport that replaces the socket mpinsert. Returns the parsed JSON response."""
-        url = "http://%s:%d/api/transaction" % (self.ip, int(api_port))
+        url = "http://%s:%d/api/transaction" % (self.ip, int(api_port or self.api_port))
         body = json.dumps({"transaction": list(tx)}).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             return json.load(r)
 
-    def send_via_api(self, recipient, amount, operation="", data="", api_port=3031):
+    def send_via_api(self, recipient, amount, operation="", data="", api_port=None):
         """Sign a tx with the RSA wallet and submit it over the REST API (not the socket). Returns txid."""
         timestamp = "%.2f" % (time.time() - 1)
         signed = essentials.sign_rsa(timestamp, self.address, recipient, amount, operation, data,
-                                     self.key, self.public_key_b64encoded)
+                                     self.key, self.public_key_b64encoded, post_fork=self._post_fork_next(api_port))
         if not signed:
             raise RuntimeError("local signing failed")
         self.api_submit(list(signed), api_port=api_port)

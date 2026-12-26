@@ -49,7 +49,7 @@ Layout:
 | `tests/test_api.py` | `api_ping`, `api_getbalance`, `api_getaddressinfo`, `api_gettransaction`, `api_getblockfromheight`, tokens/alias no-crash |
 | `tests/test_miner.py` | the built-in solo miner (`miner.py`) over regnet via `regtest_mine`/`regtest_powcheck`: embeds mempool txs, stamps the hf2 coinbase signal, mines real Heavy3, exercises the **dual-algo PoW** (sha224 vs blake2b anneal) ([21](21-mining.md)) |
 | `tests/test_pq_signer.py` | the **post-quantum** signer `polysign/signer_mldsa` (ML-DSA-65 / CRYSTALS-Dilithium3): sign/verify round-trips, deterministic-from-seed keys, hash-of-pubkey addresses ([20](20-post-quantum.md)) |
-| `tests/test_hf2_recoverable.py` | unit + adversarial coverage of the post-fork **recoverable-signature** path (ordinary single-sig secp256k1 only): signs the 32-byte content txid, 65-byte recoverable hex sig, `public_key` dropped, signer recovered via `ecrecover`, low-s enforced; verifies RSA/ED25519/native-multisig keep their legacy signing ([18](18-hardfork-hf2.md)) |
+| `tests/test_hf2_recoverable.py` | unit + adversarial coverage of the post-fork **recoverable-signature** path (ordinary single-sig secp256k1 only): signs the 32-byte content txid, 65-byte recoverable hex sig, `public_key` dropped, signer recovered via `ecrecover`, low-s enforced; the other schemes sign the same txid ([18](18-hardfork-hf2.md)) |
 | `tests/test_hf2_fork_transition.py` | regnet fork-transition over the wire: pre-fork **reject** of recoverable txs, post-fork **accept**, **reject-legacy** (post-fork single-sig must use the new path), and **content-txid lookup** (a 64-char lowercase-hex query resolves the on-read content hash; everything else hits the legacy signature-prefix match) ([18](18-hardfork-hf2.md)) |
 | `tests/test_tokens_aliases_plugin.py` | token + alias lifecycle through the `tokens_aliases` plugin: token issue/transfer, `alias:register`/`alias:transfer`/`alias:free`, and **reorg rollback** of the plugin's side-index ([27](27-plugins.md)) |
 | `tests/regnet_smoke.py` | a standalone (non-pytest) gate — see below |
@@ -57,7 +57,7 @@ Layout:
 | `tests/config_custom.toml` | regnet test config (`regnet = true`, `heavy = false`, `port = "3030"`), copied to the repo root as `config_custom.toml` |
 
 Beyond the above, the suite carries a broader consensus / fork / storage set — e.g. `test_fee_dynamics`,
-`test_difficulty_lwma`, `test_fork_wiring`, `test_consensus_invariants`, `test_replay`,
+`test_difficulty_hf2`, `test_fork_wiring`, `test_consensus_invariants`, `test_replay`,
 `test_characterization`, `test_integer_storage`, and `test_rollback_reorg` / `test_rollback_autorecover`.
 
 `tests/regnet_smoke.py` is a fast, standalone check (no pytest): start `python3 node.py regnet2`, then
@@ -65,9 +65,8 @@ Beyond the above, the suite carries a broader consensus / fork / storage set —
 sign+verify round trip, and pins the fee formula — handy as a quick gate or in constrained
 environments.
 
-There is no hosted test CI: run the suite locally (`cp tests/config_custom.toml . && python3 -m pytest -v`,
-installing `requirements-node.txt` + `tests/requirements.txt` first). The only workflow is the release
-build below.
+The release build runs only the node-free part of the suite. Run the whole of it locally (`cp tests/config_custom.toml . && python3 -m pytest -v`,
+installing `requirements-node.txt` + `tests/requirements.txt` first).
 
 ## Gated multi-process node tests
 
@@ -109,9 +108,9 @@ Snapshots need no tooling: a node serves its ledger **DB-direct** on demand (`/a
 - `auto-install/bis-node-alone-install.sh` — unattended Ubuntu node setup (swap, OS limits, deps,
   source download; the node bootstraps its LMDB ledger from peers on first start). Note: firewall config is commented out and the node
   is expected to start post-reboot via an external mechanism.
-- `.github/workflows/release.yml` — **automated release binaries.** On a `v*` tag push (or manual
-  `workflow_dispatch` for an existing tag) it builds a standalone `node` executable for **Windows, Linux
-  and macOS** with PyInstaller (onefile, Python 3.11 — ed25519's sdist is broken on 3.12) and uploads
-  them to the GitHub Release. Trigger for an existing tag:
-  `gh workflow run release.yml -f tag=vX.Y.Z`. The node reads `config.toml` from its working dir
-  (restored from `config.toml.example` when it is missing and the template is present); a clearnet node needs nothing else.
+- `.github/workflows/release.yml` — **automated release binaries.** On a `v*` tag push it runs the node-free
+  tests on **Windows, Linux and macOS**, builds each system's archive with `build.py` (PyInstaller, one folder,
+  Python 3.11 — ed25519's sdist is broken on 3.12), checks the archive with `tests/packaged_smoke.py` and attaches
+  it, with a `.sha256`, to the GitHub Release. `gh workflow run release.yml` does the same without a release
+  (add `-f tag=vX.Y.Z` to attach to an existing one). `BISMUTH_SELFTEST=1` makes the program check itself and exit
+  (`selftest.py`). A packaged node uses the folder it is started in if that has a `config.toml`, else its own.

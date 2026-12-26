@@ -15,6 +15,7 @@
 //     raw_sig   = RSASSA-PKCS1-v1_5_sign(privkey, digest)  (PKCS1_v1_5)
 //     signature = base64( raw_sig )                        (sign_buffer_for_bis: single b64 of the raw sig)
 //     public_key= base64( PEM_public_key_string )          (keys_load_new: b64encode(public_key_readable.utf8))
+//     (from hf2 on the 32-byte content txid is signed instead of this buffer: contentTxid, opts.postFork)
 //     address   = sha224( PEM_public_key_string ).hexdigest()  (56 hex; the RSA address)
 //
 //   The wire tx is the 8-field tuple, field order = bismuth_serialize.TX_FIELDS:
@@ -111,6 +112,81 @@ export function signatureBuffer(timestamp, address, recipient, amount, operation
   return (typeof TextEncoder !== "undefined") ? new TextEncoder().encode(s) : _utf8(s);
 }
 
+// ----------------------------------------------------------------- the content txid (from hf2 on)
+const M64 = (1n << 64n) - 1n;
+const B2B_IV = [
+  0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
+  0x510e527fade682d1n, 0x9b05688c2b3e6c1fn, 0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n];
+const B2B_SIGMA = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+  [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+  [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+  [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+  [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+  [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+  [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+  [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+  [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]];
+
+// BLAKE2b with a 32-byte digest (RFC 7693, no key).
+export function blake2b256(data) {
+  const h = B2B_IV.slice();
+  h[0] ^= 0x01010020n;
+  const rotr = (x, n) => ((x >> n) | (x << (64n - n))) & M64;
+  const blocks = Math.max(1, Math.ceil(data.length / 128));
+  for (let b = 0; b < blocks; b++) {
+    const block = new Uint8Array(128);
+    block.set(data.subarray(b * 128, (b + 1) * 128));
+    const view = new DataView(block.buffer);
+    const m = [];
+    for (let i = 0; i < 16; i++) m.push(view.getBigUint64(i * 8, true));
+    const last = b === blocks - 1;
+    const v = h.concat(B2B_IV);
+    v[12] ^= BigInt(last ? data.length : (b + 1) * 128);
+    if (last) v[14] ^= M64;
+    const mix = (a, b, c, d, x, y) => {
+      v[a] = (v[a] + v[b] + x) & M64; v[d] = rotr(v[d] ^ v[a], 32n);
+      v[c] = (v[c] + v[d]) & M64;     v[b] = rotr(v[b] ^ v[c], 24n);
+      v[a] = (v[a] + v[b] + y) & M64; v[d] = rotr(v[d] ^ v[a], 16n);
+      v[c] = (v[c] + v[d]) & M64;     v[b] = rotr(v[b] ^ v[c], 63n);
+    };
+    for (let r = 0; r < 12; r++) {
+      const s = B2B_SIGMA[r % 10];
+      mix(0, 4, 8, 12, m[s[0]], m[s[1]]);   mix(1, 5, 9, 13, m[s[2]], m[s[3]]);
+      mix(2, 6, 10, 14, m[s[4]], m[s[5]]);  mix(3, 7, 11, 15, m[s[6]], m[s[7]]);
+      mix(0, 5, 10, 15, m[s[8]], m[s[9]]);  mix(1, 6, 11, 12, m[s[10]], m[s[11]]);
+      mix(2, 7, 8, 13, m[s[12]], m[s[13]]); mix(3, 4, 9, 14, m[s[14]], m[s[15]]);
+    }
+    for (let i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i + 8];
+  }
+  const out = new Uint8Array(32);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < 4; i++) view.setBigUint64(i * 8, h[i], true);
+  return out;
+}
+
+function le(x, width) {
+  let v = BigInt(x);
+  const out = new Uint8Array(width);
+  for (let i = 0; i < width; i++) { out[i] = Number(v & 0xffn); v >>= 8n; }
+  return out;
+}
+
+// The 32 bytes every signature signs from hf2 on: blake2b-256 of bismuth_serialize.signature_buffer_v2.
+// timestamp ("%.2f") and amount ("%.8f") are the canonical wire strings.
+export function contentTxid(timestamp, address, recipient, amount, operation, openfield) {
+  const utf8 = (s) => (typeof TextEncoder !== "undefined") ? new TextEncoder().encode(s) : _utf8(s);
+  const field = (s, width) => { const b = utf8(s); return concat([le(b.length, width), b]); };
+  const flags = (operation ? 1 : 0) | (openfield ? 2 : 0);
+  return blake2b256(concat([
+    new Uint8Array([0xb2, 0x02]),
+    le(timestamp.replace(".", ""), 8), le(amount.replace(".", ""), 8),
+    field(address, 1), field(recipient, 1), new Uint8Array([flags]),
+    operation ? field(operation, 4) : new Uint8Array(0),
+    openfield ? field(openfield, 4) : new Uint8Array(0)]));
+}
+
 // Size of a field in UTF-8 bytes (what post-fork fees are charged on).
 export function utf8Length(s) {
   return (typeof TextEncoder !== "undefined") ? new TextEncoder().encode(s).length : _utf8(s).length;
@@ -162,16 +238,18 @@ export function fmtAmount(amount) {
 // in node tests, by crypto.createSign('RSA-SHA1'). This module never touches the private key.
 
 // Signed tx. operation/openfield supplied by caller (plain transfer, token:transfer, alias=..., ...).
+// opts.postFork: the next block is at/after hf2 (`next_height` >= `fork_height` of GET /api/fee).
 export function buildTx(signer, recipient, value, operation, openfield, opts) {
   opts = opts || {};
   const timestamp = fmtTimestamp(opts.timestamp != null ? opts.timestamp : (Date.now() / 1000));
   const amount = fmtAmount(value);
   const address = signer.address;
-  const buffer = signatureBuffer(timestamp, address, recipient, amount, operation || "", openfield || "");
+  const fields = [timestamp, address, recipient, amount, operation || "", openfield || ""];
+  const buffer = opts.postFork ? contentTxid(...fields) : signatureBuffer(...fields);
   const signature = signer.signRsaSha1(buffer);
   const publicKey = signer.publicKeyB64;
   const tx = [timestamp, address, recipient, amount, signature, publicKey, operation || "", openfield || ""];
-  return { tx, buffer, txidPrefix: signature.slice(0, 56) };
+  return { tx, buffer, txid: opts.postFork ? hex(buffer) : signature.slice(0, 56) };
 }
 
 // POST body for rest_api_write POST /api/transaction.

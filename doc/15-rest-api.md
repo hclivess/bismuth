@@ -40,8 +40,8 @@ duplicate, format), so the endpoint is a new transport, not a new consensus rule
 | `GET /api/difficulty` | the current difficulty tuple as a named object |
 | `GET /api/block/height/{n}` | `{block_height, transactions[]}` |
 | `GET /api/block/hash/{hash}` | `{block_hash, block_height, transactions[]}` |
-| `GET /api/blocks/since/{h}?limit=N` | positive-height blocks after `h` (`limit` ≤ 1000) — for parallel sync |
-| `GET /api/blocks/range/{start}/{end}` | blocks in `[start, end]` (span capped at 1000) — for parallel sync |
+| `GET /api/blocks/since/{h}?limit=N` | positive-height blocks after `h` (`limit` ≤ 1000, about 8 MB) — for parallel sync |
+| `GET /api/blocks/range/{start}/{end}` | blocks in `[start, end]` (at most 1000 blocks or about 8 MB) — for parallel sync. `end` in the answer is the last height covered; ask again from `end + 1` |
 | `GET /api/balance/{address}` | `{address, balance}` (O(1) from the ledger's `bal` index, `BlockStore.balance`) |
 | `GET /api/transaction/{txid}` | a transaction, **shape-dispatched** by the id: a 64-char lowercase-hex id resolves the post-fork content-hash txid with one read of the ledger's `txid` index; anything else matches by legacy signature prefix (index range read) |
 | `GET /api/address/{address}/transactions?limit=N&offset=M` | txs of an address, newest first (`limit` ≤ 500; `offset` skips the first M, so a client can page through the whole history) |

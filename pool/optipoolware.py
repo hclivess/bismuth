@@ -282,7 +282,11 @@ def _pool_rewards(since, paid_to):
     hi = lowest                             # the lowest block may be cut off mid-page: read it again
     while hi is not None and hi > max(0, paid_to or 0):
         lo = max(1, (paid_to or 0) + 1, hi - WALK_SPAN + 1)
-        blocks = _node_get("/blocks/range/%d/%d" % (lo, hi), timeout=60)["blocks"]
+        blocks, at = [], lo
+        while at <= hi:                     # the node ends a large answer early; `end` says where
+            r = _node_get("/blocks/range/%d/%d" % (at, hi), timeout=60)
+            blocks += r["blocks"]
+            at = max(at, int(r.get("end", hi))) + 1
         if {int(b["block_height"]) for b in blocks} != set(range(lo, hi + 1)):
             raise ValueError("incomplete block range %d..%d" % (lo, hi))
         done = False
@@ -404,7 +408,7 @@ def settle():
             app_log.warning("Payout to {} of {} does not cover the fee {}; deferred".format(recipient, units, fee))
             continue
         try:
-            tx = _sign_payment(recipient, units - fee)
+            tx = _sign_payment(recipient, units - fee, fork.is_post_fork(fork_height, next_height))
             store.start_payment(recipient, units, tx)
             _send_payment(tx)
         except Exception as e:
@@ -449,11 +453,12 @@ def _find_payment(tx):
     return int(found["block_height"])
 
 
-def _sign_payment(recipient, units):
-    """A signed 8-field tx paying ``units``: over the frozen 6-field buffer, by the shared wallet signer."""
+def _sign_payment(recipient, units, post_fork):
+    """A signed 8-field tx paying ``units``, by the shared wallet signer."""
     timestamp = '%.2f' % (time.time() - 5)       # clock-skew margin: the node refuses future txs
     amount = "%d.%08d" % divmod(units, UNIT)
-    signed = essentials.sign_rsa(timestamp, address, recipient, amount, "0", "pool", key, public_key_hashed)
+    signed = essentials.sign_rsa(timestamp, address, recipient, amount, "0", "pool", key, public_key_hashed,
+                                 post_fork)
     if not signed:
         raise ValueError("signing failed")
     # hf2 pubkey-by-reference (doc/40): omit the pool's RSA pubkey when the node confirms it is registered (a
@@ -481,9 +486,11 @@ def _send_payment(tx):
 
 def s_test(testString):
     """A payable miner address. Was "56 alnum chars incl. one of a-f", which let non-hex junk through (its
-    payouts are rejected by the node yet the shares are marked paid); use the node's own address check."""
+    payouts are rejected by the node yet the shares are marked paid); use the node's own address check, with the
+    checksum: nobody can spend from a mistyped address."""
     try:
-        return isinstance(testString, str) and len(testString) <= 128 and bool(essentials.address_validate(testString))
+        return (isinstance(testString, str) and len(testString) <= 128
+                and bool(essentials.address_validate(testString, post_fork=True)))
     except Exception:
         return False
 

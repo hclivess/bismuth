@@ -108,9 +108,15 @@ def get_difficulty(host, port, timeout=DEFAULT_TIMEOUT):
 def fetch_range(host, port, start, end, timeout=DEFAULT_TIMEOUT):
     """Blocks in the inclusive ``[start, end]`` height range as a list of
     ``{"block_height", "transactions"}`` dicts, ascending. Raises on HTTP/parse error."""
-    data = _get_json("{}/blocks/range/{}/{}".format(base_url(host, port), int(start), int(end)),
-                     timeout=timeout)
-    return data.get("blocks", [])
+    blocks = []
+    while start <= end:                       # a peer ends a large answer early; `end` says where
+        data = _get_json("{}/blocks/range/{}/{}".format(base_url(host, port), int(start), int(end)),
+                         timeout=timeout)
+        blocks += data.get("blocks", [])
+        if not start <= int(data.get("end", end)) < end:
+            break
+        start = int(data["end"]) + 1
+    return blocks
 
 
 def parallel_fetch(host, port, start, end, chunk=DEFAULT_CHUNK, workers=DEFAULT_WORKERS,
@@ -147,7 +153,8 @@ def fetch_sync_range(host, port, start, end, timeout=DEFAULT_TIMEOUT):
     """Blocks in ``[start, end]`` as CONSENSUS-FAITHFUL digester tuples. Prefers the compact BINARY
     transport (``?format=binary`` -> sync_codec, ~30-40% of JSON); auto-falls back to ``?format=sync``
     JSON against a peer that doesn't serve binary. Either way the public key is kept base64-encoded as
-    stored, so each block feeds straight to the digester / re-hash without corrupting the signed bytes."""
+    stored, so each block feeds straight to the digester / re-hash without corrupting the signed bytes.
+    One request: where the blocks are large the peer ends the answer before ``end``."""
     # try the compact binary transport first
     try:
         url = "{}/blocks/range/{}/{}?format=binary".format(base_url(host, port), int(start), int(end))
@@ -167,7 +174,8 @@ def fetch_sync_range(host, port, start, end, timeout=DEFAULT_TIMEOUT):
 
 def parallel_fetch_sync(host, port, start, end, chunk=DEFAULT_CHUNK, workers=DEFAULT_WORKERS,
                         timeout=DEFAULT_TIMEOUT):
-    """Concurrent ``fetch_sync_range`` over ``[start, end]``; all blocks sorted ascending by height."""
+    """Concurrent ``fetch_sync_range`` over ``[start, end]``; all blocks sorted ascending by height. There are
+    gaps where a peer ended a chunk early."""
     if end < start:
         return []
     spans = [(s, min(s + chunk - 1, end)) for s in range(start, end + 1, chunk)]

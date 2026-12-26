@@ -294,7 +294,7 @@ def test_malformed_url_is_a_bad_request(serve):
     s.close()
 
 
-def test_probe_works_on_a_copy_of_the_txid_set(monkeypatch):
+def test_probe_works_on_a_copy_of_the_pool(monkeypatch):
     held = []
 
     class Probe:
@@ -302,14 +302,15 @@ def test_probe_works_on_a_copy_of_the_txid_set(monkeypatch):
             pass
 
         def merge(self, txs, *a):
-            held.append((self._txids is live._txids, dict(self._txids)))
-            self._txids["probe"] = 1
+            held.append(dict(self.pool.txids))
+            self.pool.add(("1", "a", "b", "1", "probe sig", "", "", ""), txid="probe")
             return ["Success"]
-    live = SimpleNamespace(lock=threading.RLock(), config=None, db_lock=None, testnet=False, _txs={}, _txids={"t": 1})
+    live = SimpleNamespace(lock=threading.RLock(), config=None, db_lock=None, testnet=False, pool=mp.TxPool())
+    live.pool.add(("1", "a", "b", "1", "sig", "", "", ""), txid="t")
     monkeypatch.setattr(mp, "MEMPOOL", live)
     monkeypatch.setattr(mp, "Mempool", Probe)
     assert api_common.probe_transactions(None, json.loads(SUBMIT), None, None) == [(True, "")]
-    assert held == [(False, {"t": 1})] and live._txids == {"t": 1}
+    assert held == [{"t": "sig"}] and live.pool.txids == {"t": "sig"} and list(live.pool.rows) == ["sig"]
 
 
 # ------------------------------------------------------------------------------------- client address

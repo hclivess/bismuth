@@ -70,10 +70,10 @@ fork:
   **`public_key` field is DROPPED** (left empty) — the node recovers the signer via ecrecover and requires
   the recovered address to equal the sender, enforcing low-s. The node selects this path fork-aware in
   `SignerFactory.verify_tx_signature(post_fork, …)`, gated on `is_single_sig_ecdsa(address)`.
-- **Post-fork ED25519** signs the canonical `signature_buffer` and leaves `public_key` **empty** too: the key is
-  read from the address, and a tx that carries one is rejected.
-- **RSA and native multisig** sign the same buffer with the explicit key (or redeem), which may be left empty once
-  it is registered on chain (doc/40).
+- **Post-fork ED25519** signs the same content txid and leaves `public_key` **empty** too: the key is read from the
+  address, and a tx that carries one is rejected.
+- **Post-fork RSA, native multisig and ML-DSA** sign the content txid with the explicit key (or redeem), which may be
+  left empty once it is registered on chain (doc/40).
 
 ### Tests (`tests/test_hd_wallet.py`)
 Offline: address validity + factory routing, determinism, per-index/account/change uniqueness, seed

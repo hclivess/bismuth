@@ -9,9 +9,9 @@ import sys
 import amounts
 
 import essentials
-from quantizer import quantize_two
 
 import block_store
+import difficulty
 import ledger_checkpoint
 
 
@@ -42,9 +42,7 @@ class DbHandler:
         return None if tip is None else self.store.block_hash(tip)
 
     def last_block_timestamp(self):
-        tip = self.store.tip()
-        cb = self.store.coinbase(tip) if tip is not None else None
-        return quantize_two(cb[block_store.TS]) if cb else quantize_two(0)
+        return difficulty.parent_timestamp(self.store, self._fork_height())
 
     def last_mining_tx(self):
         """The tip block's mining tx (typed row)."""
@@ -81,10 +79,16 @@ class DbHandler:
         return result
 
     def _genesis_op(self, node, operation, default):
-        for r in self.store.address_rows(node.genesis, role="sender", limit=None):
-            if r[block_store.OP] == operation:
-                return r[block_store.OF]
-        return default
+        """The newest transaction of the genesis address with ``operation``, looked up once per block."""
+        tip = self.store.tip(), getattr(self.store, "generation", 0)
+        cache = getattr(node, "_genesis_ops", None)
+        if cache is None or cache[0] != tip:
+            found = {}
+            for r in self.store.address_rows(node.genesis, role="sender", limit=None):
+                if r[block_store.OP] in ("ann", "annver"):
+                    found.setdefault(r[block_store.OP], r[block_store.OF])
+            cache = node._genesis_ops = (tip, found)
+        return cache[1].get(operation, default)
 
     def annverget(self, node):
         return self._genesis_op(node, "annver", "?")
@@ -186,9 +190,6 @@ class DbHandler:
         removed = self.store.rollback(int(block_height) - 1, fork_height=self._fork_height())
         self.clear_caches()
         return removed
-
-    def backup_higher(self, block_height):
-        return self.rollback_under(block_height)
 
     def clear_caches(self):
         self._pubkey_cache.clear()

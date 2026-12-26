@@ -192,7 +192,7 @@ RSA (the scheme in dominant use on the public network today), secp256k1, Ed25519
 and native multisignature (the last three activate as spendable sender families only at hf2) &#8212; selected by the
 sender&#8217;s address rather than hard-coded into consensus, which
 positions the protocol to adopt post-quantum signatures without redefining how it thinks about identity. The
-modernized serialization, content-addressed transaction identity, BLAKE2b proof of work, LWMA difficulty, and
+modernized serialization, content-addressed transaction identity, BLAKE2b proof of work, a windowless difficulty retarget, and
 responsive fees take effect together at the <em class="term">hf2</em> upgrade. As of the date of this document the
 public network has not activated hf2, so a holder should not assume the hf2 features are live on the public network
 yet; their status is set out in Section&#160;14.</p>
@@ -353,13 +353,13 @@ activation the inner hash is SHA-224: the network mines and validates the SHA-22
 and the BLAKE2b form at and above it, with everything else about the work identical (Section&#160;14).</p>
 
 <h2 id="s4">4. Difficulty and block timing</h2>
-<p>The chain targets a sixty-second block interval. Difficulty is retargeted by an LWMA rule: a linearly weighted
-moving average of recent solve times whose adjustment is symmetric in the logarithmic work domain, so the chain
-responds to sustained fast and sustained slow blocks under the same law. It clamps individual solve times to resist
-timestamp manipulation, bounds the per-step change, and computes entirely in fixed-precision decimal arithmetic so
-that every platform derives an identical target. The earlier difficulty rule was a feedback controller over a 1,440-block window, asymmetric &#8212; quick to raise difficulty and
-slow to lower it &#8212; which punished a small, bursty network when transient hashpower arrived and then left; the
-LWMA, over a 60-block window, is the symmetric replacement. That earlier controller was the
+<p>The chain targets a sixty-second block interval. Every block moves the difficulty by one step that depends only on
+the time that block took: two units, one doubling of the work, for each hour the chain runs ahead of schedule, and the
+same downwards for each hour it falls behind. Difficulty is logarithmic, so the steps add up to the distance between
+the chain and its schedule; there is no averaging window to oscillate in, and a miner who shifts a timestamp moves the
+following step back by as much. A block counts as at most six minutes slow, and the rule is computed in integers, so
+every platform derives an identical target. The earlier difficulty rule was a feedback controller over a 1,440-block window, asymmetric &#8212; quick to raise difficulty and
+slow to lower it &#8212; which punished a small, bursty network when transient hashpower arrived and then left. That earlier controller was the
 subject of peer-reviewed control-systems analysis [2,&#160;3], which is cited among the prior-art
 &#8220;Other Publications&#8221; of IBM&#8217;s patent US&#160;10,880,073, <em class="term">Optimizing Performance of a
 Blockchain</em> (granted 2020) [15].</p>
@@ -507,7 +507,7 @@ second signal: one marker governs the whole bundle.</p>
 <p>As of the date of this document, hf2 has not locked in or activated on the public network, and until it does the
 public network runs the predecessor ruleset: SHA-224 Heavy3, the feedback-controller difficulty, signature-derived
 transaction identifiers, text-form signing and block hashing, and the fixed base fee.
-The hf2 features &#8212; BLAKE2b Heavy3, LWMA difficulty, binary and integer serialization, content-addressed
+The hf2 features &#8212; BLAKE2b Heavy3, the difficulty retarget, binary and integer serialization, content-addressed
 identity, recoverable secp256k1 signatures, coinbase compaction and reward maturity, the responsive base fee,
 and the base-layer sender families a pre-fork node refuses (native-multisignature, NIST&#160;P-256, and ML-DSA
 senders) &#8212; are implemented and exercised on the development network and in the test suite, but a holder should not assume
@@ -759,7 +759,7 @@ holder&#8217;s jurisdiction and may change, and the regulatory characterisation 
 document could be assessed differently by a competent authority.</li>
 <li><b>Risks of project implementation.</b> The coordinated <em class="term">hf2</em> upgrade is miner-activated and,
 as of the date of this document, has not activated on the public network; the features it carries (BLAKE2b proof of
-work, LWMA difficulty, content-addressed identity, and the others in Section&#160;14) are inert on the public network
+work, the difficulty retarget, content-addressed identity, and the others in Section&#160;14) are inert on the public network
 until then. Activation depends on miner adoption and may be delayed, may not occur, or may surface defects on
 activation. These risks are mitigated by gating each change behind a single deterministic on-chain activation height,
 by replay-verifying every storage and serialization change to be byte-identical across the boundary, and by the

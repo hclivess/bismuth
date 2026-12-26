@@ -164,8 +164,8 @@ def test_mempool_is_in_memory_and_ordered(store):
 
     mp = mempool.Mempool(Log(), Cfg(), threading.Lock())
     now = "%.2f" % time.time()      # templates withhold expired/expiring txs, so the rows must be current
-    mp._txs["x"] = (now, A, B, "1.00000000", "x", "pk", "", "", 100)
-    mp._txs["y"] = (now, A, B, "5.00000000", "y", "pk", "", "", 200)
+    mp.pool.add((now, A, B, "1.00000000", "x", "pk", "", "", 100))
+    mp.pool.add((now, A, B, "5.00000000", "y", "pk", "", "alias=y", 200))
     assert [t[4] for t in mp.transactions()] == ["y", "x"]
     assert [t[4] for t in mp.transactions(since=150)] == ["y"]
     assert mp.sig_check("x") and mp.count() == 2

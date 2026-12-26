@@ -69,6 +69,14 @@ def _commit(ctx, blocks):
         ctx.ledger.commit_block(h, "%040x" % h, rows)
 
 
+def _feed(p, height, rows):
+    """Commit the block (and empty ones up to it) to the plugin's ledger and hand each to the plugin, like digest."""
+    for h in range((p.ctx.ledger.tip() or 0) + 1, height + 1):
+        block = rows if h == height else []
+        p.ctx.ledger.commit_block(h, "%040x" % h, [list(r) for r in block])
+        p.on_block(h, block)
+
+
 def test_always_enabled(tmp_path):
     p = _load_plugin()
     p.setup(_ctx(tmp_path))
@@ -93,8 +101,8 @@ def test_on_block_projects_token_lifecycle(tmp_path):
     assert ti is not None
 
     # issue to self at h=5, then transfer A->B at h=8 (separate blocks)
-    p.on_block(5, [_row(5, "A", "A", "s_issue", "token:issue", "tokx:1000000")])
-    p.on_block(8, [_row(8, "A", "B", "s_t1", "token:transfer", "tokx:400000")])
+    _feed(p, 5, [_row(5, "A", "A", "s_issue", "token:issue", "tokx:1000000")])
+    _feed(p, 8, [_row(8, "A", "B", "s_t1", "token:transfer", "tokx:400000")])
     assert ti.token_balance("tokx", "A") == 600000
     assert ti.token_balance("tokx", "B") == 400000
 
@@ -112,7 +120,7 @@ def test_on_block_same_block_issue_then_transfer(tmp_path):
     p.setup(_ctx(tmp_path))
     ti = p.services()["token_index"]
     # issue AND transfer in the SAME block: two-pass (issue first) means the transfer sees the token...
-    p.on_block(5, [_row(5, "A", "A", "s_issue", "token:issue", "tokx:1000000"),
+    _feed(p, 5, [_row(5, "A", "A", "s_issue", "token:issue", "tokx:1000000"),
                    _row(5, "A", "B", "s_t1", "token:transfer", "tokx:100000")])
     # ...but the same-block CREDIT rule (credit at height < h) means B's just-received 100000 isn't
     # immediately re-spendable; A could send because its issuance credit is at the same height but debit<=h.
@@ -126,8 +134,8 @@ def test_alias_projection_and_first_claimant(tmp_path):
     p = _load_plugin()
     p.setup(_ctx(tmp_path))
     ti = p.services()["token_index"]
-    p.on_block(3, [_row(3, "ALICE", "ALICE", "sa", "", "alias=alice")])
-    p.on_block(7, [_row(7, "MALLORY", "MALLORY", "sb", "", "alias=alice")])   # later claim loses
+    _feed(p, 3, [_row(3, "ALICE", "ALICE", "sa", "", "alias=alice")])
+    _feed(p, 7, [_row(7, "MALLORY", "MALLORY", "sb", "", "alias=alice")])   # later claim loses
     assert ti.addfromalias("alice") == "ALICE"
     assert ti.aliasget("ALICE") == [["alice"]]
     p.teardown()
@@ -166,33 +174,33 @@ def test_alias_register_transfer_free(tmp_path):
     p.setup(_ctx(tmp_path))
     ti = p.services()["token_index"]
 
-    p.on_block(3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alice")])
+    _feed(p, 3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alice")])
     assert ti.alias_owner("alice") == "ALICE"
     assert ti.addfromalias("alice") == "ALICE"
     assert ti.aliasget("ALICE") == [["alice"]]
 
     # duplicate register loses (first claimant keeps it)
-    p.on_block(4, [_row(4, "MALLORY", "MALLORY", "s2", "alias:register", "alice")])
+    _feed(p, 4, [_row(4, "MALLORY", "MALLORY", "s2", "alias:register", "alice")])
     assert ti.alias_owner("alice") == "ALICE"
 
     # transfer ALICE -> BOB ("recipient:alias")
-    p.on_block(5, [_row(5, "ALICE", "ALICE", "s3", "alias:transfer", "BOB:alice")])
+    _feed(p, 5, [_row(5, "ALICE", "ALICE", "s3", "alias:transfer", "BOB:alice")])
     assert ti.alias_owner("alice") == "BOB"
     assert ti.aliasget("BOB") == [["alice"]]
     assert ti.aliasget("ALICE") == [["ALICE"]]      # ALICE no longer owns it -> address fallback
 
     # a non-owner transfer is a no-op
-    p.on_block(6, [_row(6, "ALICE", "ALICE", "s4", "alias:transfer", "EVE:alice")])
+    _feed(p, 6, [_row(6, "ALICE", "ALICE", "s4", "alias:transfer", "EVE:alice")])
     assert ti.alias_owner("alice") == "BOB"
 
     # free by the owner makes it claimable again
-    p.on_block(7, [_row(7, "BOB", "BOB", "s5", "alias:free", "alice")])
+    _feed(p, 7, [_row(7, "BOB", "BOB", "s5", "alias:free", "alice")])
     assert ti.alias_owner("alice") is None
     assert ti.addfromalias("alice") == "No alias"
     assert ti.aliasget("BOB") == [["BOB"]]
 
     # re-register after free
-    p.on_block(8, [_row(8, "CAROL", "CAROL", "s6", "alias:register", "alice")])
+    _feed(p, 8, [_row(8, "CAROL", "CAROL", "s6", "alias:register", "alice")])
     assert ti.alias_owner("alice") == "CAROL"
     p.teardown()
 
@@ -202,9 +210,9 @@ def test_alias_ops_rollback(tmp_path):
     p = _load_plugin()
     p.setup(_ctx(tmp_path))
     ti = p.services()["token_index"]
-    p.on_block(3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alice")])
-    p.on_block(5, [_row(5, "ALICE", "ALICE", "s2", "alias:transfer", "BOB:alice")])
-    p.on_block(7, [_row(7, "BOB", "BOB", "s3", "alias:free", "alice")])
+    _feed(p, 3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alice")])
+    _feed(p, 5, [_row(5, "ALICE", "ALICE", "s2", "alias:transfer", "BOB:alice")])
+    _feed(p, 7, [_row(7, "BOB", "BOB", "s3", "alias:free", "alice")])
     assert ti.alias_owner("alice") is None
 
     ti.aliases_rollback(7)                            # undo free -> BOB owns again
@@ -226,7 +234,7 @@ def test_alias_register_no_legacy_double_claim(tmp_path):
     p = _load_plugin()
     p.setup(_ctx(tmp_path))
     ti = p.services()["token_index"]
-    p.on_block(3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alias=evil")])
+    _feed(p, 3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alias=evil")])
     assert ti.alias_owner("alias=evil") == "ALICE"    # the structured register name is claimed
     assert ti.alias_owner("evil") is None             # ...and the legacy name is NOT also claimed
     p.teardown()
@@ -238,9 +246,9 @@ def test_alias_self_transfer_is_noop(tmp_path):
     p = _load_plugin()
     p.setup(_ctx(tmp_path))
     ti = p.services()["token_index"]
-    p.on_block(3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alice")])
+    _feed(p, 3, [_row(3, "ALICE", "ALICE", "s1", "alias:register", "alice")])
     assert ti.alias_owner("alice") == "ALICE"
-    p.on_block(4, [_row(4, "ALICE", "ALICE", "s2", "alias:transfer", "ALICE:alice")])   # self-transfer
+    _feed(p, 4, [_row(4, "ALICE", "ALICE", "s2", "alias:transfer", "ALICE:alice")])   # self-transfer
     assert ti.alias_owner("alice") == "ALICE"         # unchanged
     p.teardown()
 

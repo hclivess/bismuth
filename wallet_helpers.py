@@ -3,8 +3,8 @@ Wallet & key management for Bismuth.
 
 RSA keypair generation / load / save / unlock and transaction signing (``sign_rsa``). Lifted out of
 ``essentials`` (and re-exported there for compatibility) so the key-handling cluster lives in one
-focused module. Consensus note: ``sign_rsa`` routes through the frozen
-``bismuth_serialize.signature_buffer`` — the signing-buffer bytes are unchanged.
+focused module. Consensus note: ``sign_rsa`` signs
+``bismuth_serialize.signing_message``, the bytes the node verifies.
 """
 import base64
 import getpass
@@ -28,7 +28,9 @@ def amount_str(amount) -> str:
     return amounts.from_units(amounts.to_units(amount))
 
 
-def sign_rsa(timestamp, address, recipient, amount, operation, openfield, key, public_key_b64encoded) -> Union[bool, tuple]:
+def sign_rsa(timestamp, address, recipient, amount, operation, openfield, key, public_key_b64encoded,
+             post_fork=False) -> Union[bool, tuple]:
+    """Sign a tx with an RSA key. ``post_fork``: is it for a block at/after hf2 (which signs the content txid)?"""
     # TODO: move, make use of polysign module
     if not key:
         raise BaseException("The wallet is locked, you need to provide a decrypted key")
@@ -37,7 +39,7 @@ def sign_rsa(timestamp, address, recipient, amount, operation, openfield, key, p
         # the node's quantize_eight) — byte-identical to the old '%.8f' % float(amount) for normal inputs
         amount = amount_str(amount)
         transaction = (str(timestamp), str(address), str(recipient), amount, str(operation), str(openfield))
-        buffer = bismuth_serialize.signature_buffer(*transaction)
+        buffer = bismuth_serialize.signing_message(post_fork, *transaction)
         signer = SignerFactory.from_private_key(key.exportKey().decode("utf-8"), SignerType.RSA)
         signature_enc = signer.sign_buffer_for_bis(buffer)
         # Extra: recheck - Raises if Error

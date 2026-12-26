@@ -33,7 +33,7 @@ Two kinds of modernization, and they must not be confused:
 Framework — **built**: the coinbase-signal **writer** (`regnet.py`; upgraded miners set `hf2`), the
 `/api/fork` readiness view (`rest_api.py` → `fork.fork_status`), and the live `block_height >= fork_height`
 **gate** in `digest` — which already keys the binary block hash, the content txid + recoverable
-signatures, coinbase maturity, dynamic fees, the blake2b PoW and the LWMA retarget. Each change below slots behind that one gate, replay-validated against pre-fork
+signatures, coinbase maturity, dynamic fees, the blake2b PoW and the difficulty retarget. Each change below slots behind that one gate, replay-validated against pre-fork
 blocks (unchanged).
 
 ## What `hf2` bundles
@@ -57,33 +57,19 @@ implemented spec (`tests/test_hf2_recoverable.py`, `tests/test_hf2_fork_transiti
 **single-sig** txs adopt the Ethereum-style identity model, borrowing only its *shape* — we keep
 blake2b (the doc/18-D hash choice), **not** keccak/RLP/EIP-155.
 
-**1. txid content (what is hashed).** The txid is computed over the **frozen
-`bismuth_serialize.signature_buffer` fields** — exactly the six fields that have always been signed,
-in order:
+**1. txid content (what is hashed).** The six fields that have always been signed (timestamp, address, recipient, amount,
+operation, openfield) in their canonical binary form ([doc/29](29-hf2-serialization-v2.md) §2.A):
 
 ```
-content_bytes = bismuth_serialize.signature_buffer(timestamp, address, recipient, amount, operation, openfield)
-txid          = blake2b(content_bytes, digest_size=32).hexdigest()   # 64-hex, lowercase
+txid = blake2b(signature_buffer_v2(...), digest_size=32).hexdigest()   # bismuth_serialize.tx_id_v2, 64 hex, lowercase
 ```
 
-`signature` and `public_key` are **excluded** from the content (just as Ethereum excludes
-`v,r,s`). *Justification:* this is the smallest possible consensus delta — the six-field tuple is
-already the frozen, characterization-locked signing pre-image (`signature_buffer`,
-`bismuth_serialize.py:22`), so the txid is a pure function of bytes the network already agreed to
-sign. Nothing new about *what* is committed; only that its blake2b-256 digest becomes the canonical
-id and the signed message. Excluding the signature makes the id **content-derived and malleability-free**
-(unlike `signature[:56]`, which is a slice of a non-deterministic ECDSA signature).
+`signature` and `public_key` are **excluded**, so the id depends on the content alone and re-encoding a signature does
+not change it (unlike `signature[:56]`).
 
-**2. The signed message becomes the txid.** Post-fork, single-sig signing/verification is over the
-**32 raw txid bytes**, not the buffer:
-
-```
-message = bytes.fromhex(txid)          # 32 bytes
-sig     = ecdsa_sign_recoverable(privkey, message)     # hasher=None — message is already the digest
-```
-
-So the relationship is `sig over unhex(blake2b(content))`. (Pre-fork stays `sig over content`
-directly — the buffer itself.)
+**2. The signed message becomes the txid.** Post-fork **every scheme** signs and verifies the **32 raw txid bytes**
+(`bismuth_serialize.signing_message`). The legacy buffer is a Python `repr`, whose spelling of some characters depends on
+the Unicode version of the interpreter, so nodes could disagree about a signature. Nothing post-fork depends on it.
 
 **3. Signatures become recoverable compact secp256k1.** Post-fork single-sig signatures are
 **65-byte recoverable compact** `r(32) || s(32) || recovery_id(1)`, stored **hex** (130 chars), not
@@ -100,32 +86,22 @@ if SignerECDSA.public_key_to_address(recovered_pub) != tx['address']:
     reject                                              # "spend from wrong address"
 ```
 
-This is implemented in the single fork-aware verifier `SignerFactory.verify_tx_signature`
-(`polysign/signerfactory.py:173-188`), called by BOTH the digester (`digest_tx.py:108`) and the
-mempool (`mempool.py:402`): post-fork single-sig dispatches to ecrecover-over-txid, every other case
-(pre-fork, post-fork RSA / ED25519 / multisig) keeps the legacy explicit-pubkey buffer check.
+This is implemented in the one verifier `SignerFactory.verify_tx_signature`, called by the digester and the mempool.
 `public_key` is stored as the empty string post-fork (the
 column stays for schema/replay continuity; pre-fork rows keep their base64 pubkey). *Justification:*
 ecrecover makes the pubkey 1:1 derivable from (txid, sig), so carrying it is redundant — this is
 exactly section A's "public key by reference". It only works for key-recoverable schemes, hence
 single-sig (secp256k1 ECDSA) only.
 
-**5. Scope — single-sig ONLY.** ecrecover/drop-pubkey applies **only** to ordinary single-sig
-secp256k1 senders.
-  - **RSA senders** are not key-recoverable and KEEP their legacy path post-fork: explicit pubkey +
-    signing over the **frozen `signature_buffer`** (RSA can't ecrecover, and the recoverable-sig path is
-    secp256k1-only). The coinbase is RSA-gated and is a special unsigned-value case — see note 8.
-  - **MULTISIG senders** (`SignerFactory.address_is_multisig`, doc/23) KEEP their legacy scheme intact:
-    explicit pubkeys + N-of-M verification over the **frozen `signature_buffer`**. Multisig does **NOT**
-    sign the txid and does **NOT** drop pubkeys — only ordinary single-sig secp256k1 moves to the
-    recoverable/ecrecover path. The digest multisig gate (`digest.py:572-585`) is unchanged.
-  - **ED25519 and ML-DSA senders** likewise keep the legacy path (explicit pubkey + frozen buffer).
+**5. The other schemes.** They sign the txid too, but cannot be recovered from a signature:
+  - **ED25519**: the key is embedded in the address, so `public_key` must be empty.
+  - **RSA, multisig, ML-DSA, secp256r1**: the key (or redeem) travels in `public_key`, or is left empty once it is
+    registered on chain (doc/40).
+  - Every signature and key is accepted in one spelling only (canonical base64, or lowercase hex for secp256k1).
 
 **6. Content txid: derived from the row, indexed, shape-dispatched lookup.** The canonical
 content-hash txid is computed from the stored row by `essentials.format_raw_tx` / `block_store.txid_of`,
-which rebuild the signed `'%.8f'` amount string via `amounts.ledger_value` (so it is **storage-mode
-agnostic** — same id whether the row holds a decimal or integer units) and feed the frozen six-field
-pre-image to `bismuth_serialize.tx_id` (= `blake2b`). Pre-fork rows (or callers with no `fork_height`)
+which feed its six content fields to `bismuth_serialize.tx_id_v2_s`. Pre-fork rows (or callers with no `fork_height`)
 keep the `signature[:56]` slice byte-for-byte. `commit_block` records each post-fork txid in the ledger's
 `txid` sub-db (txid → height), maintained and rolled back in the block transaction, so lookup is O(1).
 
@@ -145,23 +121,8 @@ base64, so it contains `+/=` or uppercase and **cannot** match `^[0-9a-f]{64}$`)
 legacy prefix. The txid never enters `bismuth_serialize.TX_FIELDS` / the block-hash pre-image, so block
 hashes are untouched by construction.
 
-**7. The integer-amount serialization freeze (byte-stability at the fork).** The txid content is only
-byte-stable if `signature_buffer`'s `amount` (and `timestamp`) string form is frozen at the fork.
-Today every signer/verifier reconstructs `amount` as `'%.8f' % float(amount)` and `timestamp` as
-`'%.2f'` *before* calling `signature_buffer` (`wallet_helpers.py:29`, `digest_tx.py:49,56`,
-`mempool.py` buffer build). Integer-amount storage (`ledger_integer_amounts`) is explicitly designed to keep these
-*display/consensus-edge* strings identical — storage holds integer units, but the bytes fed to
-`signature_buffer` are reconstructed via `amounts.from_units` to the **same `'%.8f'` decimal string**.
-**Decision:** the hf2 txid content keeps the existing `signature_buffer` field bytes verbatim — i.e.
-`amount` is the `'%.8f'` decimal string and `timestamp` the `'%.2f'` string, UTF-8 `repr`-of-tuple, as
-frozen by `test_consensus_signature_buffer_is_frozen`. We do **not** switch the txid pre-image to raw
-integer units, because (a) that would be a *second* byte change layered on the id change with no
-benefit, and (b) keeping the frozen buffer means the same `signature_buffer` function serves both the
-pre-fork direct-sign pre-image and the post-fork txid pre-image — one frozen byte form, characterization
-test still valid. The fork's "native integer" win (section A) is realized in *storage/encoding*, while
-the **consensus pre-image string form is the freeze point**: pin it at fork so the txid is deterministic
-across every node regardless of `ledger_integer_amounts` mode. (If a future fork ever wants the integer
-pre-image, that is a distinct, separately-characterized change — out of scope here.)
+**7. Amounts and timestamps.** The binary pre-image carries the amount as integer units and the timestamp in centiseconds.
+Pre-fork rows keep the `'%.8f'` / `'%.2f'` strings, which `amounts.ledger_value` rebuilds from the integers in the ledger.
 
 **8. Coinbase / reward tx.** The mining reward tx is special-cased: zero amount, RSA miner
 address, never signature-verified (PoW + reward rules authorize it, not a sender signature). It still
@@ -201,13 +162,12 @@ uncapped, free-form miner data. (Pre-fork the nonce rode in the openfield, `mine
   full `signature` (still present and unique on every tx, recoverable single-sig included).
 
 **Gate.** Everything above keys on the single `block_height >= node.fork_height` (no second signal),
-matching the existing multisig / LWMA / blake2b gates in `digest.py`. Pre-fork:
+matching the existing multisig / difficulty / blake2b gates in `digest.py`. Pre-fork:
 `signature[:56]` id, DER/base64 sig, explicit pubkey, buffer-signing — **unchanged**, so no history
 rewrite (doc/18 "Continuity"). Replay-validated: pre-fork blocks re-hash identically (the txid is never
 stored and never enters the block-hash pre-image); post-fork blocks round-trip
-(content→txid→sig→ecrecover→address). RSA, ED25519, ML-DSA and native multisig keep their
-existing legacy signing post-fork; ALL post-fork txs still carry the content-hash txid as their
-canonical id.
+(content→txid→sig→ecrecover→address). Every scheme signs the content-hash txid, which is the
+canonical id of every post-fork tx.
 
 **Non-consensus additions (this session).** Alongside A.1, several **read-only REST endpoints** were
 added (no consensus impact, ship any time): `/api/proxy?target=` (same-origin relay to another node's
@@ -225,24 +185,29 @@ The dev and hypernode rewards were minted locally every 10th block until 4,380,0
 Their totals are fixed balance allocations in the ledger (`ledger_genesis.MAINNET_ALLOCATIONS`, `meta`
 "alloc", doc/05); there are no synthetic reward rows and nothing for hf2 to cut over.
 
-### C. Difficulty stepping → **LWMA** — recommended design
-Today's `difficulty.py` is a PID controller (60 s target) estimating hashrate, with an **asymmetric
-per-block cap** (`MAX_DIFF_ADJUST = 1.0` up only) plus a separate emergency drop. It's convoluted and
-swing-prone — and a small chain is exactly where that hurts (a pool hopping on/off swings difficulty
-hard, stranding the chain at high difficulty when it leaves).
+### C. Difficulty retarget
+The legacy rule in `difficulty.py` is a PID controller (60 s target) that estimates hashrate over 1440 blocks, with
+an **asymmetric per-block cap** (`MAX_DIFF_ADJUST = 1.0`, up only) and a separate emergency drop. A pool hopping on
+and off swings it hard and strands the chain at a high difficulty when it leaves.
 
-Replace it with **LWMA** (Zawy's Linear Weighted Moving Average), the de-facto standard retarget for
-small PoW chains:
-- Targets the same fixed block time; averages solvetimes over a short window (~60–90 blocks) weighting
-  the most recent blocks highest → **fast, symmetric** response to hashrate changes.
-- **Bounded** solvetime clamps resist timestamp manipulation; no oscillation, no hand-tuned PID gains.
-- Adapted to emit Bismuth's bit-prefix difficulty domain.
-- ✅ **Implemented** (`difficulty_lwma.py`, `tests/test_difficulty_lwma.py`): symmetric response (slow
-  blocks lower difficulty by the same law fast blocks raise it — directly fixing the up-only ratchet),
-  bounded per-retarget steps, single-timestamp-spike resistance, and convergence to the target block
-  time under a feedback simulation — all unit-proven. Fork-gated, inert until activation.
-*Risk: moderate* — consensus-critical but well-understood and widely battle-tested; deterministic and
-unit-testable against recorded solvetime series before activation.
+From hf2 on the difficulty after a block that took `t` seconds is
+
+    d_next = max(50, d + 2 * (60 - min(t, 360)) / 3600)
+
+(`difficulty.retarget_hf2`), where `t` is the time from the parent's parent to the parent:
+
+- **No window.** Difficulty is logarithmic (+2 is twice the work), so the steps add up to the distance between the
+  chain and one block a minute: an hour ahead doubles the work, an hour behind halves it. A moving average that
+  is applied again at every block over the same 60 solve times counts each of them 60 times and oscillates; this
+  counts each once.
+- **Same law up and down**, at most +1/30 and -1/6 per block.
+- **Timestamps buy nothing.** Stamping a block later lowers the next step and raises the one after it by as much.
+  Only the 360 s cap breaks the sum, and beyond it the emergency drop already applies.
+- The **emergency drop** (`mining_heavy3.dropped_difficulty`) stays: a block stamped more than 180 s after its
+  parent needs less work, which carries the chain through a sudden loss of hashrate.
+- Integer arithmetic on hundredths of a second, so the result does not depend on the platform.
+
+`tests/test_difficulty_hf2.py` covers the rule and simulates constant and swinging hashrate.
 
 ### E. Decentralized-apps VM — not part of hf2
 hf2 ships no contract layer. `vm:` operations carry no consensus meaning: they are stored as ordinary
@@ -250,7 +215,7 @@ inert transaction data.
 
 ### F. Dynamic fees → congestion-responsive base fee — ✅ **implemented, fork-gated, tested**
 A smooth, clamped, *deterministic* base fee that tracks recent network **congestion** over a window
-(`fee_dynamics.py`, the fee analogue of the LWMA); exposed at `/api/fee` for wallets. No operation-specific
+(`fee_dynamics.py`, the fee analogue of the retarget); exposed at `/api/fee` for wallets. No operation-specific
 surcharge is added by hf2 (the pre-existing `token:issue` / `alias=` fee additions in
 `essentials.fee_calculate` are unchanged). *Risk: low* — gated; pre-fork the static `BASE_FEE` is unchanged.
 
@@ -350,8 +315,8 @@ reason about on a small chain. The machinery is identical either way (`fork.dyna
 signal-agnostic), so unifying cost nothing in code. What the decision trades:
 
 - **Gained:** a single signalling campaign and flag height; no months-long interim where the network
-  runs new rules on old PoW; the LWMA question of "which retarget absorbs the PoW transition" answers
-  itself (LWMA and blake2b arrive at the same block).
+  runs new rules on old PoW; the question of "which retarget absorbs the PoW transition" answers
+  itself (the new retarget and blake2b arrive at the same block).
 - **Accepted:** the `hf2` signal now MEANS "ready for everything, including mining blake2b". Miners —
   the CPU path and especially the `gpuminer/` kernels (`bis.cu` / `heavy3.cl`) — must be blake2b-ready
   BEFORE stamping the signal, or their hashrate dies at the boundary. The window-of-flux risk that

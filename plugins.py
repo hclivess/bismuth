@@ -108,15 +108,16 @@ class PluginManager:
                     ledger_path=ledger_path,
                     ledger=getattr(node, 'ledger', None),
                     config=self.config,
+                    stopping=lambda: getattr(node, 'IS_STOPPING', False),
                     is_regnet=getattr(node, 'is_regnet', False),
                     is_testnet=getattr(node, 'is_testnet', False),
                     is_mainnet=getattr(node, 'is_mainnet', True))
                 plugin.setup(ctx)
                 for sname, sobj in (plugin.services() or {}).items():
                     self.services[sname] = sobj
-                plugin.backfill()
                 for cmd, handler in (plugin.peer_commands() or {}).items():
                     self._peer_commands[cmd] = handler
+                plugin.backfill()
             except Exception as e:
                 self.app_log.warning("Modern plugin '{}' start failed: {}".format(pname, e))
 

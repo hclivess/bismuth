@@ -98,15 +98,15 @@ class MultisigAccount:
         owners. The consensus verifier requires the CANONICAL form of EXACTLY M components (over-signing is
         malleable — see SignerMultisig.verify_bis_signature), so if more than M owners are supplied we keep
         the M lowest-indexed components and drop the rest. Self-verifies through the real SignerFactory
-        before returning the 8-field tx tuple."""
+        before returning the 8-field tx tuple. Multisig spends exist from hf2 on only: what is signed is the txid."""
         amount_s = amounts.from_units(amounts.to_units(amount))   # exact 8-dp, ROUND_HALF_EVEN like the node
-        buffer = bismuth_serialize.signature_buffer(str(timestamp), self.address, str(recipient),
-                                                    amount_s, str(operation), str(openfield))
+        fields = (str(timestamp), self.address, str(recipient), amount_s, str(operation), str(openfield))
+        buffer = bismuth_serialize.signing_message(True, *fields)
         partials = [self.partial_sign(buffer, o) for o in signing_owners]
         if len(partials) > self.m:                       # trim to the canonical exactly-M form
             partials = sorted(partials, key=lambda p: p[0])[:self.m]
         sig_field = self.assemble_signature(partials)
         pub_field = self.public_key_field()
-        SignerFactory.verify_bis_signature(sig_field, pub_field, buffer, self.address)  # belt-and-suspenders
+        SignerFactory.verify_tx_signature(True, *fields, sig_field, pub_field)  # belt-and-suspenders
         return (str(timestamp), self.address, str(recipient), amount_s,
                 sig_field, pub_field, str(operation), str(openfield))

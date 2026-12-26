@@ -79,7 +79,7 @@ def _loop(node, host, rport):
                 if _tip(node) > my_tip:
                     stall = 0
                     node.logger.app_log.warning(
-                        "api_sync: ingested [%s-%s] over REST -> tip %s" % (start_h, end_h, _tip(node)))
+                        "api_sync: ingested [%s-%s] over REST -> tip %s" % (start_h, start_h + len(blocks) - 1, _tip(node)))
                 else:
                     # digester accepted nothing (e.g. blocks we already hold / a reorg in flight): don't
                     # hot-loop the same range.

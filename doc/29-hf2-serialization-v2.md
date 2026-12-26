@@ -19,8 +19,8 @@
 >   (binary pre-image: integer atomic-unit amount + integer centisecond timestamp), wired through
 >   `essentials.format_raw_tx` (surfacing), `signerfactory.verify_tx_signature` + `hd_wallet.sign_transaction`
 >   (single-sig secp256k1 signs/verifies the binary txid via ecrecover),
->   the REST `POST` echo, and the lite client. RSA/ED25519/ML-DSA/multisig keep their legacy buffer **signing**
->   (their canonical id is still the binary txid). Full regnet suite green.
+>   the REST `POST` echo, and the lite client. RSA/ED25519/ML-DSA/secp256r1/multisig sign the same 32-byte
+>   txid (`bismuth_serialize.signing_message`). Full regnet suite green.
 > - ✅ **Stage 3** — pubkey compaction. The single-sig pubkey drops shipped (secp256k1 ecrecover + ED25519
 >   `public_key_from_address`). The consensus **address→key registry (pubkey-by-reference)** was first
 >   *deprioritized* as a storage change (block_store already dedups losslessly) — but as a hf2 *consensus*
@@ -167,11 +167,11 @@ Per-scheme matrix (drives whether the pubkey can be omitted):
 | ED25519 | **embeds raw 32B pubkey** | Yes, from address | **DROPPED** (new) — strip 1B version+4B checksum → 32B key | `signer_ed25519.py:90-106` |
 | RSA | `sha224(pem)` | No | **by-reference** (store-once), inline on first use | `signer_rsa.py:62` |
 | ML-DSA 44/65/87 | `sha256(pub)` | No | **by-reference**, inline on first use | `signer_mldsa.py:84-96` |
-| native multisig | redeem-script hash | No (N keys) | explicit keys over frozen buffer; each constituent key may be by-reference | doc/23, `doc/18:109-112` |
+| native multisig | redeem-script hash | No (N keys) | explicit keys; each constituent key may be by-reference | doc/23, `doc/18:109-112` |
 
 **Store-once-by-address.** The address *is* a commitment to the key (RSA `sha224(pem)`, ML-DSA `sha256(pub)`), so it is the dedup key. Promote the existing storage-local `pk`/`pkr` dedup (`block_store.py:67-94`, content-hashed by `blake2b(pubkey,32)` because 1068B exceeds LMDB's 511B key cap) to a consensus-visible registry keyed by **sender address**:
 - First tx ever from address `A`: carries full raw pubkey inline (`pubref=0, pubkey_len>0`); validator checks the address-binds-to-pubkey relation (RSA `sha224(pem)==A`, ML-DSA `sha256(pub)==A`) and records `A→pubkey`.
-- Every subsequent tx from `A`: `pubref=1, pubkey_len=0`. Validator fetches the stored key by the tx's `address` field (already in every tx) and verifies over the frozen buffer.
+- Every subsequent tx from `A`: `pubref=1, pubkey_len=0`. Validator fetches the stored key by the tx's `address` field (already in every tx) and verifies over the content txid.
 - **Reject** a `pubref=1` tx whose address has no prior on-chain pubkey (can't verify; also blocks referencing an unregistered key).
 
 `pubref` collapses to one boolean in the wire/body form (the address is the lookup key); the integer-id `pkr` table remains the *physical* storage representation only.
@@ -306,7 +306,7 @@ Keep `tests/test_characterization.py:177` (`signature_buffer`) and `:185` (`bloc
 
 **A. Endianness of the binary codec.** The tx-encoding analysis specced little-endian; the block-hash analysis specced big-endian. *Recommendation: little-endian everywhere.* Matches `u64::to_le_bytes()`/`u32::to_le_bytes()` for the "byte-for-byte reproducible in a future Rust client" goal; pick once and pin in the characterization vectors.
 
-**B. Does the binary tx pre-image apply to ALL post-fork schemes, or only single-sig secp256k1?** A.1 explicitly froze the **string** buffer for RSA/ED25519/native-multisig post-fork (`doc/18-hardfork-hf2.md:106-112`), so naively this leaves *two* live pre-image forms after hf2 (v2 binary for single-sig ecdsa; legacy string for the rest). *Recommendation: ship v2 binary for single-sig secp256k1 only* (the dominant path, already ecrecover) and keep the legacy buffer for the other schemes, matching A.1's freeze; revisit unifying in a later fork. This is the one decision that changes whether `signature_buffer_at` returns one or two post-fork forms — confirm with the user before Stage 2, since it is a consensus scope question, not an implementation detail.
+**B. Does the binary tx pre-image apply to ALL post-fork schemes, or only single-sig secp256k1?** *Decided: to all of them.* Every scheme signs the 32-byte content txid from hf2 on (`bismuth_serialize.signing_message`), so there is one post-fork pre-image and nothing depends on a Python `repr`.
 
 **C. Block-hash width.** 56-hex (sha224, blake2b digest_size=28) vs 64-hex (blake2b-256). *Recommendation: 64-hex.* The block hash is an opaque chain link, not an address; no width-compat reason to truncate. Pin the boundary special-case (first post-fork block's `previous_hash` is 56-hex).
 

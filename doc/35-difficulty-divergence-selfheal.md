@@ -15,7 +15,7 @@ doc/31's accuser (malicious rollback); this is *accidental* self-corruption.
 A `_difficulty_divergence_loop()` daemon thread in `node.py` (its own `DbHandler`,
 `interval=diff_divergence_interval`, default 300 s), each cycle:
 1. Skip unless ready: `node.difficulty` set, not initial-syncing (`last_block ≈ peers.consensus`), and not
-   within ±`DIFFICULTY_WINDOW` (1440) blocks of `node.fork_height` (LWMA transition can legitimately diverge).
+   within ±`DIFFICULTY_WINDOW` (1440) blocks of `node.fork_height` (the retarget transition can legitimately diverge).
 2. Resolve each connected socket peer's REST port via `/api/capabilities` (`rest_client.get_capabilities`,
    cached ip→rest_port; skip non-REST peers — "if the API is inaccessible it doesn't exist").
 3. Poll up to 8 peers' `/api/difficulty` (new `rest_client.get_difficulty`, fail-soft like `get_height`).
@@ -72,7 +72,7 @@ Transient peer disagreement (debounce + height-match + supermajority + ≥3 peer
 (median+supermajority best-effort, `rollback_allowed` reputable gate, advisory default leaves the call to a
 human); restart-loop (cooldown+max-heals+bounded-depth); in-flight writer races (heal only writes the file +
 restarts — the proven startup sequence does the truncation, never an in-place deep rollback from the thread);
-REST-port mismatch (capabilities discovery); prod I/O (no ledger scan); HF2/LWMA transition (skip window).
+REST-port mismatch (capabilities discovery); prod I/O (no ledger scan); HF2 retarget transition (skip window).
 
 ## Regnet soak (validated — `tools/diff_selfheal_soak.py`)
 A 3-node regnet cluster brought to a common tip via `api_sync` (A mines; B,C catch up over REST), then the

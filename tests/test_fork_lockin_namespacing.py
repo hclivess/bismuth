@@ -2,7 +2,7 @@
 
 Mainnet (static/ledger.db) and regnet (static/regmode.db) share one state directory. The lock-in
 sidecar used to be a single shared static/fork_lockin.json: a regnet test run persisted its
-{"hf2": 10} lock-in there, and the next MAINNET restart loaded it — activating LWMA difficulty and
+{"hf2": 10} lock-in there, and the next MAINNET restart loaded it — activating the hf2 difficulty and
 dynamic fees against the live chain. The sidecar is now namespaced per ledger filename
 (fork_lockin-<ledger file>.json) so one network's lock-in can never leak into another's.
 Pure file-level tests; no node required.

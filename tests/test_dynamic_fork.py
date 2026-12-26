@@ -113,3 +113,12 @@ def test_persist_lockin_is_immutable_and_replays(tmp_path):
     fork.save_locked_height(ledger, "hf3", 7000)              # independent key (any future fork)
     assert fork.load_locked_height(ledger, "hf3") == 7000
     assert fork.load_locked_height(ledger, "hf2") == 5000
+
+
+def test_a_config_cannot_move_the_mainnet_activation():
+    import types
+    import fork
+    node = types.SimpleNamespace(fork_window=5, fork_boundary=10, fork_bury=2, is_regnet=False, is_testnet=False)
+    assert fork.activation_params(node) == (1000, 1000, 30)
+    node.is_regnet = True
+    assert fork.activation_params(node) == (5, 10, 2)

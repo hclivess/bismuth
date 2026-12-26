@@ -25,8 +25,7 @@ The node no longer uses SQLite anywhere. Consensus is unchanged: same blocks, sa
   concluded totals (Dev 3,151,476.52720086 BIS, HN 6,521,167.33333333 BIS) are fixed ledger allocations
   (`ledger_genesis.py`), applied automatically, so both balances match the network.
 - **Tokens & aliases** ✅ — served only by the always-on `tokens_aliases` plugin (its own LMDB store). The
-  first start after upgrading builds that index once from the ledger (~15 minutes on mainnet; the node
-  starts syncing when it is done).
+  first start after upgrading builds that index once from the ledger, in the background.
 - **No self-connections** ✅ — the node never dials any address of its own machine (public IP included),
   so a peer list gossiped back to us can no longer make the node "agree" with itself at 100% consensus.
 - **Installer** ✅ — `sudo ./install_node.sh` is the documented one-command install; it now also checks an
@@ -69,6 +68,20 @@ addresses are not queryable there; 9 dormant addresses carry historical manual c
   from it and syncs everything newer block by block. Nothing is taken on trust from the peer that serves it.
 - **Removed** — syncing mainnet from block 1, and the options `sync_from_genesis`, `assume_valid_height` and
   `validation_exceptions_file`. They are ignored if still in a config file.
+
+**4.7.0.4** — upgrade recommended. Changes marked 🕒 activate with hf2; miners must run this version before they signal it.
+
+- **Downloads for every system** ✅ — Windows x64, Linux x64 and macOS arm64 archives with everything a node needs, the
+  `tokens_aliases` plugin included. Each has a `.sha256`.
+- **One signed message** 🕒 — from hf2 every signature scheme signs the transaction id, and a signature or key has one valid
+  spelling. The legacy form depends on the Unicode tables of the Python that runs it, so nodes could disagree about a
+  transaction. Until hf2 the mempool refuses the texts concerned. Third-party wallets have to sign the id from hf2 on.
+- **Difficulty** 🕒 — the post-fork rule moves by at most 1 % per block, follows the average of recent block times, and
+  cannot be pushed down with false timestamps.
+- **Mempool** ✅ — a full pool keeps the transactions that pay most per byte. The amount sent no longer matters.
+- **Token index** ✅ — builds in the background, survives a stop at any point, and a malformed operation cannot stall it.
+- **Networking and API** ✅ — time and size limits on peer replies and block ranges, and private-key generation over the
+  socket only for the local machine or an address listed by name.
 
 **Upgrading an existing node** (block store from 4.6.x):
 
@@ -160,7 +173,7 @@ Continuation of the modernization, same rule (consensus only changes at a signal
 - **Auto hard-fork (`hf2`).** Upgraded miners stamp a coinbase signal; every node computes the same
   activation height from the chain (no split); rules switch on at a buried round boundary. `/api/fork`
   reports readiness.
-- Bundled behind it: **LWMA difficulty** (fixes the up-only ratchet), **dynamic base fee** (algorithmic,
+- Bundled behind it: **a new difficulty retarget** (one rule up and down, no window), **dynamic base fee** (algorithmic,
   from recent block fullness), integer/binary serialization + content-hash txid + canonical sig encoding.
   Old blocks keep their exact bytes and hashes; new rules apply forward only; no re-sync.
 

@@ -34,16 +34,18 @@ class PluginContext:
         ledger      : the node's ledger ``BlockStore`` (or a ``DbHandler`` wrapping it), when the manager has
                       one — the historical backfill scan reads it.
         config      : the node config object (read-only as far as the plugin is concerned).
+        stopping    : ``stopping()`` is True once the node shuts down; long work must watch it.
         is_regnet / is_testnet / is_mainnet : net-type booleans.
     """
 
     def __init__(self, logger, data_dir, ledger_path, config=None,
-                 is_regnet=False, is_testnet=False, is_mainnet=True, ledger=None):
+                 is_regnet=False, is_testnet=False, is_mainnet=True, ledger=None, stopping=None):
         self.logger = logger
         self.ledger = ledger
         self.data_dir = data_dir
         self.ledger_path = ledger_path
         self.config = config
+        self.stopping = stopping or (lambda: False)
         self.is_regnet = is_regnet
         self.is_testnet = is_testnet
         self.is_mainnet = is_mainnet

@@ -176,8 +176,8 @@ def build_index():
                                                  "(FIPS&nbsp;204) and native M-of-N multisig."),
         ("gauge", "Dynamic fees", "A congestion-responsive base fee: cheap when blocks are light, priced when "
                                   "they are full."),
-        ("cpu", "Faster difficulty response", "An LWMA retarget over recent solve times keeps block times steady "
-                                              "when hashrate moves."),
+        ("cpu", "Faster difficulty response", "Every block nudges the difficulty by the time it took, up and down "
+                                              "by the same rule, so block times stay steady when hashrate moves."),
         ("pickaxe", "Heavy3 on blake2b", "The memory-hard Heavy3 proof-of-work keeps its 1&nbsp;GB anneal; "
                                          "the inner hash moves from SHA-224 to blake2b."),
         ("clock", "Coinbase maturity", "Block rewards become spendable 100 blocks deep, so a chain "

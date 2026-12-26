@@ -111,26 +111,22 @@
   bounded, content-derived **txid** (nado-style: `blake2b(tx_content)`, the signature signs the txid) to
   replace the ad-hoc `signature[:56]` slice. After the fork, storage/boundary/APIs are integer
   end-to-end. **This serialization rework folds into the ONE hf2 fork — not a second fork signal:** every
-  gate reads `node.fork_height` (`fork.py`; the Heavy3 PoW modernisation and LWMA difficulty are bundled
+  gate reads `node.fork_height` (`fork.py`; the Heavy3 PoW modernisation and the difficulty retarget are bundled
   into the same `hf2` signal). The full byte-level spec is [`29-hf2-serialization-v2.md`](29-hf2-serialization-v2.md).
-  - ✅ **Stage 0 — the v2 codec shipped (dormant).** `bismuth_serialize.signature_buffer_v2` /
+  - ✅ **Stage 0 — the v2 codec shipped.** `bismuth_serialize.signature_buffer_v2` /
     `tx_id_v2` (`bismuth_serialize.py:76-97`): the canonical little-endian BINARY tx pre-image over the
     same six content fields with **native integer units** (atomic) and an **integer centisecond
     timestamp** — no `'%.8f'`/`'%.2f'` reconstruction. Added BESIDE the frozen legacy functions (never
-    mutated, characterization-locked); a `0xB2` magic byte can't alias a legacy pre-image. **Inert until
-    a consensus site routes through a fork-aware dispatcher** (staged rollout, doc/29 §4).
+    mutated, characterization-locked); a `0xB2` magic byte can't alias a legacy pre-image.
   - ✅ **Content-hash txid + single-sig recoverable signature — IMPLEMENTED + tested.** Post-fork the
     canonical id is the content-hash txid — `blake2b-256` of the binary pre-image (`tx_id_v2`) of
     timestamp/address/recipient/amount/operation/openfield. The
     ledger stores it in a `txid` index written with each block, so a 64-char lowercase-hex query is one read;
-    anything else is a prefix search in the signature index. **Scope: only
-    ordinary single-sig secp256k1 uses the post-fork recoverable-signature path** — it signs the 32-byte
-    content txid, carries a 65-byte recoverable hex signature, **drops the `public_key` field**, recovers
+    anything else is a prefix search in the signature index. **Every scheme signs the 32-byte content txid.** Single-sig
+    secp256k1 carries a 65-byte recoverable hex signature, **drops the `public_key` field**, recovers
     the signer via `ecrecover`, and enforces **low-s** (`signer_ecdsa.sign_buffer_for_bis_recoverable` /
-    `verify_recoverable`). **RSA, ED25519, ML-DSA and native MULTISIG keep
-    signing the frozen string buffer** post-fork. ED25519 must leave `public_key` empty (the key is in the
-    address); the others carry it, or omit it once it is registered (doc/40). **ALL post-fork txs still receive the content-hash txid as their canonical
-    id.** Pre-fork is byte-identical; historical txs keep their `signature[:56]` ids. Covered by
+    `verify_recoverable`). ED25519 must leave `public_key` empty (the key is in the
+    address); the others carry it, or omit it once it is registered (doc/40). Pre-fork is byte-identical; historical txs keep their `signature[:56]` ids. Covered by
     `tests/test_hf2_recoverable.py` and `tests/test_hf2_fork_transition.py`.
   - **Signature & public-key storage optimization (a stated goal for the fork; spec'd in doc/29 §2-3).**
     The 1068-byte base64 RSA public key is carried and stored on **every** transaction, as is the
@@ -171,11 +167,9 @@
   difficulty value, not a retarget + a separate drop ramp; explicit named constants; no error-swallow).
   This is **consensus** — `mining_heavy3.check_block` validates blocks against the retarget — so it is a
   **hard fork**, gated and replay-validated like the items above, not a quiet swap. ✅ The replacement
-  is **implemented + unit-tested** (`difficulty_lwma.py`, `tests/test_difficulty_lwma.py`): LWMA —
-  symmetric (slow blocks lower difficulty by the same law fast blocks raise it), **delicate** (~1 %
-  block-time nudge per step under normal variance, never a cliff), and **deterministically calculable**
-  by every miner in advance from public chain data (one knowable challenge for all). Inert until the
-  fork gate (see [`18-hardfork-hf2.md`](18-hardfork-hf2.md)).
+  is `difficulty.retarget_hf2`: one step per block from that block's own solve time, the same law up and
+  down, computable by every miner from the parent and its parent. Inert until the fork gate (see
+  [`18-hardfork-hf2.md`](18-hardfork-hf2.md) §C).
 - **External-ecosystem RPC compatibility (edge adapters, non-consensus).** Plug Bismuth into standard
   tooling without bespoke integrations, beside `rest_api.py`, behind flags:
   - **Bitcoin-compatible JSON-RPC** (`rpc_bitcoin.py`, flag `rpc_bitcoin`, port 8332) — **SHIPPED** as a
@@ -216,7 +210,7 @@
   2. **Wallet + tx submission** — key load/sign for all signer types, mempool submit over REST.
   3. **Full validating node** — mempool, digest, peer serving; able to mine and be mined against,
      cross-validated node-to-node with the Python node before it carries any real peering.
-  Consensus-critical paths (Heavy3 PoW, LWMA/legacy retarget, serialization, signature schemes) are
+  Consensus-critical paths (Heavy3 PoW, hf2/legacy retarget, serialization, signature schemes) are
   **ported with parity tests, never reinterpreted**. Default-off and non-authoritative until it matches Python block-for-block.
 - **Supersede the legacy socket / peer / block-processing stack with the API system.** This is the
   project's worst code — blocking, no asyncio, stall-prone — and the long-term plan moves its capability
@@ -237,15 +231,9 @@
   addresses, so **per-address caps are Sybil-trivial** and a false comfort — do not add them. What
   already works and must be kept: every tx pays a fee out of the sender's *funded* balance (`merge`'s
   balance check), so flooding from N addresses costs N×fee in real BIS spread across funded addresses;
-  and total mempool size is bounded (`space_left_for_tx`, ~0.6 MB). The gaps to close:
-  1. ✅ **Done.** The congestion-prioritisation tiers in `space_left_for_tx` admitted by nominal
-     `amount` (a spammer self-sends a large amount for the price of one base fee) and by a config
-     address allow-list (Sybil-trivial). Both are gone: admission is now gated by the tx's actual
-     **deterministic fee** (`fee_calculate` — base + openfield length + token/alias surcharge, the one
-     thing a spammer cannot inflate without paying it), in successive bands (`> base`, `>= 1`, `>= 10`).
-     The hard protections (every tx pays a fee from a *funded* balance; total pool bounded) are
-     untouched in `merge`. Covered by `tests/test_mempool_antispam.py`. The `mempool_allowed` config
-     option is left defined but unused (back-compat).
+  and total mempool size is bounded (`mempool.POOL_BYTES`). The gaps to close:
+  1. ✅ **Done.** A full pool admits a tx only by dropping ones that pay less **fee per byte**; the nominal amount and
+     the sender address buy nothing ([07](07-mempool.md), `tests/test_mempool_antispam.py`).
   2. Put **rate limiting on the HTTP ingestion layer** when tx submission moves to the REST API (the
      survivor path) — per-connection/token throttling + HTTP 429 — rather than bolting policy onto the
      doomed socket `merge`.

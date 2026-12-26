@@ -195,7 +195,7 @@ class Get:
         #                                      proven against the ledger checkpoint, and syncs the rest normally.
         "bootstrap_p2p_peers": [],           # optional explicit ["host:rest_port", ...] snapshot sources
         "fork_signal": False,                # hf2: this node's miner stamps the readiness signal into the coinbase nonce
-        "fork_window": 1000,                 # consecutive all-signalled blocks to lock in (regnet overrides small)
+        "fork_window": 1000,                 # consecutive all-signalled blocks to lock in (this and the next two: regnet/testnet only)
         "fork_boundary": 1000,               # activate on the next multiple of this
         "fork_bury": 30,                     # blocks between lock-in and activation (reorg safety)
         "mine": False,                       # opt-in built-in solo miner (miner.py); off by default

@@ -12,7 +12,7 @@ from Cryptodome.PublicKey import RSA
 import essentials
 import simplecrypt
 from quantizer import quantize_two, quantize_eight, quantize_ten
-from polysign.signerfactory import SignerFactory, _load_optional_signer
+from polysign.signerfactory import SignerFactory, _load_signer
 from polysign.signer import SignerType
 
 
@@ -90,7 +90,7 @@ def test_quantizer():
 
 def test_polysign_lazy_ecdsa():
     # Non-RSA signers are lazy-loaded after reintegration; exercise the ECDSA path (needs coincurve).
-    SignerECDSA = _load_optional_signer("SignerECDSA")
+    SignerECDSA = _load_signer("SignerECDSA")
     assert SignerECDSA.__name__ == "SignerECDSA"
     signer = SignerFactory.from_seed(signer_type=SignerType.ECDSA)
     sig = signer.sign_buffer_for_bis(b"hello bismuth")

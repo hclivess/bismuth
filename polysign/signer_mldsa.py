@@ -20,13 +20,12 @@ Each level is its own self-identifying signer (own `SignerType`, own distinct 4-
 sharing all behaviour through `_SignerMLDSABase`. `SignerMLDSA` is kept as a back-compat alias for the
 Category-3 `SignerMLDSA65`.
 
-Depends on `dilithium-py` (pure-Python ML-DSA), imported lazily by the factory so RSA-only nodes have
-no hard dependency on it.
+Depends on `dilithium-py` (pure-Python ML-DSA), imported by the factory on first use. A node needs it
+(`signerfactory.require_all_signers`); an RSA-only wallet does not.
 
 NATIVE VERIFY ACCELERATION (perf): pure-Python ML-DSA *verification* is the expensive part once hf2
 activates these signers on consensus — every node re-verifies every ML-DSA signature. A node may
-opt into a native (C) verifier for a 10-100x speed-up WITHOUT changing the pure-Python default that
-keeps RSA-only / dependency-light nodes working: set `BISMUTH_MLDSA_NATIVE_MODULE=<importable.module>`
+opt into a native (C) verifier for a 10-100x speed-up without changing the pure-Python default: set `BISMUTH_MLDSA_NATIVE_MODULE=<importable.module>`
 to a module exposing `verify(level_name, pk: bytes, msg: bytes, sig: bytes) -> bool`
 (level_name in {"ML-DSA-44","ML-DSA-65","ML-DSA-87"}). It is adopted PER LEVEL only if it passes a
 startup interop self-test (it must accept a pure-Python-produced signature and reject a tampered /

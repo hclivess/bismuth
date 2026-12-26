@@ -14,8 +14,9 @@ around consensus.
 """
 
 
-VERSION = "4.7.0.3"
+VERSION = "4.7.0.4"
 
+import multiprocessing
 import platform
 import signal
 import socketserver
@@ -23,6 +24,7 @@ import threading
 from sys import version_info
 
 # Bis specific modules
+import api_common
 import apihandler
 import connectionmanager
 import dbhandler
@@ -278,8 +280,6 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                         node.logger.app_log.info(f"Skipping sync from {peer_ip}, syncing already in progress")
 
                     else:
-                        node.last_block_timestamp = db_handler_instance.last_block_timestamp()
-
                         # Any peer ahead of us may serve: waiting for the highest claim would let one liar stop
                         # the sync, and validation decides about the blocks anyway.
                         if offered_tip is not None and int(received_block_height) > node.last_block:
@@ -695,7 +695,8 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     # if (peer_ip in allowed or "any" in allowed):
                     if node.peers.is_allowed(peer_ip, data):
                         address_tx_list = _receive_small(self.request)
-                        result = [amounts.display_row(r) for r in db_handler_instance.address_rows(address_tx_list)]
+                        result = [amounts.display_row(r)
+                                  for r in db_handler_instance.address_rows(address_tx_list, LIST_LIMIT_MAX)]
                         send(self.request, result)
                     else:
                         node.logger.app_log.info(f"{peer_ip} not whitelisted for addlist command")
@@ -817,7 +818,7 @@ class ThreadedTCPRequestHandler(socketserver.BaseRequestHandler):
                     if node.peers.is_allowed(peer_ip, data):
 
                         address_to_validate = _receive_small(self.request)
-                        if essentials.address_validate(address_to_validate):
+                        if essentials.address_validate(address_to_validate, api_common.next_block_post_fork(node)):
                             result = "valid"
                         else:
                             result = "invalid"
@@ -1066,6 +1067,14 @@ def verify(db_handler):
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()          # a frozen build: this may be the snapshot builder's child process
+    if os.environ.get("BISMUTH_SELFTEST"):
+        import selftest
+        selftest.run()
+        sys.exit(0)
+    # a packaged node keeps its config, wallet and ledger beside the program, unless it is started where a config is
+    if getattr(sys, "frozen", False) and not any(map(os.path.exists, (options.CONFIG, "config.txt"))):
+        os.chdir(os.path.dirname(os.path.abspath(sys.executable)))
     # classes
     node = node.Node()
     node.logger = logger.Logger()
@@ -1186,10 +1195,10 @@ if __name__ == "__main__":
     node.fork_signal = config.fork_signal          # hf2: stamp the readiness signal when mining (doc/18).
     # Signalling hf2 asserts readiness for the WHOLE bundle, including the blake2b Heavy3 (doc/18-D).
     node.mine = config.mine                        # opt-in built-in solo miner (miner.py)
-    node.fork_window = config.fork_window          # hf2 signal window / boundary / burial
+    node.fork_window = config.fork_window          # hf2 signal window / boundary / burial (test networks only)
     node.fork_boundary = config.fork_boundary
     node.fork_bury = config.fork_bury
-    # hf2 activation height (the ONE fork: serialization/rewards/LWMA/fees + blake2b PoW): once locked in
+    # hf2 activation height (the ONE fork: serialization/rewards/difficulty/fees + blake2b PoW): once locked in
     # it is persisted (fork_lockin-<ledger>.json beside the ledger, namespaced per network — see
     # fork.lockin_path) and REPLAYED at startup. The actual load happens in setup_net_type(): only
     # there is node.ledger_path final (regnet/testnet override it after this point). None until then.
@@ -1428,7 +1437,7 @@ if __name__ == "__main__":
                     if consensus is not None and tip < int(consensus) - 5:
                         confirm = 0
                         continue
-                    # Skip within ±FORK_WINDOW of the hf2 activation (the LWMA transition can legitimately
+                    # Skip within ±FORK_WINDOW of the hf2 activation (the retarget transition can legitimately
                     # diverge from the legacy controller). Inert pre-fork (fork_height is None).
                     fh = getattr(node, "fork_height", None)
                     if fh is not None and abs(tip - int(fh)) <= _chain_ops.DIFF_DIVERGENCE_FORK_WINDOW:

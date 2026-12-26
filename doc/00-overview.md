@@ -28,14 +28,13 @@ Distinguishing design choices:
   history, balances, txids, pubkey registry) live in one LMDB environment; each block commits — and each
   reorg rolls back — in a single transaction ([`05`](05-database-and-ledger.md)).
 - **Memory-hard PoW ("Heavy3")** over a deterministic 1 GiB lookup file, with a PID-style difficulty
-  controller targeting a 60-second block time; hf2 switches to LWMA difficulty and the blake2b inner
+  controller targeting a 60-second block time; hf2 switches to a windowless retarget and the blake2b inner
   hash ([`04`](04-pow-and-difficulty.md), [`21`](21-mining.md)).
 - **Signatures** via the vendored `polysign` abstraction: RSA-4096 by default, plus ECDSA
   secp256k1/secp256r1, ED25519 and post-quantum ML-DSA-44/65/87 ([`09`](09-crypto-wallets-keys.md),
-  [`20`](20-post-quantum.md)). *Post-fork*, only **ordinary single-sig secp256k1** signs the 32-byte
-  content txid with a 65-byte recoverable signature and drops the `public_key` field (signer recovered
-  via `ecrecover`, low-s enforced). RSA, ED25519, ML-DSA and native multisig keep signing the legacy
-  buffer with an explicit public key.
+  [`20`](20-post-quantum.md)). *Post-fork*, every scheme signs the 32-byte content txid.
+  Single-sig secp256k1 does so with a 65-byte recoverable signature and drops the `public_key` field
+  (signer recovered via `ecrecover`, low-s enforced).
 - **A bespoke wire protocol**: 10-byte zero-padded length header + JSON payload over raw TCP
   ([`06`](06-networking-protocol.md)), alongside the modern REST API ([`15`](15-rest-api.md)).
 
@@ -44,12 +43,12 @@ Distinguishing design choices:
 | | |
 |---|---|
 | **Language** | Python 3 (single-process, multi-threaded node) |
-| **Consensus** | PoW Heavy3 + PID retarget (LWMA post-hf2), 60 s target block time |
+| **Consensus** | PoW Heavy3 + PID retarget (`retarget_hf2` post-hf2), 60 s target block time |
 | **Addresses** | `sha224(public_key_pem).hexdigest()` → 56-char hex (RSA); scheme-specific for the other signers |
 | **Storage** | One LMDB environment per network; in-memory mempool; tokens/aliases in the plugin's own LMDB store |
 | **Configuration** | `config.toml` + `config_custom.toml` ([`11`](11-configuration.md)) |
 | **Genesis address** | `4edadac9093d9326ee4b17f869b14f1a2534f96f9c5d7b48dc9acaed` |
-| **Version** | app `4.7.0.3` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
+| **Version** | app `4.7.0.4` (`node.VERSION`); protocol per `config.toml` `version` / `version_allow` |
 
 ### Networks
 
@@ -70,7 +69,7 @@ Distinguishing design choices:
   wallets/explorers ───► │           │                                              │
   (legacy socket API)    │           ├─ digest_block()  ── consensus core ──────────│
                          │           │     ├ mining_heavy3 (PoW verify)             │
-  REST clients ────────► │ rest_api  │     ├ difficulty / difficulty_lwma (retarget)│
+  REST clients ────────► │ rest_api  │     ├ difficulty (retarget)                  │
   (HTTP :5659)           │ (aiohttp) │     ├ polysign / SignerFactory (sig verify)  │
                          │           │     └ DbHandler → BlockStore (LMDB ledger)   │
                          │  Mempool ◄┘     (in memory)       tokens_aliases plugin  │
@@ -95,7 +94,7 @@ tip. Outbound `worker()` threads relay the new tip; fork choice is described in
 | Integer amount storage | `amounts.py`, `ledger_integer_amounts` | regnet-validated; default off |
 | Unified rollback | `chain_ops.rollback` → `BlockStore.rollback`, then the plugin stores | **done** (`test_rollback_reorg`) |
 | Consensus guardrail | `tests/test_consensus_invariants.py` — no overspend / double-spend / negative / foreign-sender / tampered-sig | **every test run** |
-| Difficulty | `difficulty.py` (PID); `difficulty_lwma.py` gated on `node.fork_height` | LWMA **gated**, inert until hf2 activates |
+| Difficulty | `difficulty.py`: `retarget` (PID), `retarget_hf2` gated on `node.fork_height` | hf2 rule **gated**, inert until hf2 activates |
 | #23 divergence self-heal | `chain_ops.detect_difficulty_divergence` ([`35`](35-difficulty-divergence-selfheal.md)) | detect + autoheal **default on**, loop-guarded |
 | Auto-recovery rollback | `essentials.rollback_allowed`, `rollback_consensus` | **default on**, reputation-gated |
 | Fork resolution | `fork_resolution.py` — tri-state probes, possession-before-rollback, corroborated deep reorgs ([`47`](47-fork-resolution.md)) | **active** |
@@ -135,7 +134,7 @@ next round boundary. The bundle:
   carries only the readiness signal `hf2` or `""`, and `operation`/`openfield` are free-form
   ([`41`](41-hf2-coinbase-free-fields.md)) — the reward formula is unchanged;
 - coinbase maturity ([`42`](42-coinbase-maturity.md));
-- LWMA difficulty and the blake2b-inner Heavy3 PoW ([`04`](04-pow-and-difficulty.md), [`21`](21-mining.md)).
+- The hf2 difficulty retarget and the blake2b-inner Heavy3 PoW ([`04`](04-pow-and-difficulty.md), [`21`](21-mining.md)).
 
 **Continuity:** old blocks keep their bytes and hashes; new rules apply forward only; validation is
 height-gated; no re-sync.
@@ -157,7 +156,7 @@ height-gated; no re-sync.
 |---|---|
 | `node.py`, `node_init.py` | the node (entry point) and its startup |
 | `digest.py`, `digest_tx.py`, `chain_ops.py`, `fork_resolution.py` | validate/commit pipeline, rollback, fork choice |
-| `mining_heavy3.py`, `miner.py`, `difficulty.py`, `difficulty_lwma.py`, `hmac_drbg.py` | PoW, solo miner, difficulty |
+| `mining_heavy3.py`, `miner.py`, `difficulty.py`, `hmac_drbg.py` | PoW, solo miner, difficulty |
 | `block_store.py`, `dbhandler.py`, `kvstore.py`, `txrec.py`, `sigbytes.py`, `addrbytes.py`, `ledger_genesis.py` | storage (LMDB ledger, facade, codecs, genesis + allocations) |
 | `mempool.py` | unconfirmed-transaction pool (in memory) |
 | `connections.py`, `connectionmanager.py`, `peershandler.py`, `peers_*.py`, `worker.py`, `snapshot_p2p.py`, `tor_manager.py` | networking + bootstrap |

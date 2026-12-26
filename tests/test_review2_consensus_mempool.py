@@ -64,10 +64,10 @@ def ident():
     return key, pub_b64, hashlib.sha224(pub_pem.encode("utf-8")).hexdigest()
 
 
-def _sign_raw(ident, ts, amount, recipient=OTHER, op="", of=""):
+def _sign_raw(ident, ts, amount, recipient=OTHER, op="", of="", post_fork=False):
     """Sign the exact strings given (no amount normalisation), as a hostile wallet can."""
     key, pub_b64, addr = ident
-    buf = bismuth_serialize.signature_buffer(str(ts), addr, recipient, str(amount), op, of)
+    buf = bismuth_serialize.signing_message(post_fork, str(ts), addr, recipient, str(amount), op, of)
     signer = SignerFactory.from_private_key(key.exportKey().decode("utf-8"), SignerType.RSA)
     sig = signer.sign_buffer_for_bis(buf).decode("utf-8")
     return [str(ts), addr, recipient, str(amount), sig, pub_b64.decode("utf-8"), op, of]
@@ -124,7 +124,7 @@ def test_mempool_rejects_non_finite_timestamps(ident, ledger, ts):
 
 def test_purge_drops_non_finite_timestamp_rows():
     p = _pool()
-    p._txs["s"] = ("nan", "a" * 56, OTHER, "1.00000000", "s", "pk", "", "", 0)
+    p.pool.add(("nan", "a" * 56, OTHER, "1.00000000", "s", "pk", "", "", 0))
     p.purge()
     assert p.count() == 0
 
@@ -133,7 +133,7 @@ def test_purge_drops_non_finite_timestamp_rows():
 @pytest.mark.parametrize("bad_amount", ["nan", "1000000000000.00000000"])
 def test_bad_amount_does_not_abort_the_batch(ident, ledger, bad_amount):
     bad = _sign_raw(ident, _now_ts(), bad_amount)
-    good = _sign_raw(ident, _now_ts(), "0.50000000")           # (block 2's 10 BIS reward is still immature)
+    good = _sign_raw(ident, _now_ts(), "0.50000000", post_fork=True)           # (block 2's 10 BIS reward is still immature)
     p = _pool(fork_height=1)                                   # post-fork: the u64 txid pre-image path
     _merge(p, [bad, good], ledger)
     assert p.get(good[4]) is not None and p.get(bad[4]) is None
@@ -177,15 +177,15 @@ def test_mempool_admits_at_the_next_blocks_base_fee(ident, tmp_path):
         assert need > essentials.BASE_FEE                     # congestion raised the next block's fee
         assert fee_dynamics.next_base_fee(s, 3) == need       # the shared helper the digester uses
         # sender holds 11: amount + the STATIC fee fits, amount + the next block's fee does not
-        tx = _sign_raw(ident, _now_ts(), "%.8f" % (Decimal(11) - essentials.BASE_FEE))
+        tx = _sign_raw(ident, _now_ts(), "%.8f" % (Decimal(11) - essentials.BASE_FEE), post_fork=True)
         p = _pool(fork_height=1)
         res = _merge(p, [tx], s)
         assert p.count() == 0 and "Mempool: Cannot afford to pay fees" in res, res
-        ok = _sign_raw(ident, _now_ts(), "%.8f" % (Decimal(11) - need))
+        ok = _sign_raw(ident, _now_ts(), "%.8f" % (Decimal(11) - need), post_fork=True)
         assert "Success" in _merge(p, [ok], s)
         # pre-fork the static fee still applies
         p0 = _pool()
-        assert "Success" in _merge(p0, [tx], s)
+        assert "Success" in _merge(p0, [_sign_raw(ident, *tx[0:1], tx[3])], s)
     finally:
         s.close()
 

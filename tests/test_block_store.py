@@ -148,10 +148,6 @@ def test_on_disk_bytes_identical_to_direct_lmdb(tmp_path):
 # --------------------------------------------------------------------------- hf2 Stage-4 true-bytes wiring
 import base64
 
-import addrbytes
-import sigbytes
-
-
 import amounts
 import bismuth_serialize as _B
 
@@ -300,5 +296,28 @@ def test_postfork_rollback_drops_only_its_own_registrations(tmp_path):
         assert s.pkref_first_seen(b) is None                  # registered at 52, rolled back
         assert s.txid_height(txids[50]) == 50
         assert s.txid_height(txids[51]) is None and s.txid_height(txids[52]) is None
+    finally:
+        s.close()
+
+
+def test_a_coinbase_never_stands_in_for_a_transaction(tmp_path):
+    """Post-fork a miner chooses every coinbase field, the signature slot (the nonce) included. Neither its content nor
+    its nonce may make a real transaction look already mined, and orphaning it must not erase a real one."""
+    sender, z = "a" * 56, "0.00000000"
+
+    def row(h, reward, sig):
+        return (str(h), "1000.50", sender, sender, z, sig, "", "%064x" % h, "0", reward, "", "")
+    s = BlockStore(str(tmp_path / "s"), map_size=64 * 1024 * 1024)
+    try:
+        payment = row(1, "0", "c2lnMQ==")
+        txid = block_store.txid_of(list(payment), 1)
+        s.commit_block(1, "%064x" % 1, [payment, row(1, "5", "n1")], fork_height=1)
+        assert s.txid_height(txid) == 1 and s.txid_height(txid, coinbase=True) == 1
+        victim = "d" * 130
+        s.commit_block(2, "%064x" % 2, [row(2, "5", victim)], fork_height=1)          # same content, same id
+        assert s.txid_height(txid) == 1 and s.txid_height(txid, coinbase=True) == 2
+        assert not s.signature_exists(victim, 2)
+        s.rollback(1, fork_height=1)
+        assert s.txid_height(txid) == 1
     finally:
         s.close()

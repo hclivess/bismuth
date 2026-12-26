@@ -277,7 +277,7 @@ def _make_handler(node):
                 st = mp.MEMPOOL.status()
                 count = st[0] if st else 0
                 try:
-                    oflen = int((mp.MEMPOOL.size() or 0) * 1_000_000)
+                    oflen = mp.MEMPOOL.size()
                 except Exception:
                     oflen = 0
             return {"loaded": True, "size": int(count), "bytes": int(oflen),
@@ -455,8 +455,7 @@ def _make_handler(node):
 
         def rpc_validateaddress(self, db, p):
             addr = p[0]
-            valid = bool(essentials.address_validate(addr)) if hasattr(essentials, "address_validate") \
-                else (isinstance(addr, str) and len(addr) == 56 and all(c in "0123456789abcdef" for c in addr))
+            valid = isinstance(addr, str) and essentials.address_validate(addr, api_common.next_block_post_fork(node))
             return {"isvalid": valid, "address": addr if valid else None}
 
         # ---- balance / address reads ----

@@ -7,7 +7,7 @@ txid closes this, but pre-fork rows have no txid entry. A transaction whose cont
 recipient, amount, operation, openfield) equals a confirmed one of the same sender is a replay:
 
 * the mempool and our own block templates refuse it at every height (``is_replay``: policy);
-* blocks refuse it from hf2 on, against the pre-fork rows still young enough to be repeated (``replay_horizon``).
+* blocks refuse it from hf2 on, against the pre-fork rows, for the first ``REPLAY_BLOCKS`` (``replay_horizon``).
   Below hf2 the block rules are the frozen legacy ones, which only compare signature strings.
 
 A replay has to carry the original timestamp, and a block refuses transactions more than two hours older than
@@ -28,19 +28,18 @@ class StaleBlock(ValueError):
 
 
 LOOKBACK_SECONDS = 4 * 3600         # generous: the block rule is 2 h between tx and block timestamp
+# After this many blocks no pre-fork transaction passes the 2 h rule any more: two days' worth. A count and not a
+# time span, because a block may be stamped hours behind the transactions it carries.
+REPLAY_BLOCKS = 2880
 
 
-def replay_horizon(node, store, height, block_timestamp):
-    """The highest block whose contents a block at ``height`` is checked against, or None for no check: the
-    last pre-fork block, while its transactions are still young enough to be accepted again."""
+def replay_horizon(node, height):
+    """The highest block whose contents a block at ``height`` is checked against (the last pre-fork one), or None
+    for no check."""
     fork_height = getattr(node, "fork_height", None)
-    if not is_post_fork(fork_height, height):
+    if not is_post_fork(fork_height, height) or height >= int(fork_height) + REPLAY_BLOCKS:
         return None
-    last_old = int(fork_height) - 1
-    row = store.coinbase(last_old)
-    if row is None or float(block_timestamp) > float(row[block_store.TS]) + LOOKBACK_SECONDS:
-        return None
-    return last_old
+    return int(fork_height) - 1
 
 
 def content_key(timestamp, address, recipient, amount, operation, openfield):

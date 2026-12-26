@@ -21,11 +21,9 @@ characterization tests (see [14](14-known-issues-and-improvements.md)) passing i
       the signature is a 65-byte recoverable hex sig over the 32-byte **content txid** (the canonical
       pre-image `(timestamp, address, recipient, amount, operation, openfield)`), the `public_key`
       field is **dropped**, the signer is recovered via `ecrecover` and must match the sender address,
-      and low-s is enforced. **All other cases** — every pre-fork tx, and post-fork RSA / ED25519 /
-      ML-DSA / native multisig — keep the legacy path:
-      `verify_bis_signature(sig, pubkey_b64, buffer, address)` over the explicit public key, where
-      `buffer = str((timestamp, address, recipient, amount, operation, openfield)).encode()` (multisig
-      requires M-of-N DER sigs over that frozen buffer — it does **not** sign the txid). The
+      and low-s is enforced. The other schemes sign the same 32 bytes post-fork; a pre-fork
+      tx of any scheme signs `signature_buffer`, i.e. `str((timestamp, address, recipient, amount, operation,
+      openfield)).encode()`, and carries its public key. One call covers all of it: `SignerFactory.verify_tx_signature`. The
       **last** transaction in the block is the coinbase/mining tx (amount 0). Pre-fork it has an RSA
       sender and the nonce is the first 128 chars of its openfield; **post-fork (→ see
       [doc/41](41-hf2-coinbase-free-fields.md)) the coinbase carries a mining header in its freed slots —
@@ -83,9 +81,10 @@ A transaction is rejected unless all hold:
 - per-block tx-age window: ≤ 2 h before the block timestamp from block 1,450,000 onward (was 24 h);
 - sender can afford `amount` and the block's cumulative debits + fees, summed per 56-character address as it is
   stored (`_block_address_totals`);
-- pre-fork, its content (timestamp, sender, recipient, amount, operation, openfield) does not repeat a confirmed
-  transaction (`tx_replay.py`). A signature has several valid encodings, so uniqueness of the signature string
-  alone would let anyone repeat somebody else's payment. Mainnet blocks up to 5,131,000 are final and exempt;
+- for the first 2,880 blocks from hf2 on, its content (timestamp, sender, recipient, amount, operation, openfield) does
+  not repeat a transaction confirmed before hf2 (`tx_replay.py`). Before hf2 a signature has several valid encodings,
+  so uniqueness of the signature string alone would let anyone repeat somebody else's payment. Below hf2 only the
+  mempool and the miner refuse these;
 - post-fork, the block has at most 5,000 transactions and 2,000,000 bytes (`block_limits.py`).
 
 Coinbase tx additionally: must be last, amount exactly 0; pre-fork an RSA sender address. **Post-fork
@@ -146,11 +145,11 @@ sidecar. `node.fork_height` is `None` until lock-in, so every rule below is iner
 Everything bundled into hf2 gates on `block_height >= node.fork_height`: the blake2b Heavy3 PoW swap
 (`new_pow`, pipeline step 9), the fork-aware signature path (steps 3, `SignerFactory.verify_tx_signature`),
 the post-fork sender-type timing gate (step 13),
-and the LWMA difficulty retarget (`difficulty_lwma.py`, gated in `difficulty.py`). There is one signal
+and the difficulty retarget (`difficulty.retarget_hf2`). There is one signal
 and one activation height — never add a second fork knob.
 
 **Regnet** never participates in either fork's difficulty path: `difficulty(node, …)` returns a fixed
-`regnet.REGNET_DIFF` tuple immediately when `node.is_regnet` (`difficulty.py:75`), so the LWMA/legacy
+`regnet.REGNET_DIFF` tuple immediately when `node.is_regnet` (`difficulty.py:75`), so the hf2/legacy
 controllers are bypassed entirely.
 
 ## Ledger rows

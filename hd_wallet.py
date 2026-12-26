@@ -266,35 +266,20 @@ def sign_transaction(signer, timestamp, address, recipient, amount, operation=""
                      post_fork=False) -> tuple:
     """Build + sign the 8-field Bismuth tx tuple with an ECDSA/ED25519 signer.
 
-    Pre-fork (default): sign the canonical ``signature_buffer`` and carry the explicit public key (legacy).
-    Post-fork (``post_fork=True``) for a single-sig secp256k1 signer: adopt the hf2 Ethereum-shape model —
-    sign the 32-byte content txid with a RECOVERABLE compact signature (hex), and DROP the public key
-    (field left empty; the node recovers the signer via ecrecover). Self-verifies before returning so a bad
-    encoding fails loudly here rather than being silently rejected by the node."""
+    ``post_fork`` (a tx for a block at/after hf2) selects what is signed: the content txid, else the legacy
+    ``signature_buffer``. Post-fork a single-sig secp256k1 signature is the recoverable one (hex) and, like
+    ED25519, carries no public key. Self-verifies before returning, so a bad encoding fails here instead of being
+    rejected by the node."""
     import bismuth_serialize
     from polysign.signerfactory import SignerFactory
     amount_s = amounts.from_units(amounts.to_units(amount))   # exact 8-dp, ROUND_HALF_EVEN like the node
+    fields = (str(timestamp), str(address), str(recipient), amount_s, str(operation), str(openfield))
+    message = bismuth_serialize.signing_message(post_fork, *fields)
     if post_fork and SignerFactory.is_single_sig_ecdsa(str(address)):
-        # Stage 2 (doc/29): sign the BINARY-pre-image content txid (tx_id_v2_s), matching the digester.
-        txid = bismuth_serialize.tx_id_v2_s(str(timestamp), str(address), str(recipient),
-                                            amount_s, str(operation), str(openfield))
-        sig_hex = signer.sign_buffer_for_bis_recoverable(bytes.fromhex(txid))
-        signer.verify_bis_signature_recovered(sig_hex, txid, str(address))   # belt-and-suspenders
-        return (str(timestamp), str(address), str(recipient), amount_s,
-                sig_hex, "", str(operation), str(openfield))   # public_key dropped
-    if post_fork and SignerFactory.is_single_sig_ed25519(str(address)):
-        # Stage 3 (doc/29): ED25519 signs the legacy buffer but DROPS the pubkey (recovered from the address).
-        buffer = bismuth_serialize.signature_buffer(str(timestamp), str(address), str(recipient),
-                                                    amount_s, str(operation), str(openfield))
-        sig_b64 = signer.sign_buffer_for_bis(buffer)
-        SignerFactory.verify_tx_signature(True, str(timestamp), str(address), str(recipient), amount_s,
-                                          str(operation), str(openfield), sig_b64, "")   # belt-and-suspenders
-        return (str(timestamp), str(address), str(recipient), amount_s,
-                sig_b64, "", str(operation), str(openfield))   # public_key dropped
-    buffer = bismuth_serialize.signature_buffer(str(timestamp), str(address), str(recipient),
-                                                amount_s, str(operation), str(openfield))
-    sig_b64 = signer.sign_buffer_for_bis(buffer)
-    pub_b64 = tx_public_key_b64(signer)
-    SignerFactory.verify_bis_signature(sig_b64, pub_b64, buffer, str(address))   # belt-and-suspenders
-    return (str(timestamp), str(address), str(recipient), amount_s,
-            sig_b64, pub_b64, str(operation), str(openfield))
+        signature, pubkey = signer.sign_buffer_for_bis_recoverable(message), ""
+    else:
+        signature = signer.sign_buffer_for_bis(message)
+        keyless = post_fork and SignerFactory.is_single_sig_ed25519(str(address))
+        pubkey = "" if keyless else tx_public_key_b64(signer)
+    SignerFactory.verify_tx_signature(post_fork, *fields, signature, pubkey)   # belt-and-suspenders
+    return fields[:4] + (signature, pubkey) + fields[4:]

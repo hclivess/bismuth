@@ -7,22 +7,25 @@ or full info) plus address validation / signature verification entry points
 used across the node.
 
 Only the RSA signer (Bismuth mainnet) is imported eagerly; every other scheme
-is loaded lazily via :func:`_load_optional_signer` so an RSA-only deployment
-carries no hard dependency on the optional native-crypto packages.
+is loaded on first use via :func:`_load_signer`, so an RSA-only wallet or miner
+does not need the other crypto packages. A node needs all of them, because a
+block may carry any scheme: it calls :func:`require_all_signers` at startup.
 """
 
 import re
+from base64 import b64decode, b64encode
+from hashlib import sha256
 from os import urandom
 from typing import Type, Union
+
+import base58
 
 import bismuth_serialize
 from polysign.signer import Signer, SignerType, SignerSubType
 from polysign.signer_rsa import SignerRSA  # RSA = Bismuth mainnet scheme; depends only on pycryptodomex
 
-# Non-RSA signers depend on optional native crypto (coincurve, ed25519/pynacl). They are imported
-# lazily so an RSA-only node (Bismuth mainnet) has no hard dependency on those packages.
-# Reintegrated into the core tree from the external `polysign` package; see doc/14.
-_OPTIONAL_SIGNERS = {
+# The non-RSA signers (each needs its own crypto package), imported on first use.
+_LAZY_SIGNERS = {
     "SignerECDSA": ("polysign.signer_ecdsa", "SignerECDSA"),
     "SignerED25519": ("polysign.signer_ed25519", "SignerED25519"),
     "SignerMLDSA": ("polysign.signer_mldsa", "SignerMLDSA"),       # ML-DSA-65 post-quantum (doc/20), back-compat name
@@ -32,16 +35,62 @@ _OPTIONAL_SIGNERS = {
     "SignerSECP256R1": ("polysign.signer_secp256r1", "SignerSECP256R1"),   # P-256 / secp256r1 ECDSA
     "SignerMultisig": ("polysign.signer_multisig", "SignerMultisig"),      # native M-of-N (doc/23 §2, hf2)
 }
-_optional_signer_cache = {}
+_signer_cache = {}
 
 
-def _load_optional_signer(name):
-    """Import and cache a non-RSA signer class on first use (keeps coincurve/ed25519 optional)."""
-    if name not in _optional_signer_cache:
-        module_name, attr = _OPTIONAL_SIGNERS[name]
+def _load_signer(name):
+    """Import and cache a non-RSA signer class on first use."""
+    if name not in _signer_cache:
+        module_name, attr = _LAZY_SIGNERS[name]
         module = __import__(module_name, fromlist=[attr])
-        _optional_signer_cache[name] = getattr(module, attr)
-    return _optional_signer_cache[name]
+        _signer_cache[name] = getattr(module, attr)
+    return _signer_cache[name]
+
+
+def require_all_signers():
+    """Import every signature scheme; raises ImportError naming those that cannot be. A node that cannot
+    verify one of them would refuse a valid block and leave the chain."""
+    missing = []
+    for name in _LAZY_SIGNERS:
+        try:
+            _load_signer(name)
+        except Exception as e:
+            missing.append("%s (%s)" % (name, e))
+    if missing:
+        raise ImportError("signature schemes unavailable: " + "; ".join(missing))
+
+
+# Which scheme an address belongs to is decided by these tables and the address alone, never by which
+# packages are installed. They repeat the signers' own ``_address_versions`` (tests/test_review4_signing.py).
+_ED25519_VERSIONS = (b"\x03\xb8\x6c\xf3",)
+_ECDSA_VERSIONS = (b"\x4f\x54\x5b",)
+_MULTISIG_VERSIONS = (b"\x4f\x54\xc8", b"\x01\x46\xeb\xa5")
+_VERSIONED = {
+    b"\x06\x4d\x44\x32": "SignerMLDSA44", b"\x14\x4d\x44\x32": "SignerMLDSA44",
+    b"\x06\x4d\x44\x53": "SignerMLDSA65", b"\x14\x4d\x44\x53": "SignerMLDSA65",
+    b"\x06\x4d\x44\x38": "SignerMLDSA87", b"\x14\x4d\x44\x38": "SignerMLDSA87",
+    b"\x06\x52\x31\x00": "SignerSECP256R1", b"\x14\x52\x31\x00": "SignerSECP256R1"}
+_CHECKSUM = 4
+
+
+def _is_base58check(address, versions, payload, double_sha):
+    """Is ``address`` the canonical base58 form of version + ``payload`` bytes + a matching checksum?"""
+    raw = base58.b58decode(address)
+    body, check = raw[:-_CHECKSUM], raw[-_CHECKSUM:]
+    digest = sha256(body).digest()
+    if double_sha:
+        digest = sha256(digest).digest()
+    return (base58.b58encode(raw).decode("ascii") == address and digest[:_CHECKSUM] == check
+            and any(body.startswith(v) and len(body) == len(v) + payload for v in versions))
+
+
+def is_canonical_b64(text):
+    """Is ``text`` the one base64 spelling of its bytes? The decoders ignore junk and spare bits, so one
+    signature has many spellings that all verify."""
+    try:
+        return b64encode(b64decode(text, validate=True)).decode("ascii") == text
+    except ValueError:
+        return False
 
 
 RE_RSA_ADDRESS = re.compile(r"^[abcdef0123456789]{56}$")
@@ -62,7 +111,7 @@ def signer_for_type(signer_type: SignerType) -> Union[Type[Signer], None]:
                 SignerType.MLDSA87: "SignerMLDSA87",   # ML-DSA-87 / NIST Cat 5 (doc/20)
                 SignerType.SECP256R1: "SignerSECP256R1"}   # P-256 / secp256r1 ECDSA
     name = optional.get(signer_type)
-    return _load_optional_signer(name) if name else None
+    return _load_signer(name) if name else None
 
 
 class SignerFactory:
@@ -80,31 +129,15 @@ class SignerFactory:
         signer.from_private_key(private_key, subtype=subtype)
         return signer
 
-    # ML-DSA (44/65/87) and secp256r1 carry a distinct 4-byte base58 address VERSION that self-identifies the
-    # scheme. Their leading characters can collide (ML-DSA-44 and -87 both render "KALo…"), so they are routed
-    # by the DECODED version, not a prefix regex. base58 is imported lazily so an RSA-only node stays light.
-    _VERSIONED_SIGNERS = ("SignerMLDSA44", "SignerMLDSA65", "SignerMLDSA87", "SignerSECP256R1")
-
     @classmethod
-    def _versioned_signer(cls, address: str):
-        """Signer class for a post-quantum / NIST address family (ML-DSA, secp256r1) matched by its 4-byte
-        base58 version prefix, or None if `address` is not one of those (incl. unreadable/short input)."""
+    def versioned_signer_name(cls, address: str):
+        """The signer class name for an address of the ML-DSA / secp256r1 families, else None. Their leading
+        characters can collide (ML-DSA-44 and -87 both render "KALo…"), so the DECODED 4-byte version decides."""
         try:
-            import base58
             raw = base58.b58decode(address)
         except Exception:
             return None
-        if len(raw) < 8:
-            return None
-        version = bytes(raw[:4])
-        for name in cls._VERSIONED_SIGNERS:
-            try:
-                sc = _load_optional_signer(name)
-            except Exception:
-                continue
-            if version in sc._address_versions.values():
-                return sc
-        return None
+        return _VERSIONED.get(bytes(raw[:4])) if len(raw) >= 8 else None
 
     @classmethod
     def address_to_signer(cls, address: str) -> Type[Signer]:
@@ -112,15 +145,15 @@ class SignerFactory:
         if RE_RSA_ADDRESS.match(address):
             return SignerRSA
         elif RE_MULTISIG_ADDRESS.match(address):
-            return _load_optional_signer("SignerMultisig")
+            return _load_signer("SignerMultisig")
         elif RE_ECDSA_ADDRESS.match(address):
             if len(address) > 50:
-                return _load_optional_signer("SignerED25519")
+                return _load_signer("SignerED25519")
             else:
-                return _load_optional_signer("SignerECDSA")
-        vs = cls._versioned_signer(address)   # ML-DSA / secp256r1 (post-quantum / NIST families, doc/20)
-        if vs is not None:
-            return vs
+                return _load_signer("SignerECDSA")
+        name = cls.versioned_signer_name(address)   # ML-DSA / secp256r1 (post-quantum / NIST families, doc/20)
+        if name is not None:
+            return _load_signer(name)
         raise ValueError("Unsupported Address type")
 
     @classmethod
@@ -136,11 +169,14 @@ class SignerFactory:
         (doc/23) OR the ML-DSA / secp256r1 families (doc/20). The digester fork-gates these SENDERS to
         post-activation so an upgraded node never accepts a spend a pre-fork node would reject (chain-split
         safety). Receiving INTO such an address is always fine (it's just an address)."""
-        return RE_MULTISIG_ADDRESS.match(address) is not None or cls._versioned_signer(address) is not None
+        return RE_MULTISIG_ADDRESS.match(address) is not None or cls.versioned_signer_name(address) is not None
 
     @classmethod
-    def address_is_valid(cls, address: str) -> bool:
-        """Return whether the address matches any supported (RSA / ECDSA / ED25519) format."""
+    def address_is_valid(cls, address: str, post_fork: bool = False) -> bool:
+        """Is this an address of a supported scheme? From hf2 on (``post_fork``) the version, the length and
+        the checksum must all be right. Before it only the textual form is checked."""
+        if post_fork:
+            return cls._address_is_exact(address)
         if RE_RSA_ADDRESS.match(address):
             # RSA, 56 hex
             return True
@@ -154,9 +190,19 @@ class SignerFactory:
             if 30 < len(address) < 50:
                 # ecdsa, around 37
                 return True
-        if cls._versioned_signer(address) is not None:
-            return True   # ML-DSA (44/65/87) / secp256r1 (doc/20)
-        return False
+        return cls.versioned_signer_name(address) is not None   # ML-DSA (44/65/87) / secp256r1 (doc/20)
+
+    @classmethod
+    def _address_is_exact(cls, address: str) -> bool:
+        if RE_RSA_ADDRESS.fullmatch(address):
+            return True   # sha224 of the public key: no checksum to verify
+        try:
+            return (_is_base58check(address, _ECDSA_VERSIONS, 20, True)
+                    or _is_base58check(address, _MULTISIG_VERSIONS, 20, True)
+                    or _is_base58check(address, _ED25519_VERSIONS, 32, False)
+                    or _is_base58check(address, _VERSIONED, 32, False))
+        except Exception:
+            return False   # not base58
 
     @classmethod
     def address_is_rsa(cls, address: str) -> bool:
@@ -208,14 +254,12 @@ class SignerFactory:
     def verify_tx_signature(cls, post_fork: bool, timestamp, address, recipient, amount,
                             operation, openfield, signature, public_key, registry=None,
                             is_coinbase=False) -> None:
-        """Single fork-aware tx-signature verification used by BOTH the digester and the mempool.
+        """The one tx-signature verification, used by the digester and the mempool.
 
-        Post-hf2, an ordinary single-sig secp256k1 sender uses the Ethereum-shape model: the signature
-        signs the 32-byte content txid and is a recoverable compact sig with NO public key (the signer is
-        recovered via ecrecover and must match the sender address). Every other case — all pre-fork txs,
-        and post-fork RSA / ED25519 / native-multisig — keeps the legacy scheme: verify the signature over
-        the frozen ``signature_buffer`` against the explicit public key. (The content-hash txid is the
-        canonical id for ALL post-fork txs regardless of which signing scheme verified them.)"""
+        From hf2 on every signature signs the 32-byte content txid and is accepted in one spelling only.
+        Single-sig secp256k1 (recoverable signature) and ED25519 (key embedded in the address) carry an
+        empty public key; the other schemes may leave it empty to refer to their registered key (doc/40).
+        Before hf2 the signature is over ``signature_buffer`` with the explicit public key."""
         if post_fork and is_coinbase:
             # hf2 coinbase (doc/29 §2.C + doc/41): the mining-reward tx is NEVER signature-verified.
             # Authorization = PoW (binds address+nonce+blockhash, miner.py) + the reward FORMULA (the node
@@ -231,39 +275,36 @@ class SignerFactory:
                 # clean reject keeps the coinbase canonical.)
                 raise ValueError("post-fork coinbase recipient must equal the miner address")
             return
-        if post_fork and cls.is_single_sig_ecdsa(address):
-            # audit L-1: the recoverable path DROPS the public key (the signer is recovered via ecrecover),
-            # so a non-empty public_key is unverified malleability noise — reject it rather than ignore it.
-            if str(public_key or "").strip() != "":
+        message = bismuth_serialize.signing_message(post_fork, timestamp, address, recipient, amount, operation,
+                                                    openfield)
+        if not post_fork:
+            cls.verify_bis_signature(signature, public_key, message, address)
+            return
+        public_key = "" if public_key is None else public_key
+        if cls.is_single_sig_ecdsa(address):
+            if public_key != "":
                 raise ValueError("post-fork single-sig secp256k1 tx must carry an empty public key")
-            # Stage 2 (doc/29): the recoverable sig signs the BINARY-pre-image content txid (tx_id_v2_s).
-            txid = bismuth_serialize.tx_id_v2_s(timestamp, address, recipient, amount, operation, openfield)
-            _load_optional_signer("SignerECDSA").verify_bis_signature_recovered(signature, txid, address)
+            if signature != signature.lower() or len(signature) != 130:
+                raise ValueError("post-fork signature is not canonically encoded")
+            _load_signer("SignerECDSA").verify_bis_signature_recovered(signature, message.hex(), address)
             return
-        if post_fork and cls.is_single_sig_ed25519(address):
-            # doc/29 Stage 3: ED25519 drops the pubkey post-fork — recover it from the address (the key is
-            # embedded there) and verify the base64 sig over the legacy buffer with the recovered key.
-            # A non-empty pubkey is unverified noise → reject (one canonical form, like the secp256k1 rule).
-            if str(public_key or "").strip() != "":
+        if not is_canonical_b64(signature):
+            raise ValueError("post-fork signature is not canonically encoded")
+        if cls.is_single_sig_ed25519(address):
+            if public_key != "":
                 raise ValueError("post-fork single-sig ED25519 tx must carry an empty public key")
-            import base64 as _b64
-            ed = _load_optional_signer("SignerED25519")
-            pub = ed.public_key_from_address(address)
-            buffer = bismuth_serialize.signature_buffer(timestamp, address, recipient, amount, operation, openfield)
-            ed.verify_bis_signature_raw(_b64.b64decode(signature), pub, buffer, address)
+            ed = _load_signer("SignerED25519")
+            ed.verify_bis_signature_raw(b64decode(signature), ed.public_key_from_address(address), message, address)
             return
-        # --- hf2 pubkey-by-reference (doc/40): resolve an OMITTED pubkey by address ---
-        # Reaching here post-fork with an empty public_key means an RSA / ML-DSA / native-multisig sender is
-        # referencing its key by address (single-sig already returned above). Resolve it from the registry,
-        # which holds only keys registered in PRIOR confirmed blocks (so no intra-block reference). The
-        # resolved key is fed into the SAME per-scheme verify_bis_signature below, whose address-rebuild
-        # equality check is the security anchor (a wrong/tampered key can never match the address).
-        if post_fork and str(public_key or "").strip() == "":
+        if public_key == "":
+            # The registry holds only keys registered in PRIOR confirmed blocks (no intra-block reference). The
+            # signer rebuilds the address from the key, so a wrong one can never match.
             if registry is None:
                 raise ValueError("pubkey-by-reference tx but no registry available")
             resolved = registry.get(address)
             if resolved is None:
-                raise ValueError("referencing unregistered address is invalid")  # NEW consensus reject
+                raise ValueError("referencing unregistered address is invalid")
             public_key = resolved.decode("utf-8") if isinstance(resolved, (bytes, bytearray)) else resolved
-        buffer = bismuth_serialize.signature_buffer(timestamp, address, recipient, amount, operation, openfield)
-        cls.verify_bis_signature(signature, public_key, buffer, address)
+        elif not is_canonical_b64(public_key):
+            raise ValueError("post-fork public key is not canonically encoded")
+        cls.verify_bis_signature(signature, public_key, message, address)

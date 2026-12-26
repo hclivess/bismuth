@@ -32,6 +32,7 @@ import block_limits
 import connections
 import essentials
 import options
+from fork import is_post_fork
 from polysign.signerfactory import SignerFactory
 from wallet_helpers import amount_str
 
@@ -103,7 +104,7 @@ class Node:
 
     def fee_params(self) -> dict:
         """The fee_calculate arguments for the next block: the live base fee and the fork era that selects the
-        size charge. {} if the node does not expose them (static pre-fork fee)."""
+        size charge and what is signed. {} if the node does not expose them (pre-fork)."""
         if not self.rest_ok:
             return {}
         try:
@@ -170,7 +171,7 @@ def main(argv=None) -> int:
 
     amount_input = args.amount if args.amount is not None else input("Amount: ")
     recipient = args.recipient if args.recipient is not None else input("Recipient: ")
-    if not SignerFactory.address_is_valid(recipient):
+    if not SignerFactory.address_is_valid(recipient, post_fork=True):   # a wrong checksum is a typo at any height
         print("Wrong address format")
         return 1
     try:
@@ -183,10 +184,11 @@ def main(argv=None) -> int:
         return 1
     operation, openfield = str(args.operation or ""), str(args.openfield or "")
 
+    fee_params = node.fee_params()
     if args.fee is not None:
         fee = Decimal(str(args.fee))
     else:
-        fee = essentials.fee_calculate(openfield, operation, **node.fee_params())
+        fee = essentials.fee_calculate(openfield, operation, **fee_params)
     print("Fee: %s" % fee)
     if Decimal(amount) + fee > balance:
         print("Sending more than owned")
@@ -199,7 +201,8 @@ def main(argv=None) -> int:
 
     timestamp = "%.2f" % (time.time() - 5)  # clock-skew margin
     tx = essentials.sign_rsa(timestamp, address, recipient, amount, operation, openfield, key,
-                             public_key_b64encoded)
+                             public_key_b64encoded,
+                             post_fork=is_post_fork(fee_params.get("fork_height"), fee_params.get("block")))
     if not tx:
         print("Signing failed (locked wallet or invalid key)")
         return 1

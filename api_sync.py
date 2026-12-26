@@ -24,7 +24,7 @@ import rest_client
 def sync_segment(host, rest_port, start, end, timeout=rest_client.DEFAULT_TIMEOUT):
     """Fetch + validate blocks ``[start, end]`` from a peer's REST API as digester-ready data.
 
-    Returns a list of blocks (each a list of consensus tx tuples, ready for ``digest_block``) on
+    Returns a list of blocks from ``start`` on (each a list of consensus tx tuples, ready for ``digest_block``) on
     success, or ``None`` to signal the caller should fall back to socket sync. Never raises.
     """
     if end < start:
@@ -39,10 +39,13 @@ def sync_segment(host, rest_port, start, end, timeout=rest_client.DEFAULT_TIMEOU
             return None
         hash_by_height = {h["block_height"]: h["block_hash"] for h in headers}
 
-        # bodies in parallel; must cover the exact range and match the headers we committed to
+        # bodies in parallel; an unbroken run from `start` (large blocks do not all fit one answer) that matches
+        # the headers we committed to
         blocks = rest_client.parallel_fetch_sync(host, rest_port, start, end, timeout=timeout)
-        if [b["block_height"] for b in blocks] != list(range(start, end + 1)):
+        run = [b for i, b in enumerate(blocks) if b["block_height"] == start + i]
+        if not run or blocks[:len(run)] != run or blocks[-1]["block_height"] > end:
             return None
+        blocks = run
         for b in blocks:
             if b.get("block_hash") != hash_by_height.get(b["block_height"]):
                 return None  # body the peer sent does not match the header it advertised

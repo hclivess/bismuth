@@ -1,11 +1,12 @@
 """
 Mempool module for Bismuth nodes — the pending-transaction pool, held in memory.
 
-Transactions are kept in an insertion-ordered dict keyed by signature, each with the time it was merged
-(``mergedts``) so peers are only sent what is new to them. Nothing here is consensus: the digester
+Transactions are kept in ``TxPool``, keyed by signature, each with the time it was merged (``mergedts``) so
+peers are only sent what is new to them. Nothing here is consensus: the digester
 re-validates every transaction it includes. Thread safe (``self.lock`` guards every mutation).
 """
 
+import bisect
 import block_store
 import math
 import os
@@ -14,13 +15,12 @@ import threading
 import time
 from decimal import Decimal
 
-from polysign.signerfactory import SignerFactory
+from polysign.signerfactory import SignerFactory, is_canonical_b64
 
 import bismuth_serialize
 import block_limits
 import essentials
 import fee_dynamics
-import sigbytes
 import tx_replay
 from digest_tx import wire_fields_strict_utf8, MAX_TX_ADDRESS_LEN
 from fork import is_post_fork
@@ -61,6 +61,82 @@ _TS, _ADDR, _RECIP, _AMOUNT, _SIG, _PUB, _OP, _OF, _MERGED = range(9)
 MAX_OPERATION_BYTES = 30
 MAX_OPENFIELD_BYTES = 100000
 
+# Room in the pool, as the sum of block_limits.tx_bytes. When it is full a tx gets in only by paying more per byte
+# than the ones it displaces. Post-fork it holds four full blocks.
+POOL_BYTES_PRE_FORK = 1_000_000
+POOL_BYTES = 4 * block_limits.MAX_BLOCK_BYTES
+
+
+class TxPool:
+    """The pooled 9-tuples with their indexes: by signature, content txid, sender and fee per byte. Not thread
+    safe; ``Mempool.lock`` guards it."""
+
+    def __init__(self):
+        self.rows = {}          # signature -> 9-tuple, in insertion order
+        self.txids = {}         # post-fork content txid -> signature
+        self.bytes = 0
+        self._senders = {}      # address -> {signature: None}
+        self._order = []        # (fee per byte, -insertion number, signature), lowest first
+        self._keys = {}         # signature -> (its _order entry, bytes, txid)
+        self._added = 0
+
+    def copy(self):
+        new = TxPool()
+        new.rows, new.txids, new._keys = dict(self.rows), dict(self.txids), dict(self._keys)
+        new._senders = {address: dict(sigs) for address, sigs in self._senders.items()}
+        new._order, new.bytes, new._added = list(self._order), self.bytes, self._added
+        return new
+
+    @staticmethod
+    def rate(row, post_fork) -> float:
+        """Fee per byte: the deterministic fee, the one thing a spammer cannot inflate without paying it."""
+        fee = essentials.fee_calculate(str(row[_OF]), str(row[_OP]), block=1, fork_height=1 if post_fork else None,
+                                       witness=essentials.witness_bytes(row[_SIG], row[_PUB]))
+        return float(fee) / block_limits.tx_bytes(row)
+
+    def add(self, row, post_fork=False, txid=None):
+        self.remove(row[_SIG])
+        sig, size = row[_SIG], block_limits.tx_bytes(row)
+        self._added += 1
+        entry = (self.rate(row, post_fork), -self._added, sig)
+        bisect.insort(self._order, entry)
+        self._keys[sig] = (entry, size, txid)
+        self.rows[sig] = row
+        self._senders.setdefault(row[_ADDR], {})[sig] = None
+        self.bytes += size
+        if txid is not None:
+            self.txids[txid] = sig
+
+    def remove(self, signature):
+        row = self.rows.pop(signature, None)
+        if row is None:
+            return
+        entry, size, txid = self._keys.pop(signature)
+        del self._order[bisect.bisect_left(self._order, entry)]
+        self.bytes -= size
+        self.txids.pop(txid, None)
+        sigs = self._senders[row[_ADDR]]
+        del sigs[signature]
+        if not sigs:
+            del self._senders[row[_ADDR]]
+
+    def from_sender(self, address):
+        return [self.rows[sig] for sig in self._senders.get(address, ())]
+
+    def best_first(self):
+        """Highest fee per byte first, the older of two equal ones first."""
+        return [self.rows[sig] for _, _, sig in reversed(self._order)]
+
+    def displaced_by(self, size, rate, limit):
+        """The signatures to drop so that ``size`` more bytes at ``rate`` fit ``limit``; None when they do not."""
+        victims, need = [], self.bytes + size - limit
+        for entry_rate, _, sig in self._order:
+            if need <= 0 or entry_rate >= rate:
+                break
+            victims.append(sig)
+            need -= self._keys[sig][1]
+        return victims if need <= 0 else None
+
 
 class Mempool:
     """The mempool manager. Thread safe"""
@@ -83,8 +159,7 @@ class Mempool:
         self.base_fee = None
         self.fee_post_fork = False
         self.testnet = testnet
-        self._txs = {}          # signature -> 9-tuple
-        self._txids = {}        # post-fork content txid -> signature (txid dedup inside the pool)
+        self.pool = TxPool()
         app_log.warning("Status: In memory mempool created")
 
     def _hf(self, name):
@@ -98,12 +173,6 @@ class Mempool:
             return bool(self.node.is_regnet)
         return "regnet" in str(getattr(self.config, "version", "") or "")
 
-    def _drop(self, signature):
-        """Remove one pooled tx and its txid entry. Caller holds self.lock."""
-        self._txs.pop(signature, None)
-        for t in [t for t, sig in self._txids.items() if sig == signature]:
-            del self._txids[t]
-
     def _ledger(self, ledger):
         """The ledger store from whatever the caller handed us (a DbHandler, the store, or None -> node)."""
         if ledger is None and self.node is not None:
@@ -112,29 +181,29 @@ class Mempool:
 
     # ------------------------------------------------------------------ reads
     def transactions(self, since=None):
-        """Pooled txs as 9-tuples (8 wire fields + mergedts), largest amount first — the block-template and
+        """Pooled txs as 9-tuples (8 wire fields + mergedts), highest fee per byte first — the block-template and
         relay feed. ``since``: only txs merged after that time. Txs within TEMPLATE_EXPIRY_MARGIN of the age
         limit (or already past it but not yet purged) are withheld: a block carrying one is rejected."""
         cutoff = time.time() - REFUSE_OLDER_THAN + TEMPLATE_EXPIRY_MARGIN
         with self.lock:
-            rows = [r for r in self._txs.values() if float(r[_TS]) > cutoff]
+            rows = [r for r in self.pool.best_first() if float(r[_TS]) > cutoff]
         if since is not None:
             rows = [r for r in rows if r[_MERGED] > since]
-        return sorted(rows, key=lambda r: float(r[_AMOUNT]), reverse=True)
+        return rows
 
     def wire_transactions(self):
         """All pooled txs in the 8-field wire form, in pool order."""
         with self.lock:
-            return [r[:8] for r in self._txs.values()]
+            return [r[:8] for r in self.pool.rows.values()]
 
     def get(self, signature):
         with self.lock:
-            return self._txs.get(signature)
+            return self.pool.rows.get(signature)
 
     def find_openfield(self, openfield):
         """The timestamp of a pooled tx carrying exactly ``openfield``, or None."""
         with self.lock:
-            for r in self._txs.values():
+            for r in self.pool.rows.values():
                 if r[_OF] == openfield:
                     return r[_TS]
         return None
@@ -142,24 +211,27 @@ class Mempool:
     def by_address(self, address, valid_only=True):
         cutoff = time.time() - REFUSE_OLDER_THAN
         with self.lock:
-            return [r for r in self._txs.values()
+            return [r for r in self.pool.rows.values()
                     if (r[_ADDR] == address or r[_RECIP] == address)
                     and (not valid_only or float(r[_TS]) > cutoff)]
 
     def mp_get(self, balance_address):
-        """(amount, openfield, operation) of the address's pending sends younger than the age limit."""
+        """(amount, openfield, operation, witness bytes) of the address's pending sends younger than the age limit."""
         cutoff = time.time() - REFUSE_OLDER_THAN
         with self.lock:
-            return [(r[_AMOUNT], r[_OF], r[_OP]) for r in self._txs.values()
-                    if r[_ADDR] == balance_address and float(r[_TS]) > cutoff]
+            return [self._spend(r) for r in self.pool.from_sender(balance_address) if float(r[_TS]) > cutoff]
+
+    @staticmethod
+    def _spend(row):
+        return row[_AMOUNT], row[_OF], row[_OP], essentials.witness_bytes(row[_SIG], row[_PUB])
 
     def sig_check(self, signature):
         with self.lock:
-            return signature in self._txs
+            return signature in self.pool.rows
 
     def count(self):
         with self.lock:
-            return len(self._txs)
+            return len(self.pool.rows)
 
     def status(self):
         """Stats on the current mempool: (tx#, openfield len, distinct sender#, distinct recipient#)."""
@@ -176,7 +248,7 @@ class Mempool:
             self.app_log.warning(
                 "Status: MEMPOOL Live = {}".format(", ".join(set(peers_snapshot.keys()) - set(frozen))))
             with self.lock:
-                rows = list(self._txs.values())
+                rows = list(self.pool.rows.values())
             count = len(rows)
             open_len = sum(len(r[_OF]) for r in rows) if rows else None
             senders = len({r[_ADDR] for r in rows})
@@ -189,11 +261,9 @@ class Mempool:
             return (0, 0, 0, 0)
 
     def size(self):
-        """Current size of the (still valid) mempool in MB."""
-        cutoff = time.time() - REFUSE_OLDER_THAN
+        """Bytes held, as the pool limit counts them."""
         with self.lock:
-            valid = [r[:8] for r in self._txs.values() if float(r[_TS]) > cutoff]
-        return sys.getsizeof(str(valid)) / 1000000.0
+            return self.pool.bytes
 
     # ------------------------------------------------------------------ maintenance
     def purge(self):
@@ -201,17 +271,16 @@ class Mempool:
         cutoff = time.time() - REFUSE_OLDER_THAN
         with self.lock:
             self.app_log.warning("Purging mempool")
-            for sig in [s for s, r in self._txs.items() if not float(r[_TS]) > cutoff]:   # NaN-safe
-                self._drop(sig)
+            for sig in [s for s, r in self.pool.rows.items() if not float(r[_TS]) > cutoff]:   # NaN-safe
+                self.pool.remove(sig)
 
     def clear(self):
         with self.lock:
-            self._txs.clear()
-            self._txids.clear()
+            self.pool = TxPool()
 
     def delete_transaction(self, signature):
         with self.lock:
-            self._drop(signature)
+            self.pool.remove(signature)
 
     def revalidate(self, ledger=None, senders=None):
         """Re-admit pooled txs under the CURRENT rules and ledger. Called by the digester when the hf2 view
@@ -221,14 +290,12 @@ class Mempool:
         digester's db_lock (revert=True)."""
         with self.lock:
             if senders is None:
-                rows = [list(r[:8]) for r in self._txs.values()]
-                self._txs.clear()
-                self._txids.clear()
+                rows = [list(r[:8]) for r in self.pool.rows.values()]
+                self.pool = TxPool()
             else:
-                senders = set(senders)
-                rows = [list(r[:8]) for r in self._txs.values() if r[_ADDR] in senders]
+                rows = [list(r[:8]) for a in set(senders) for r in self.pool.from_sender(a)]
                 for r in rows:
-                    self._drop(r[_SIG])
+                    self.pool.remove(r[_SIG])
         if rows:
             self.merge(rows, "127.0.0.1", ledger=ledger, size_bypass=True, revert=True)
         self.app_log.warning("Mempool: revalidated {} txs, {} kept".format(len(rows), self.count()))
@@ -265,26 +332,6 @@ class Mempool:
             return [tx for tx in raw if tx[4] not in peers_sig]
         return raw
 
-    def space_left_for_tx(self, transaction, mempool_size, height=0, fork_height=None):
-        """Tells if we should let a specific tx in, depending on space left and its characteristics.
-
-        Anti-spam (doc/17): as the pool fills, admission tightens to higher-FEE txs. Priority is the
-        tx's actual deterministic fee — the one thing a spammer cannot inflate without paying it —
-        NOT the nominal `amount` and NOT a per-address allow-list. transaction[6]=operation, [7]=openfield.
-        ``height`` (the block the tx would be mined into) and ``fork_height`` select the fee rule.
-        """
-        if mempool_size < 0.3:
-            return True
-        fee = float(essentials.fee_calculate(str(transaction[7]), str(transaction[6]), block=height,
-                                             fork_height=fork_height))
-        if mempool_size < 0.4:
-            return fee > float(essentials.BASE_FEE)
-        if mempool_size < 0.5:
-            return fee >= 1.0
-        if mempool_size < 0.6:
-            return fee >= 10.0
-        return False
-
     # ------------------------------------------------------------------ merge
     def merge(self, data: list, peer_ip: str, ledger=None, size_bypass: bool = False, wait: bool = False,
               revert: bool = False) -> list:
@@ -293,7 +340,7 @@ class Mempool:
         :param data:
         :param peer_ip:
         :param ledger: the ledger (DbHandler / BlockStore); None -> node.ledger
-        :param size_bypass: if True, will merge whatever the mempool size is
+        :param size_bypass: if True, merge even into a full pool
         :param wait: if True, will wait until the main db_lock is free. if False, will just drop.
         :param revert: if True, we are reverting tx from digest_block, so main lock is on.
         :return:
@@ -330,7 +377,6 @@ class Mempool:
         store = self._ledger(ledger)
         mempool_result.append("Mempool merging started from {}".format(peer_ip))
         time_now = time.time()
-        mempool_size = self.size()
         base_fees = {}          # destination tip -> that next block's base fee (post-fork), per merge call
 
         with self.lock:
@@ -346,10 +392,6 @@ class Mempool:
                             or not wire_fields_strict_utf8(transaction[:8]):
                         mempool_result.append("Mempool: Malformed transaction")
                         continue
-                    if not (size_bypass or self.space_left_for_tx(transaction, mempool_size, (store.tip() or 0) + 1,
-                                                                  self._hf('fork_height'))):
-                        mempool_result.append("Local mempool is already full for this tx type, skipping merging")
-                        continue
                     try:
                         mempool_timestamp = '%.2f' % (quantize_two(transaction[0]))
                         mempool_timestamp_float = float(transaction[0])
@@ -360,18 +402,19 @@ class Mempool:
                         continue
                     # A1: reject (never truncate) an over-length address/recipient: the signature, the stored
                     # row and the block debit sum must all see the SAME address string.
-                    if len(str(transaction[1])) > MAX_TX_ADDRESS_LEN \
-                            or str(transaction[1]).endswith("\n") \
-                            or not essentials.address_validate(str(transaction[1])):
+                    last_block = store.tip() or 0
+                    # hf2: the DESTINATION height (tip+1) decides the signing scheme and the post-fork checks.
+                    _fork_height = self._hf('fork_height')
+                    mempool_post_fork = is_post_fork(_fork_height, last_block + 1)
+                    mempool_address, mempool_recipient = str(transaction[1]), str(transaction[2])
+                    if len(mempool_address) > MAX_TX_ADDRESS_LEN or mempool_address.endswith("\n") \
+                            or not essentials.address_validate(mempool_address, mempool_post_fork):
                         mempool_result.append("Mempool: Invalid address {}".format(transaction[1]))
                         continue
-                    mempool_address = str(transaction[1])
-                    if len(str(transaction[2])) > MAX_TX_ADDRESS_LEN \
-                            or str(transaction[2]).endswith("\n") \
-                            or not essentials.address_validate(str(transaction[2])):
+                    if len(mempool_recipient) > MAX_TX_ADDRESS_LEN or mempool_recipient.endswith("\n") \
+                            or not essentials.address_validate(mempool_recipient, mempool_post_fork):
                         mempool_result.append("Mempool: Invalid recipient {}".format(transaction[2]))
                         continue
-                    mempool_recipient = str(transaction[2])
                     try:
                         # consensus boundary: the legacy '%.8f' decimal-string amount the signature covers
                         mempool_amount = '%.8f' % (quantize_eight(transaction[3]))
@@ -395,13 +438,16 @@ class Mempool:
                     if "b'" == mempool_public_key_b64encoded[:2]:
                         mempool_public_key_b64encoded = transaction[5][2:essentials.MAX_TX_PUBKEY_LEN + 2]
 
-                    last_block = store.tip() or 0
-                    # hf2: the DESTINATION height (tip+1) decides the signing scheme and the post-fork checks.
-                    _fork_height = self._hf('fork_height')
-                    mempool_post_fork = is_post_fork(_fork_height, last_block + 1)
-
-                    if mempool_post_fork and block_limits.tx_bytes(transaction) > block_limits.MAX_TX_BYTES:
+                    _room = block_limits.tx_bytes(transaction)
+                    if mempool_post_fork and _room > block_limits.MAX_TX_BYTES:
                         mempool_result.append("Mempool: Transaction does not fit in a block")
+                        continue
+                    # A full pool admits a tx that pays more per byte than the ones it displaces. Checked again,
+                    # and acted on, once the tx has proved valid.
+                    _rate = TxPool.rate(transaction, mempool_post_fork)
+                    _limit = POOL_BYTES if mempool_post_fork else POOL_BYTES_PRE_FORK
+                    if not size_bypass and self.pool.displaced_by(_room, _rate, _limit) is None:
+                        mempool_result.append("Local mempool is full of transactions paying more, skipping merging")
                         continue
 
                     # A4(a): post-fork-only SENDER types (multisig / ML-DSA / secp256r1) are rejected by every
@@ -410,10 +456,9 @@ class Mempool:
                         mempool_result.append("Mempool: sender type requires hf2 activation")
                         continue
 
-                    # A2: one canonical wire spelling per signature (all heights), else a re-encoded
-                    # signature would slip past the exact-string dedup below and replay a confirmed tx.
-                    if not sigbytes.is_canonical_wire_signature(mempool_signature_enc, mempool_address,
-                                                                post_fork=mempool_post_fork):
+                    # A2: one spelling per signature, else a re-encoded one would slip past the exact-string dedup
+                    # below. Post-fork verify_tx_signature requires it, of blocks too.
+                    if not mempool_post_fork and not is_canonical_b64(mempool_signature_enc):
                         mempool_result.append("Mempool: Non-canonical signature encoding")
                         continue
 
@@ -423,6 +468,10 @@ class Mempool:
                     mempool_operation = str(transaction[6])
                     mempool_openfield = str(transaction[7])
                     if not mempool_post_fork:
+                        if not (bismuth_serialize.is_portable_text(mempool_operation)
+                                and bismuth_serialize.is_portable_text(mempool_openfield)):
+                            mempool_result.append("Mempool: Text has characters that not every node can verify")
+                            continue
                         if len(mempool_operation.encode("utf-8")) > MAX_OPERATION_BYTES:
                             mempool_result.append("Mempool: Invalid operation len{}".format(len(mempool_operation)))
                             continue
@@ -467,17 +516,17 @@ class Mempool:
                         if store.txid_height(mempool_txid) is not None:
                             mempool_result.append("That transaction is already in our ledger (txid)")
                             continue
-                        _other = self._txids.get(mempool_txid)
+                        _other = self.pool.txids.get(mempool_txid)
                         if _other is not None and _other != mempool_signature_enc:
                             mempool_result.append("That transaction is already in our mempool (txid)")
                             continue
 
-                    mempool_in = mempool_signature_enc in self._txs
+                    mempool_in = mempool_signature_enc in self.pool.rows
                     # reject transactions already on the confirmed chain
                     ledger_rows = store.signature_rows(mempool_signature_enc, max_height=last_block, limit=1)
                     ledger_in = float(ledger_rows[0][1]) if ledger_rows else None
                     if mempool_in and ledger_in is not None:
-                        self._drop(mempool_signature_enc)
+                        self.pool.remove(mempool_signature_enc)
                         mempool_result.append("Mempool: Transaction deleted from our mempool")
                         continue
                     if ledger_in is not None:
@@ -501,7 +550,7 @@ class Mempool:
                         continue
                     if not mempool_post_fork:
                         if any(r[:_SIG] == _wire[:_SIG] and r[_OP:_MERGED] == _wire[_OP:]
-                               for r in self._txs.values()):
+                               for r in self.pool.from_sender(mempool_address)):
                             mempool_result.append("That transaction is already in our mempool (same content)")
                             continue
 
@@ -522,11 +571,11 @@ class Mempool:
                             continue
                     debit_mempool = DECIMAL0
                     _cutoff = time.time() - REFUSE_OLDER_THAN
-                    _pending = [(r[_AMOUNT], r[_OF], r[_OP]) for r in self._txs.values()
-                                if r[_ADDR] == mempool_address and float(r[_TS]) > _cutoff]
+                    _pending = [self._spend(r) for r in self.pool.from_sender(mempool_address)
+                                if float(r[_TS]) > _cutoff]
                     for x in _pending:
                         fee = essentials.fee_calculate(x[1], x[2], block=last_block + 1, base_fee=_base_fee,
-                                                       fork_height=_fork_height)
+                                                       fork_height=_fork_height, witness=x[3])
                         debit_mempool += quantize_eight(x[0]) + fee
 
                     balance_pre = store.balance(mempool_address)
@@ -540,7 +589,9 @@ class Mempool:
                         balance_pre -= _immature
 
                     fee = essentials.fee_calculate(mempool_openfield, mempool_operation, block=last_block + 1,
-                                                   base_fee=_base_fee, fork_height=_fork_height)
+                                                   base_fee=_base_fee, fork_height=_fork_height,
+                                                   witness=essentials.witness_bytes(mempool_signature_enc,
+                                                                                    mempool_public_key_b64encoded))
                     if quantize_eight(mempool_amount) > balance_pre:
                         mempool_result.append("Mempool: Sending more than owned")
                         continue
@@ -548,15 +599,16 @@ class Mempool:
                         mempool_result.append("Mempool: Cannot afford to pay fees")
                         continue
 
-                    self._txs[mempool_signature_enc] = (
-                        mempool_timestamp, mempool_address, mempool_recipient, mempool_amount,
-                        mempool_signature_enc, mempool_public_key_b64encoded, mempool_operation,
-                        mempool_openfield, int(time_now))
-                    if mempool_txid is not None:
-                        self._txids[mempool_txid] = mempool_signature_enc
+                    if not size_bypass:
+                        victims = self.pool.displaced_by(_room, _rate, _limit)
+                        if victims is None:
+                            mempool_result.append("Local mempool is full of transactions paying more, skipping merging")
+                            continue
+                        for victim in victims:
+                            self.pool.remove(victim)
+                    self.pool.add(_wire + (int(time_now),), mempool_post_fork, mempool_txid)
                     mempool_result.append("Mempool updated with a received transaction from {}".format(peer_ip))
                     mempool_result.append("Success")  # WARNING: Do not change string or case ever!
-                    mempool_size += sys.getsizeof(str(transaction)) / 1000000.0
                 return mempool_result
             except Exception as e:
                 self.app_log.warning("Mempool: Error processing: {} {}".format(data, e))

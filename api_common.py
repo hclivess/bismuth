@@ -240,14 +240,16 @@ def find_tx_row(store, txid, fork_height, recipients=None, min_prefix=1):
         return recipients is None or r[block_store.RECIP] in recipients
 
     if fork_height is not None:
-        try:
-            h = store.txid_height(txid)
-        except Exception:
-            h = None
-        if h is not None:
-            for r in store.get_block(h) or ():
-                if block_store.txid_of(r, fork_height) == txid and ok(r):
-                    return r
+        for coinbase in (False, True):
+            try:
+                h = store.txid_height(txid, coinbase)
+            except Exception:
+                h = None
+            if h is not None:
+                for r in store.get_block(h) or ():
+                    if (block_store.is_coinbase_row(r) == coinbase and ok(r)
+                            and block_store.txid_of(r, fork_height) == txid):
+                        return r
     if len(txid) >= max(1, int(min_prefix)):
         for r in store.rows_by_sig_prefix(txid, limit=None if recipients is not None else 1):
             if ok(r):
@@ -308,8 +310,7 @@ def probe_transactions(node, txs, peer_ip, db):
     for attr in ("fork_height", "pk_registry", "base_fee", "fee_post_fork"):
         setattr(probe, attr, getattr(live, attr, None))
     with live.lock:
-        probe._txs = dict(live._txs)
-        probe._txids = dict(live._txids)
+        probe.pool = live.pool.copy()
     out = []
     for tx in txs:
         result = probe.merge([[str(f) for f in tx]], peer_ip, db, False, True)

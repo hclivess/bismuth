@@ -38,6 +38,19 @@ def _parts_upto(store, address, max_block_height):
     return tuple(parts)
 
 
+MAX_ADDRESSES = 1000            # per request
+MAX_MINCONF = 10000             # blocks; the history above the confirmed height is read row by row
+
+
+def _receive_query(socket_handler):
+    """The (addresses, minconf) parameters of the balance commands. Raises on what would cost too much to answer."""
+    addresses = connections.receive(socket_handler, max_len=connections.MAX_SMALL)
+    minconf = max(1, int(connections.receive(socket_handler, max_len=connections.MAX_SMALL)))
+    if not isinstance(addresses, list) or len(addresses) > MAX_ADDRESSES or minconf > MAX_MINCONF:
+        raise ValueError(f"at most {MAX_ADDRESSES} addresses and {MAX_MINCONF} confirmations per request")
+    return addresses, minconf
+
+
 class AddressApiMixin:
     __slots__ = ()
 
@@ -127,7 +140,6 @@ class AddressApiMixin:
         since_height = int(connections.receive(socket_handler))
         min_confirmations = int(connections.receive(socket_handler))
         address = str(connections.receive(socket_handler))
-        print('api_getaddresssince', since_height, min_confirmations, address)
         try:
             try:
                 store = _store(db_handler, getattr(self, "node", None))
@@ -176,14 +188,10 @@ class AddressApiMixin:
         balance = 0
         try:
             # get the addresses (it's a list, even if a single address)
-            addresses = connections.receive(socket_handler)
-            minconf = connections.receive(socket_handler)
-            if minconf < 1:
-                minconf = 1
+            addresses, minconf = _receive_query(socket_handler)
             # TODO: read the tip once for all the addresses?
             for address in addresses:
                 balance += self._get_balance(db_handler, address, minconf)
-            # print('api_getbalance', addresses, minconf,':', balance)
             connections.send(socket_handler, balance)
         except Exception as e:
             raise
@@ -218,14 +226,10 @@ class AddressApiMixin:
         received = 0
         try:
             # get the addresses (it's a list, even if a single address)
-            addresses = connections.receive(socket_handler)
-            minconf = connections.receive(socket_handler)
-            if minconf < 1:
-                minconf = 1
+            addresses, minconf = _receive_query(socket_handler)
             # TODO: read the tip once for all the addresses?
             for address in addresses:
                 received += self._get_received(db_handler, address, minconf)
-            print('api_getreceived', addresses, minconf,':', received)
             connections.send(socket_handler, received)
         except Exception as e:
             # self.app_log.warning(e)
@@ -245,16 +249,12 @@ class AddressApiMixin:
         # (confirmations and tx list)
         try:
             # get the addresses (it's a list, even if a single address)
-            addresses = connections.receive(socket_handler)
-            minconf = connections.receive(socket_handler)
-            if minconf < 1:
-                minconf = 1
+            addresses, minconf = _receive_query(socket_handler)
             include_empty = connections.receive(socket_handler)
             for address in addresses:
                 temp = self._get_received(db_handler, address, minconf)
                 if include_empty or temp >0:
                     received[address] = temp
-            print('api_listreceived', addresses, minconf,':', received)
             connections.send(socket_handler, received)
         except Exception as e:
             # self.app_log.warning(e)
@@ -271,17 +271,13 @@ class AddressApiMixin:
         balances = {}
         try:
             # get the addresses (it's a list, even if a single address)
-            addresses = connections.receive(socket_handler)
-            minconf = connections.receive(socket_handler)
-            if minconf < 1:
-                minconf = 1
+            addresses, minconf = _receive_query(socket_handler)
             include_empty = connections.receive(socket_handler)
             # TODO: read the tip once for all the addresses?
             for address in addresses:
                 temp = self._get_balance(db_handler, address, minconf)
                 if include_empty or temp >0:
                     balances[address] = temp
-            print('api_listbalance', addresses, minconf,':', balances)
             connections.send(socket_handler, balances)
         except Exception as e:
             # self.app_log.warning(e)

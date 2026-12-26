@@ -34,7 +34,7 @@ def _owners(n):
 
 def _buf(addr, recipient="Bis1recipientxxxxxxxxxxxxxxxxx", amount=1.25, op="", of=""):
     ts = "%.2f" % 1700000000.0
-    return ts, bismuth_serialize.signature_buffer(ts, addr, recipient, "%.8f" % amount, op, of)
+    return ts, bismuth_serialize.signing_message(True, ts, addr, recipient, "%.8f" % amount, op, of)
 
 
 # ----------------------------------------------------------------------------- offline (no node)
@@ -232,7 +232,7 @@ def test_signature_malleability_low_s_rejected():
     acct = MultisigAccount.from_owners(os_, 2)
     ts, buf = _buf(acct.address)
     tx = acct.sign_transaction(os_[:2], ts, "Bis1recipientxxxxxxxxxxxxxxxxx", 1.25)
-    bufv = bismuth_serialize.signature_buffer(tx[0], tx[1], tx[2], tx[3], tx[6], tx[7])
+    bufv = bismuth_serialize.signing_message(True, tx[0], tx[1], tx[2], tx[3], tx[6], tx[7])
     SignerFactory.verify_bis_signature(tx[4], tx[5], bufv, tx[1])     # baseline verifies
     entries = MS.parse_sigs(b64decode(tx[4]))
 
@@ -262,7 +262,7 @@ def test_hd_owners_compose_with_multisig():
     acct = MultisigAccount.from_owners(owners, 2)
     ts = "%.2f" % 1700000000.0
     tx = acct.sign_transaction([owners[2], owners[0]], ts, "Bis1recipientxxxxxxxxxxxxxxxxx", 2.0)
-    buf = bismuth_serialize.signature_buffer(tx[0], tx[1], tx[2], tx[3], tx[6], tx[7])
+    buf = bismuth_serialize.signing_message(True, tx[0], tx[1], tx[2], tx[3], tx[6], tx[7])
     SignerFactory.verify_bis_signature(tx[4], tx[5], buf, tx[1])
 
 
@@ -327,7 +327,7 @@ def test_under_threshold_spend_rejected_live(client):
 
     # hand-build a 1-of-2 (under threshold) spend, bypassing the build-time self-verify
     ts = "%.2f" % (time.time() - 1)
-    buf = bismuth_serialize.signature_buffer(ts, acct.address, owners[1].address(), "%.8f" % 3.0, "", "")
+    buf = bismuth_serialize.signing_message(True, ts, acct.address, owners[1].address(), "%.8f" % 3.0, "", "")
     idx, sig = acct.partial_sign(buf, owners[0])
     bad_sig = b64encode(MS.serialize_sigs([(idx, sig)])).decode()
     tx = (ts, acct.address, owners[1].address(), "%.8f" % 3.0, bad_sig, acct.public_key_field(), "", "")

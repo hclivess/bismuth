@@ -329,18 +329,16 @@ class _DB:
     def block_max_ram(self):
         t = max(self.chain)
         return {"block_height": t, "block_hash": self.chain[t][0]}
-    def backup_higher(self, height):
-        self.calls.append(("backup_higher", height))
+    def rollback_under(self, height):
+        self.calls.append(("rollback_under", height))
         rows = []
         for h in sorted(self.chain):
             if h >= height:
                 for tx in self.chain[h][1]:
                     rows.append((h, tx[0], tx[1], tx[2], tx[3], tx[4], tx[5], self.chain[h][0], "0", "10", tx[6], tx[7]))
-        return rows
-    def rollback_under(self, height):
-        self.calls.append(("rollback_under", height))
         for h in [h for h in self.chain if h >= height]:
             del self.chain[h]
+        return rows
     def tokens_rollback(self, node, h): pass
     def aliases_rollback(self, node, h): pass
     def last_block_timestamp(self): return float(max(self.chain))

@@ -27,10 +27,11 @@ import digest  # noqa: E402
 import digest_tx  # noqa: E402
 import essentials  # noqa: E402
 import fork  # noqa: E402
+import hd_wallet  # noqa: E402
 import mempool as mp_mod  # noqa: E402
-import sigbytes  # noqa: E402
 from block_store import BlockStore  # noqa: E402
-from polysign.signerfactory import SignerFactory  # noqa: E402
+from polysign.signer import SignerType  # noqa: E402
+from polysign.signerfactory import SignerFactory, is_canonical_b64  # noqa: E402
 
 SMALL = 1 << 26
 OTHER = "b" * 56
@@ -65,10 +66,10 @@ def ident():
     return key, pub_b64, hashlib.sha224(pub_pem.encode("utf-8")).hexdigest()
 
 
-def _signed(ident, amount, ts=None, recipient=OTHER, op="", of=""):
+def _signed(ident, amount, ts=None, recipient=OTHER, op="", of="", post_fork=False):
     key, pub_b64, addr = ident
     ts = "%.2f" % (time.time() - 5 if ts is None else ts)
-    return list(essentials.sign_rsa(ts, addr, recipient, amount, op, of, key, pub_b64))
+    return list(essentials.sign_rsa(ts, addr, recipient, amount, op, of, key, pub_b64, post_fork))
 
 
 @pytest.fixture
@@ -205,17 +206,19 @@ def test_mempool_rejects_padded_address_all_heights(ident, ledger):
 # ------------------------------------------------------------------------------------------------- A2
 def test_canonical_signature_rules():
     good = base64.b64encode(b"\x01\x02\x03\x04").decode()           # 'AQIDBA=='
-    rsa = "a" * 56
-    ecdsa = "Bis1" + "X" * 33
-    assert sigbytes.is_canonical_wire_signature(good, rsa)
-    assert not sigbytes.is_canonical_wire_signature(_respell_b64(good), rsa)       # spare bits
-    assert not sigbytes.is_canonical_wire_signature(good[:2] + "\n" + good[2:], rsa)  # junk char
-    assert not sigbytes.is_canonical_wire_signature(good.rstrip("="), rsa)          # missing padding
-    h = "ab" * 65
-    assert sigbytes.is_canonical_wire_signature(h, ecdsa, post_fork=True)
-    assert not sigbytes.is_canonical_wire_signature(h.upper(), ecdsa, post_fork=True)
-    assert not sigbytes.is_canonical_wire_signature(" " + h, ecdsa, post_fork=True)
-    assert not sigbytes.is_canonical_wire_signature(h[:-1], ecdsa, post_fork=True)
+    assert is_canonical_b64(good)
+    assert not is_canonical_b64(_respell_b64(good))                 # spare bits
+    assert not is_canonical_b64(good[:2] + "\n" + good[2:])         # junk char
+    assert not is_canonical_b64(good.rstrip("="))                   # missing padding
+    signer = SignerFactory.from_seed("a" * 64, signer_type=SignerType.ECDSA)
+    tx = hd_wallet.sign_transaction(signer, "1718000000.00", signer.address(), OTHER, "1", post_fork=True)
+
+    def verify(signature):
+        SignerFactory.verify_tx_signature(True, *tx[:4], *tx[6:], signature, "")
+    verify(tx[4])
+    for alt in (tx[4].upper(), " " + tx[4], tx[4][:-1]):
+        with pytest.raises(ValueError):
+            verify(alt)
 
 
 def test_mempool_rejects_respelled_signature_replay(ident, ledger):
@@ -252,7 +255,7 @@ def test_mempool_sender_type_gate_prefork(ident, ledger, monkeypatch):
 
 
 def test_mempool_postfork_txid_dedup_ledger_and_pool(ident, ledger, monkeypatch):
-    tx = _signed(ident, 0.5)        # post-fork: the block-2 reward (10) is still immature -> 1 BIS spendable
+    tx = _signed(ident, 0.5, post_fork=True)  # post-fork: the block-2 reward (10) is still immature -> 1 BIS spendable
     txid = bismuth_serialize.tx_id_v2_s(tx[0], tx[1], tx[2], "%.8f" % 0.5, tx[6], tx[7])
     monkeypatch.setattr(BlockStore, "txid_height", lambda self, t: 7 if t == txid else None)
     res = _merge(_pool(1), tx, ledger)
@@ -260,16 +263,16 @@ def test_mempool_postfork_txid_dedup_ledger_and_pool(ident, ledger, monkeypatch)
     monkeypatch.setattr(BlockStore, "txid_height", lambda self, t: None)
     pool = _pool(1)
     assert "Success" in _merge(pool, tx, ledger)
-    assert pool._txids == {txid: tx[4]}
+    assert pool.pool.txids == {txid: tx[4]}
     pool.delete_transaction(tx[4])
-    assert pool._txids == {}
+    assert pool.pool.txids == {}
 
 
 def test_mempool_revalidate_drops_now_invalid(ident, ledger):
     pool = _pool(None)
     tx = _signed(ident, 1.0)
     assert "Success" in _merge(pool, tx, ledger)
-    pool._txs["junk"] = ("%.2f" % time.time(), "a" * 56, OTHER, "1.00000000", "junk", "pk", "", "", 0)
+    pool.pool.add(("%.2f" % time.time(), "a" * 56, OTHER, "1.00000000", "junk", "pk", "", "", 0))
     pool.revalidate(ledger=ledger)
     assert pool.sig_check(tx[4]) and not pool.sig_check("junk")
 
@@ -296,7 +299,7 @@ def test_mempool_prefork_operation_bound_counts_bytes(ident, ledger):
 
 def test_mempool_postfork_operation_uncapped(ident, ledger):
     # hf2 (3f3fb86a): operation/openfield are free-form and uncapped for every tx post-fork
-    assert "Success" in _merge(_pool(1), _signed(ident, 0.5, op="x" * 31), ledger)
+    assert "Success" in _merge(_pool(1), _signed(ident, 0.5, op="x" * 31, post_fork=True), ledger)
 
 
 def test_mempool_mandatory_message_is_prefork_only(ident, ledger):
@@ -360,6 +363,7 @@ def _node(tmp_path, tip):
     n.ledger_path = str(tmp_path / "ledger.db")
     n.fork_height = None
     n.logger = _Logger()
+    n.is_regnet = True
     n.fork_window, n.fork_boundary, n.fork_bury = 10, 100, 2
     return n
 

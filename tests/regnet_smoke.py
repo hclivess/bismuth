@@ -94,7 +94,7 @@ def check_signature_reintegration():
     check("essentials.sign_rsa returns a signed 8-tuple",
           isinstance(signed, tuple) and len(signed) == 8)
 
-    buffer = bismuth_serialize.signature_buffer(ts, address, address, "%.8f" % 1.0, "", "")
+    buffer = bismuth_serialize.signing_message(False, ts, address, address, "%.8f" % 1.0, "", "")
     try:
         SignerFactory.verify_bis_signature(signed[4], pub_b64.decode(), buffer, address)
         verified = True

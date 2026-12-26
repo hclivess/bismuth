@@ -76,20 +76,20 @@ def pool():
 
 def _put(pool, sig, sender="a" * 56, recip=OTHER, amount="1.00000000", ts=None, of="", merged=None):
     ts = "%.2f" % (time.time() if ts is None else ts)
-    pool._txs[sig] = (ts, sender, recip, amount, sig, "pk", "", of, int(time.time()) if merged is None else merged)
+    pool.pool.add((ts, sender, recip, amount, sig, "pk", "", of, int(time.time()) if merged is None else merged))
 
 
 # ------------------------------------------------------------------------------------------- reads/maintenance
 def test_reads(pool):
     _put(pool, "s1", amount="2.00000000", of="hello")
     _put(pool, "s2", sender=OTHER, recip="c" * 56, amount="3.00000000")
-    assert [t[4] for t in pool.transactions()] == ["s2", "s1"]
+    assert [t[4] for t in pool.transactions()] == ["s2", "s1"]      # equal fees: s2 is smaller, so pays more per byte
     assert [t[4] for t in pool.wire_transactions()] == ["s1", "s2"]
     assert all(len(t) == 8 for t in pool.wire_transactions())
     assert pool.get("s1")[3] == "2.00000000" and pool.get("nope") is None
     assert pool.find_openfield("hello") == pool.get("s1")[0] and pool.find_openfield("x") is None
     assert {t[4] for t in pool.by_address(OTHER)} == {"s1", "s2"}
-    assert pool.mp_get("a" * 56) == [("2.00000000", "hello", "")]
+    assert pool.mp_get("a" * 56) == [("2.00000000", "hello", "", 4)]
     assert pool.count() == 2 and pool.sig_check("s2")
     assert pool.status() == (2, 5, 2, 2)
     assert pool.size() > 0
@@ -101,7 +101,7 @@ def test_expired_txs_are_invisible_then_purged(pool):
     _put(pool, "new")
     assert [t[4] for t in pool.by_address(OTHER)] == ["new"]
     assert len(pool.by_address(OTHER, valid_only=False)) == 2
-    assert pool.mp_get("a" * 56) == [("1.00000000", "", "")]
+    assert pool.mp_get("a" * 56) == [("1.00000000", "", "", 5)]
     pool.purge()
     assert not pool.sig_check("old") and pool.sig_check("new")
     pool.clear()
@@ -119,15 +119,6 @@ def test_peer_send_bookkeeping(pool):
     assert pool.tx_to_send("1.2.3.4", peer_txs=[pool.get("late")[:8]]) == []  # minus what it sent us
     pool.peers_sent["1.2.3.4"] = time.time() - 31
     assert pool.sendable("1.2.3.4")
-
-
-def test_space_left_tightens_with_size():
-    tx = ["0", "a", "b", "0", "s", "p", "", ""]
-    big = ["0", "a", "b", "0", "s", "p", "", "x" * 200000]
-    assert mp_mod.Mempool.space_left_for_tx(None, tx, 0.1)
-    assert not mp_mod.Mempool.space_left_for_tx(None, tx, 0.35)              # base fee only
-    assert mp_mod.Mempool.space_left_for_tx(None, big, 0.45)
-    assert not mp_mod.Mempool.space_left_for_tx(None, big, 0.7)
 
 
 # ------------------------------------------------------------------------------------------- merge
@@ -176,7 +167,7 @@ def test_merge_rejects_a_tx_already_in_the_ledger(pool, ledger, ident):
     assert pool.peers_sent["9.9.9.9"] > time.time()         # an old already-mined tx freezes a syncing peer
     assert "Mempool ignoring merge from frozen 9.9.9.9" in pool.merge(tx, "9.9.9.9", ledger=ledger)
     # a pooled copy of a now-mined tx is dropped
-    pool._txs[tx[4]] = tuple(tx) + (0,)
+    pool.pool.add(tuple(tx) + (0,))
     assert "Mempool: Transaction deleted from our mempool" in pool.merge(tx, "127.0.0.1", ledger=ledger)
     assert not pool.sig_check(tx[4])
 
@@ -231,9 +222,9 @@ def test_merge_drops_while_a_block_is_digesting(ledger, ident):
 
 
 def test_merge_full_pool_skips_unless_bypassed(pool, ledger, ident, monkeypatch):
-    monkeypatch.setattr(pool, "size", lambda: 0.9)
+    monkeypatch.setattr(mp_mod, "POOL_BYTES_PRE_FORK", 100)
     tx = _signed(ident, 1)
-    assert "Local mempool is already full for this tx type, skipping merging" in \
+    assert "Local mempool is full of transactions paying more, skipping merging" in \
         pool.merge(tx, "127.0.0.1", ledger=ledger)
     assert pool.merge(tx, "127.0.0.1", ledger=ledger, size_bypass=True)[-1] == "Success"
 
