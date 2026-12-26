@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import importlib.machinery
 import os
+import sys
 import logging
 import collections
 
@@ -35,7 +36,7 @@ class PluginManager:
         self.node = node
         self.base_folder = config.ledger_path.replace("static/ledger.db", "")
         # path of mempool, colored.json and related files.
-        self.plugin_folder = plugin_folder
+        self.plugin_folder = self.resolve_plugin_folder(plugin_folder)
         self.main_module = main_module
         self.verbose = verbose
         self.available_plugins = self.get_available_plugins()
@@ -153,6 +154,17 @@ class PluginManager:
                 plugin.teardown()
             except Exception:
                 pass
+
+    @staticmethod
+    def resolve_plugin_folder(plugin_folder):
+        """A frozen (PyInstaller) build carries the plugins it was built with inside its bundle. Use them when
+        there is no plugin folder where the node runs; a real ``./plugins`` folder still takes precedence."""
+        bundle = getattr(sys, '_MEIPASS', None)
+        if bundle and not os.path.isabs(plugin_folder) and not os.path.isdir(plugin_folder):
+            bundled = os.path.join(bundle, plugin_folder)
+            if os.path.isdir(bundled):
+                return bundled
+        return plugin_folder
 
     def get_available_plugins(self):
         """
