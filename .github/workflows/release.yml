@@ -53,14 +53,14 @@ jobs:
       - name: Test
         shell: bash
         run: >
-          python -m pytest -q -p no:cacheprovider
+          python -m pytest -q -p no:cacheprovider -o faulthandler_timeout=120
           tests/test_amounts.py tests/test_block_binding.py tests/test_block_store.py tests/test_characterization.py
           tests/test_config_toml.py tests/test_crypto.py tests/test_difficulty_hf2.py tests/test_dynamic_fork.py
           tests/test_fee_dynamics.py tests/test_hf2_recoverable.py tests/test_kvstore.py tests/test_ledger_store.py
           tests/test_mempool_antispam.py tests/test_mempool_memory.py tests/test_plugin_folder_frozen.py
           tests/test_pq_signer.py tests/test_review4_consensus.py tests/test_review4_signing.py
           tests/test_signature_types.py tests/test_snapshot_verify.py tests/test_storage_codecs.py
-          tests/test_token_index.py
+          tests/test_token_index.py tests/test_kvstore_mapfull.py tests/test_snapshot_db_direct.py
 
       - name: Build
         shell: bash

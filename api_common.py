@@ -19,6 +19,7 @@ One implementation each of the things those three transports used to spell out s
 Transport-only: nothing here is a consensus rule.
 """
 import ipaddress
+import os
 import socket
 import struct
 import threading
@@ -164,7 +165,11 @@ def make_server(node, address, handler_class, prefix="rest_api"):
 def blocking_send_timeout(sock, seconds=HANDLER_TIMEOUT):
     """Switch a handler socket back to BLOCKING mode for a raw-fd writer (LMDB env.copyfd) while keeping a
     kernel-level send timeout (SO_SNDTIMEO), so a client that stops reading still can't pin the writer
-    forever. (Python's settimeout() puts the fd in O_NONBLOCK, which a raw-fd writer can't handle.)"""
+    forever. (Python's settimeout() puts the fd in O_NONBLOCK, which a raw-fd writer can't handle.)
+    Windows has no raw-fd writer to a socket (LmdbKVStore._copy_through_pipe), so Python's own timeout holds there."""
+    if os.name == "nt":
+        sock.settimeout(seconds)
+        return
     sock.settimeout(None)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", int(seconds), 0))

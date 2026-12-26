@@ -29,7 +29,8 @@ ed25519
 # load every signature scheme.
 dilithium-py
 # REQUIRED: the ledger is ONE LMDB environment (block_store.py) and every store goes through kvstore.py.
-lmdb
+# 2.2 is the first with sparse files on Windows; an older one takes the whole map (64 GiB) of disk there.
+lmdb>=2.2
 # config.toml parser: stdlib tomllib on Python 3.11+, this backport on 3.10
 tomli; python_version < "3.11"
 msgpack

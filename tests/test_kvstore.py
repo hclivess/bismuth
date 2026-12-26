@@ -10,7 +10,11 @@ Proves the DB-engine seam (LMDB is the only engine):
 
 Run with: python3 -m pytest tests/test_kvstore.py -v -s
 """
+import os
+import shutil
+import socket
 import struct
+import threading
 import time
 
 import pytest
@@ -239,3 +243,81 @@ def test_concurrent_reads(tmp_path):
     th = threading.Thread(target=reader); th.start(); th.join()
     assert out["v"] == b"v3"
     s.close()
+
+
+def test_reopening_does_not_inflate_the_map(tmp_path):
+    """On Windows data.mdb is as long as the map, so a map sized by the file would grow fourfold at every start."""
+    sizes = []
+    for _ in range(4):
+        s = LmdbKVStore(str(tmp_path / "s"), dbs=("a",), map_size=_MS, sync=False)
+        s.write(lambda t: t.put(s.open_db("a"), b"k", b"v"))
+        sizes.append(s.map_size())
+        s.close()
+    assert sizes == [_MS] * 4
+
+
+def test_the_map_has_headroom_over_the_data(tmp_path):
+    s = LmdbKVStore(str(tmp_path / "s"), dbs=("a",), map_size=_MS, sync=False)
+    s.write(lambda t: [t.put(s.open_db("a"), i.to_bytes(4, "big"), bytes(1 << 20)) for i in range(6)])
+    s.close()
+    s = LmdbKVStore(str(tmp_path / "s"), dbs=("a",), map_size=1 << 20, sync=False)
+    assert s.map_size() >= 24 << 20
+    with s.txn() as t:
+        assert len(t.get(s.open_db("a"), (5).to_bytes(4, "big"))) == 1 << 20
+    s.close()
+
+
+@pytest.mark.parametrize("socket_is_fd", sorted({False, LmdbKVStore.SOCKET_IS_FD}))
+def test_a_copy_reaches_a_socket_whole(tmp_path, monkeypatch, socket_is_fd):
+    monkeypatch.setattr(LmdbKVStore, "SOCKET_IS_FD", socket_is_fd)
+    s = LmdbKVStore(str(tmp_path / "s"), dbs=("a",), map_size=_MS, sync=False)
+    s.write(lambda t: [t.put(s.open_db("a"), i.to_bytes(4, "big"), os.urandom(1000)) for i in range(3000)])
+    listener = socket.create_server(("127.0.0.1", 0))
+    theirs = socket.create_connection(listener.getsockname())
+    ours, _ = listener.accept()
+
+    def serve():
+        with ours, ours.makefile("wb", buffering=0) as f:
+            s.copy_to_fileobj(f)
+    t = threading.Thread(target=serve)
+    t.start()
+    (tmp_path / "d").mkdir()
+    with theirs, theirs.makefile("rb") as r, open(tmp_path / "d" / "data.mdb", "wb") as f:
+        shutil.copyfileobj(r, f)
+    t.join(20)
+    listener.close()
+    copy = LmdbKVStore(str(tmp_path / "d"), dbs=("a",), map_size=_MS, readonly=True)
+    with copy.txn() as a, s.txn() as b:
+        for i in range(3000):
+            k = i.to_bytes(4, "big")
+            assert a.get(copy.open_db("a"), k) == b.get(s.open_db("a"), k)
+    copy.close()
+    s.close()
+
+
+@pytest.mark.parametrize("socket_is_fd", sorted({False, LmdbKVStore.SOCKET_IS_FD}))
+def test_closing_the_store_cuts_a_client_that_stopped_reading(tmp_path, monkeypatch, socket_is_fd):
+    monkeypatch.setattr(LmdbKVStore, "SOCKET_IS_FD", socket_is_fd)
+    s = LmdbKVStore(str(tmp_path / "s"), dbs=("a",), map_size=_MS, sync=False)
+    s.write(lambda t: [t.put(s.open_db("a"), i.to_bytes(4, "big"), os.urandom(1000)) for i in range(20000)])
+    listener = socket.create_server(("127.0.0.1", 0))
+    theirs = socket.create_connection(listener.getsockname())
+    ours, _ = listener.accept()
+    raised = []
+
+    def serve():
+        with ours, ours.makefile("wb", buffering=0) as f:
+            try:
+                s.copy_to_fileobj(f)
+            except Exception as e:
+                raised.append(e)
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    time.sleep(0.5)
+    assert t.is_alive()
+    s.cut_streams()
+    t.join(20)
+    assert not t.is_alive() and raised
+    s.close()
+    theirs.close()
+    listener.close()

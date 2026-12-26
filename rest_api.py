@@ -104,8 +104,8 @@ _snapshot_ips = set()
 
 def _snapshot_deadline(store):
     try:
-        size = os.path.getsize(os.path.join(store.path, "data.mdb"))
-    except (OSError, AttributeError, TypeError):
+        size = store.store.used_size()
+    except AttributeError:
         size = 0
     return max(SNAPSHOT_MIN_DEADLINE, size / snapshot_p2p.MIN_RATE)
 

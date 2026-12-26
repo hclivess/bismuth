@@ -24,7 +24,8 @@ cryptography
 ed25519
 # REQUIRED: the ledger is ONE LMDB environment (block_store) and the tokens/aliases plugin owns its own
 # LMDB store (token_index). A node cannot start without these.
-lmdb
+# 2.2 is the first with sparse files on Windows; an older one takes the whole map (64 GiB) of disk there.
+lmdb>=2.2
 # config.toml parser: stdlib tomllib on Python 3.11+, this backport on 3.10
 tomli; python_version < "3.11"
 msgpack

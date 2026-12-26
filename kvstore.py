@@ -386,6 +386,7 @@ class LmdbKVStore(KVStore):
     FULL_WAIT = 30                 # seconds to wait when the map IS full
     MIN_FREE_DISK = 128 * 1024 ** 2
     DISK_CHECK_SECONDS = 10
+    SOCKET_IS_FD = os.name != "nt"
 
     def __init__(self, path, *, dbs, map_size, readonly=False, sync=True, lock=None):
         import lmdb
@@ -401,18 +402,16 @@ class LmdbKVStore(KVStore):
         self._ReadonlyError = lmdb.ReadonlyError
         self._grow_due = False
         self._no_grow_until = self._disk_checked = 0.0
-        try:
-            used = os.path.getsize(os.path.join(path, "data.mdb"))
-        except OSError:
-            used = 0
-        map_size = self._round(max(map_size, used * self.MAP_HEADROOM))
         self.env = lmdb.open(
-            path, subdir=True, max_dbs=max(1, len(names)), map_size=map_size,
+            path, subdir=True, max_dbs=max(1, len(names)), map_size=self._round(map_size),
             readonly=readonly, lock=use_lock, sync=sync, metasync=sync, max_readers=2048,
         )
+        self._psize = self.env.stat()["psize"]
+        roomy = self._round(self.used_size() * self.MAP_HEADROOM)     # not the file size: on Windows that is the map's
+        if roomy > self.map_size():
+            self.env.set_mapsize(roomy)
         self._dbs = {name: _LmdbDb() for name in names}
         self._bind()
-        self._psize = self.env.stat()["psize"]
 
     def _bind(self):
         """(Re)open every sub-db handle."""
@@ -522,24 +521,65 @@ class LmdbKVStore(KVStore):
         # flushed `fileobj` first — copyfd bypasses Python buffering by writing to the raw fd, so any
         # still-buffered bytes (e.g. HTTP headers) would otherwise land AFTER the env image. compact=True
         # drops free pages so the streamed snapshot is as small as a freshly built one.
-        fd = os.dup(fileobj.fileno())
-        try:
-            sock = socket.socket(fileno=fd)
-        except OSError:                          # a plain file or a pipe: it does not stall like a slow client
-            os.close(fd)
-            sock = None
+        sock = self._stream_socket(fileobj)
         token = self._gate.enter()
         try:
-            if sock is not None:
-                with self._streams_lock:
-                    self._streams.add(sock)
-            self.env.copyfd(fileobj.fileno(), compact=compact)
+            if sock is None:                     # a plain file or a pipe: it does not stall like a slow client
+                self.env.copyfd(fileobj.fileno(), compact=compact)
+                return
+            with self._streams_lock:
+                self._streams.add(sock)
+            if self.SOCKET_IS_FD:
+                self.env.copyfd(fileobj.fileno(), compact=compact)
+            else:
+                self._copy_through_pipe(fileobj, compact)
         finally:
             self._gate.leave(token)
             if sock is not None:
                 with self._streams_lock:
                     self._streams.discard(sock)
-                    sock.close()
+                    if self.SOCKET_IS_FD:
+                        sock.close()
+                    else:
+                        sock.detach()            # the caller's own handle, not a duplicate
+
+    @classmethod
+    def _stream_socket(cls, fileobj):
+        """A second socket object for the client behind ``fileobj``, to disconnect it with; None if it is no socket."""
+        fd = os.dup(fileobj.fileno()) if cls.SOCKET_IS_FD else fileobj.fileno()
+        try:
+            return socket.socket(fileno=fd)
+        except OSError:
+            if cls.SOCKET_IS_FD:
+                os.close(fd)
+            return None
+
+    def _copy_through_pipe(self, fileobj, compact):
+        """The image in ``fileobj`` where a socket is no file descriptor copyfd could write to. A client that fails
+        closes the pipe, which fails the copy."""
+        rfd, wfd = os.pipe()
+        failed = []
+
+        def pump():
+            with open(rfd, "rb", buffering=0) as r:
+                try:
+                    while chunk := r.read(1 << 16):
+                        view = memoryview(chunk)
+                        while view:
+                            view = view[fileobj.write(view):]
+                except Exception as e:
+                    failed.append(e)
+        pumping = threading.Thread(target=pump, name="snapshot-pump", daemon=True)
+        pumping.start()
+        try:
+            self.env.copyfd(wfd, compact=compact)
+        except Exception as e:
+            raise (failed[0] if failed else e)
+        finally:
+            os.close(wfd)
+            pumping.join()
+        if failed:
+            raise failed[0]
 
     def cut_streams(self):
         """Disconnect every client a copy is being streamed to. LMDB holds its writer mutex while a copy waits for a
