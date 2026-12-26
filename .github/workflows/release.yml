@@ -49,11 +49,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-node.txt pyinstaller pytest
 
-      # The tests that need no running node; the packaged node itself is exercised below.
+      # The tests that need no running node; the packaged node itself is exercised below. The micro-benchmark is
+      # left out: a shared runner's timing says nothing.
       - name: Test
         shell: bash
         run: >
           python -m pytest -q -p no:cacheprovider -o faulthandler_timeout=120
+          --deselect tests/test_kvstore.py::test_perf_lmdb_overhead
           tests/test_amounts.py tests/test_block_binding.py tests/test_block_store.py tests/test_characterization.py
           tests/test_config_toml.py tests/test_crypto.py tests/test_difficulty_hf2.py tests/test_dynamic_fork.py
           tests/test_fee_dynamics.py tests/test_hf2_recoverable.py tests/test_kvstore.py tests/test_ledger_store.py
